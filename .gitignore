@@ -69,8 +69,6 @@ Thumbs.db
 *.bak
 # Removed repository metadata
 /CITATION.cff
-AGENTS.md
-CLAUDE.md
 GEMINI.md
 
 # Backup files

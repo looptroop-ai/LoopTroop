@@ -75,16 +75,16 @@ When I ask you to cut a release:
 3. Run `npm run verify:version`, commit, push, open a PR.
 4. Wait for the checks, then merge it.
 5. Merging the bump to `main` is what starts the release workflow. It builds the binaries, verifies them on all three platforms, and drafts the GitHub release.
-6. It then runs to completion unattended — npm, the container image, and every package channel. **There is no approval prompt.** Merging the bump PR is the approval.
+6. It then runs to completion unattended — npm, the container image, and, for a stable release, every package channel. **There is no approval prompt.** Merging the bump PR is the approval.
 7. After the tag exists, ship the website: point `CLI_SOURCE_REF` in the website repository at the new tag, run `npm run sync:cli` there, and push.
-8. The tag also dispatches **Published install smoke**, which installs the release from every live feed the way the documentation tells users to, starts it, and removes it again. **It cannot gate the release** — by the time it can say anything the release has shipped — so a failure there means a channel needs repairing, not that the release should be held. Release failures comment on the bump PR. The same workflow runs weekly against the current stable release and opens an issue instead, closing it once the channel recovers. A channel whose publish job failed is never scheduled, so it is reported once, in the release report, rather than twice.
+8. A stable tag also dispatches **Published install smoke**, which installs the release from every live feed the way the documentation tells users to, starts it, and removes it again. **It cannot gate the release** — by the time it can say anything the release has shipped — so a failure there means a channel needs repairing, not that the release should be held. Release failures comment on the bump PR. The same workflow runs weekly against the current stable release and opens an issue instead, closing it once the channel recovers. A channel whose publish job failed is never scheduled, so it is reported once, in the release report, rather than twice.
 
 Worth knowing:
 
 - The bump has to be on a branch because the release workflow refuses to run on `main` against a tag that already exists.
-- Step 7 comes **after** the tag, not before — the published docs describe the version people can actually install, so documentation of unreleased behaviour must not go out early.
+- Step 7 comes **after** the tag, not before — `npm run sync:cli` points the website at a published tag, so the tag has to exist first. Docs may run slightly ahead of a release; only the release-time sync waits for it.
 - **The rehearsal is the checkpoint, not a gate.** `gh workflow run release.yml --ref <bump-branch> -f dry_run=true` exercises the whole graph up to the first publish. Use it when a release carries anything risky — once npm has a version number it has it forever.
-- The `release` environment still restricts deployments to `main` and `v*.*.*` tags, and still carries the Docker/Chocolatey/tap credentials. **Never remove `environment: release` from a job** to simplify something — it is the credential scope, and npm's trusted publisher is pinned to that environment name.
+- The `release` environment still restricts deployments to `main` and `v*.*.*` tags, and carries the npm and container-image credentials. The package channels publish from `packaging` instead — Homebrew, Scoop, Chocolatey, WinGet and AUR all use that environment. **Never remove an `environment:` from a publishing job** to simplify something — it is the credential scope, and npm's trusted publisher is pinned to the `release` environment name.
 - **The AUR** is expected to show as skipped until it is published. Chocolatey and WinGet now publish on every stable release, and each reports itself as *submitted*: both join a queue somebody else works, so the version reaches those feeds days later. The published install smoke reports a version still in its queue as not run, and as a failure once it has been waiting more than two weeks.
 
 ### UI Changes
@@ -122,9 +122,9 @@ Worth knowing:
 
 ### Changelog Maintenance
 
-- **Always keep `CHANGELOG.md` up to date**. For every change you make, you can immediately add, remove, modify or optimise relevant entries in the `## [Unreleased]` section before committing.
-- Structure the `[Unreleased]` section as follows:
-  - **Summary** (at the very top): Add or modify **only a single concise, user-facing line** per bigger or notable change. This high-level summary will be used for release notes and quick overviews.
+- **Always keep `CHANGELOG.md` up to date**. For every change you make, add, remove, modify or optimise the relevant entries in the `## Unreleased` section before committing.
+- Structure the `Unreleased` section as follows:
+  - **Summary** (at the very top): Add or modify **only a single concise, user-facing line** per bigger or notable change; non-user-facing changes go under Detailed Changes only. This high-level summary will be used for release notes and quick overviews.
   - **Detailed Changes** (immediately below): Provide **more detailed** entries organized under standard category headings (`### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed`, `### Security`, `### Performance`, etc.).
 - Write in clear, professional, benefit-oriented language suitable for both users and developers. Focus on human-readable changes rather than raw commit messages.
-- No need to write to `[Unreleased]` when the only change was a dependency version update, unless it is a major version.
+- No need to write to `Unreleased` when the only change was a dependency version update, unless it is a major version.

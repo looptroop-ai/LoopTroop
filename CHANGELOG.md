@@ -17,7 +17,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Changed
 
-- Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules.
+- Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules, and aligned `CONTRIBUTING.md` so every change gets an `Unreleased` entry.
 
 ### Fixed
 

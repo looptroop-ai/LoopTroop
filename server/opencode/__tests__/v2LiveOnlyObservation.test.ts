@@ -421,6 +421,43 @@ function createLiveOnlyServer(options: LiveOnlyServerOptions = {}) {
 const promptParts = [{ type: "text" as const, content: "prompt" }];
 
 describe("OpenCode v2 live-only event coverage", () => {
+  it.each(["live", "replay"])(
+    "attributes the response when first-token timing arrives through %s",
+    async (source) => {
+      const step = { sessionID: "session-1", assistantMessageID: "assistant-own" };
+      const events: LiveEvent[] = [
+        ...inboxLifecycle(startCursor + 1, "inbox-own"),
+        { type: "session.step.started", seq: startCursor + 4, data: step },
+        { type: "session.step.first-token", seq: startCursor + 5, data: step },
+        {
+          type: "session.step.ended",
+          seq: startCursor + 6,
+          data: { ...step, finish: "stop" },
+        },
+        {
+          type: "session.execution.succeeded",
+          seq: startCursor + 7,
+          data: { sessionID: step.sessionID },
+        },
+      ];
+      const server = createLiveOnlyServer(
+        source === "live"
+          ? { onPrompt: (emit) => events.forEach(emit) }
+          : { replayRecoveries: events },
+      );
+
+      await expect(
+        server.adapter.promptSession(
+          "session-1",
+          promptParts,
+          AbortSignal.timeout(5_000),
+        ),
+      ).resolves.toBe("live answer");
+      expect(server.promptPostCount).toBe(1);
+      expect(server.logPayloadCount).toBe(source === "live" ? 0 : events.length);
+    },
+  );
+
   it.each([
     { failure: "EOF", streamFailure: undefined },
     { failure: "invalid JSON", streamFailure: "invalid-json" as const },

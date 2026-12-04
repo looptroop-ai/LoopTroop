@@ -422,21 +422,29 @@ const promptParts = [{ type: "text" as const, content: "prompt" }];
 
 describe("OpenCode v2 live-only event coverage", () => {
   it.each(["live", "replay"])(
-    "attributes the response when first-token timing arrives through %s",
+    "counts first-token timing before text output through %s",
     async (source) => {
       const step = { sessionID: "session-1", assistantMessageID: "assistant-own" };
+      const textPart = { ...step, ordinal: 0 };
       const events: LiveEvent[] = [
         ...inboxLifecycle(startCursor + 1, "inbox-own"),
         { type: "session.step.started", seq: startCursor + 4, data: step },
         { type: "session.step.first-token", seq: startCursor + 5, data: step },
+        { type: "session.text.started", seq: startCursor + 6, data: textPart },
+        {
+          type: "session.text.ended",
+          seq: startCursor + 7,
+          data: { ...textPart, text: "live answer" },
+        },
+        { type: "session.step.streamed", seq: startCursor + 8, data: step },
         {
           type: "session.step.ended",
-          seq: startCursor + 6,
+          seq: startCursor + 9,
           data: { ...step, finish: "stop" },
         },
         {
           type: "session.execution.succeeded",
-          seq: startCursor + 7,
+          seq: startCursor + 10,
           data: { sessionID: step.sessionID },
         },
       ];
@@ -446,17 +454,54 @@ describe("OpenCode v2 live-only event coverage", () => {
           : { replayRecoveries: events },
       );
 
-      await expect(
-        server.adapter.promptSession(
-          "session-1",
-          promptParts,
-          AbortSignal.timeout(5_000),
-        ),
-      ).resolves.toBe("live answer");
-      expect(server.promptPostCount).toBe(1);
-      expect(server.logPayloadCount).toBe(source === "live" ? 0 : events.length);
+      const controller = new AbortController();
+      const completedText: string[] = [];
+      const prompt = server.adapter.promptSession(
+        "session-1",
+        promptParts,
+        controller.signal,
+        {
+          onEvent(event) {
+            if (event.type === "text" && event.complete) completedText.push(event.text);
+          },
+        },
+      );
+      try {
+        await expect(settleWithin(prompt, 1_000)).resolves.toBe("live answer");
+        expect(completedText).toContain("live answer");
+        expect(server.promptPostCount).toBe(1);
+        expect(server.currentWatermark).toBe(startCursor + events.length);
+        expect(server.logPayloadCount).toBe(source === "live" ? 0 : events.length);
+      } finally {
+        controller.abort(new DOMException("test cleanup", "AbortError"));
+        await settleWithin(prompt.catch(() => undefined), 1_000);
+      }
     },
   );
+
+  it("accepts first-token and archive history before unarchiving on dispatch", async () => {
+    const data = { sessionID: "session-1" };
+    const server = createLiveOnlyServer({
+      historicalEvents: [
+        {
+          type: "session.step.first-token",
+          seq: startCursor - 1,
+          data: { ...data, assistantMessageID: "assistant-old" },
+        },
+        { type: "session.archived", seq: startCursor, data },
+      ],
+      onPrompt(emit) {
+        emit({ type: "session.unarchived", seq: startCursor + 1, data });
+        emitSuccessfulPrompt(emit, startCursor + 2, "inbox-own");
+      },
+    });
+
+    await expect(
+      server.adapter.promptSession("session-1", promptParts, AbortSignal.timeout(5_000)),
+    ).resolves.toBe("live answer");
+    expect(server.promptPostCount).toBe(1);
+    expect(server.logPayloadCount).toBe(2);
+  });
 
   it.each([
     { failure: "EOF", streamFailure: undefined },

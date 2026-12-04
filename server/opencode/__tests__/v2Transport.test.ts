@@ -614,10 +614,14 @@ describe("OpenCode v2 fetch transport", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("waits for the durable log watermark and returns only events after the requested cursor", async () => {
+  it("replays events persisted while the live subscription was connecting", async () => {
+    const eventRequested = deferred();
+    const connect = deferred();
     const { transport, requests } = createTransport((request) => {
-      if (request.url.pathname === "/api/event")
-        return eventStream([{ type: "server.connected" }]);
+      if (request.url.pathname === "/api/event") {
+        eventRequested.resolve();
+        return connect.promise.then(() => eventStream([{ type: "server.connected" }]));
+      }
       if (request.url.pathname.endsWith("/log")) {
         expect(request.url.searchParams.get("follow")).toBe("false");
         expect(request.url.searchParams.get("after")).toBe("4");
@@ -633,14 +637,19 @@ describe("OpenCode v2 fetch transport", () => {
       throw new Error(`Unexpected ${request.method} ${request.url}`);
     });
 
-    const subscription = await transport.subscribeToEvents(
+    const opening = transport.subscribeToEvents(
       "session-1",
       "/workspace",
       undefined,
       undefined,
       4,
     );
-    expect(subscription.cursor).toBe(5);
+    await eventRequested.promise;
+    expect(requests.map((request) => request.url.pathname)).toEqual(["/api/event"]);
+    connect.resolve();
+
+    const subscription = await opening;
+    expect(subscription).toMatchObject({ cursor: 5, coverageComplete: true });
     const events = subscription.events;
     const createIterator = events[Symbol.asyncIterator];
     const iterator = createIterator.call(events);

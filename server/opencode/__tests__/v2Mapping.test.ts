@@ -400,6 +400,8 @@ describe('OpenCode v2 wire mappings', () => {
 
   it('accounts for the pinned durable no-op manifest and leaves unknown durable events unmapped', () => {
     for (const type of [
+      'session.archived',
+      'session.unarchived',
       'session.moved',
       'session.message.content.updated',
       'session.compaction.started',
@@ -412,6 +414,11 @@ describe('OpenCode v2 wire mappings', () => {
         durable: { aggregateID: 'session-1', seq: 12 },
       }, 'session-1')).toEqual({ cursor: 12 })
     }
+    expect(mapV2Event({
+      type: 'session.step.first-token',
+      data: { sessionID: 'session-1', assistantMessageID: 'assistant-1' },
+      durable: { aggregateID: 'session-1', seq: 12 },
+    }, 'session-1')).toEqual({ cursor: 12 })
     expect(mapV2Event({
       type: 'session.future.unknown',
       data: { sessionID: 'session-1' },

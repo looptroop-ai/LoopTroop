@@ -11,7 +11,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Summary
 
-- Fixed OpenCode prompts that could fail with a sequence gap as soon as the model started responding.
+- Fixed false OpenCode sequence-gap errors caused by first-token timing and session archive events.
 - A release no longer stops at its install test because npm listed the new version a few minutes before it served the package.
 - The weekly install check reports a version still waiting in Chocolatey's moderation queue as not run instead of failing.
 - Release and install-check failure issues close themselves once the failure is fixed: after a successful "Re-run failed jobs", or when a newer release passes every channel.
@@ -22,7 +22,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Fixed
 
-- LoopTroop counts OpenCode's `session.step.first-token` timing event in both the live stream and session log. This keeps a valid response from being rejected as incomplete when the first token arrives.
+- LoopTroop counts OpenCode's `session.step.first-token`, `session.archived`, and `session.unarchived` events when checking the live stream and session log. These events advance the sequence cursor without affecting which response belongs to the prompt.
 - The release's Registry smoke, and the published install smoke's npm, bun, pnpm and Yarn legs, wait until the registry serves the new version's tarball, not only until it lists the version, for up to ten minutes instead of three. The 0.6.5 release stopped at this test: npm listed the version, then answered 404 for its tarball for about five more minutes and cached that 404 for five minutes at a time. Each poll asks `npm view` once for both the version and the tarball address, and gives the tarball request 30 seconds. A registry error other than 404 still fails the leg at once.
 - The published install smoke's Chocolatey leg reports a version still waiting in Chocolatey's moderation queue as not run, as intended. `choco search --version` finds a submitted version before it is approved, so the leg used to treat it as published, install the previous approved version with `choco install looptroop`, and fail. A version the search finds now counts as served unless moderation says it is still queued or was rejected; if the moderation lookup itself fails, the search's answer stands.
 - **Re-run failed jobs** that finishes a release closes its "Release vX.Y.Z: partial failure" issue, provided that run reached the tag and the container notes itself. A full re-run, a new dispatch or a republish workflow cannot prove that, so the issue says to close it by hand after those.

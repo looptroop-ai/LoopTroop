@@ -8,7 +8,7 @@ this file.
 
 ## npm Packages
 
-130 packages are redistributed: runtime dependencies plus the
+129 packages are redistributed: runtime dependencies plus the
 frontend packages inlined into the client bundle.
 
 | Package | Version | Licence | Copyright |
@@ -30,41 +30,40 @@ frontend packages inlined into the client bundle.
 | `@lezer/yaml` | 1.0.4 | MIT | Copyright (C) 2024 by Marijn Haverbeke <marijnh@gmail.com> and others |
 | `@marijn/find-cluster-break` | 1.0.4 | MIT | Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin> |
 | `@opencode-ai/sdk` | 1.19.6 | MIT | - |
-| `@radix-ui/number` | 1.1.3 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/primitive` | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-collection` | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-compose-refs` | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-context` | 1.3.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-dialog` | 1.3.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-direction` | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-dismissable-layer` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-dropdown-menu` | 2.2.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-focus-guards` | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-focus-scope` | 1.3.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-hover-card` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-id` | 1.1.4 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-menu` | 2.2.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-popper` | 1.4.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-portal` | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-presence` | 1.1.11 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-primitive` | 2.2.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-roving-focus` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-scroll-area` | 1.4.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-separator` | 1.2.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-slot` | 1.5.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-tooltip` | 1.4.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-callback-ref` | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-controllable-state` | 1.3.0 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-effect-event` | 0.0.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-is-hydrated` | 0.1.3 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-layout-effect` | 1.1.4 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-size` | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-visually-hidden` | 1.2.13 | MIT | Copyright (c) 2022 WorkOS |
-| `@tanstack/query-core` | 5.108.4 | MIT | Copyright (c) 2021-present Tanner Linsley |
-| `@tanstack/react-query` | 5.108.4 | MIT | Copyright (c) 2021-present Tanner Linsley |
+| `@radix-ui/number` | 1.1.4 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/primitive` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-collection` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-compose-refs` | 1.1.6 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-context` | 1.3.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-dialog` | 1.3.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-direction` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-dismissable-layer` | 1.2.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-dropdown-menu` | 2.2.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-focus-guards` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-focus-scope` | 1.3.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-hover-card` | 1.2.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-id` | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-menu` | 2.2.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-popper` | 1.4.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-portal` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-presence` | 1.1.12 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-primitive` | 2.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-roving-focus` | 1.2.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-scroll-area` | 1.4.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-separator` | 1.2.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-slot` | 1.5.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-tooltip` | 1.4.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-callback-ref` | 1.1.6 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-controllable-state` | 1.3.1 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-effect-event` | 0.0.6 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-is-hydrated` | 0.1.4 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-layout-effect` | 1.1.5 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-size` | 1.1.6 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-visually-hidden` | 1.2.14 | MIT | Copyright (c) 2022 WorkOS |
+| `@tanstack/query-core` | 5.108.5 | MIT | Copyright (c) 2021-present Tanner Linsley |
+| `@tanstack/react-query` | 5.108.5 | MIT | Copyright (c) 2021-present Tanner Linsley |
 | `@ungap/structured-clone` | 1.4.0 | ISC | Copyright (c) 2021, Andrea Giammarchi, @WebReflection |
 | `argparse` | 3.0.4 | PSF-2.0 | - |
-| `aria-hidden` | 1.2.6 | MIT | Copyright (c) 2017 Anton Korzunov |
 | `bail` | 2.0.2 | MIT | Copyright (c) 2015 Titus Wormer <tituswormer@gmail.com> |
 | `class-variance-authority` | 0.7.1 | Apache-2.0 | Copyright 2022 Joe Bell |
 | `clsx` | 2.1.1 | MIT | Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com) |
@@ -84,7 +83,7 @@ frontend packages inlined into the client bundle.
 | `is-plain-obj` | 4.1.0 | MIT | Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com) |
 | `isexe` | 2.0.0 | ISC | Copyright (c) Isaac Z. Schlueter and Contributors |
 | `js-yaml` | 5.5.0 | MIT | Copyright (C) 2011-2015 by Vitaly Puzrin |
-| `lucide-react` | 1.84.0 | ISC | Copyright (c) 2026 Lucide Icons and Contributors |
+| `lucide-react` | 1.88.0 | ISC | Copyright (c) 2026 Lucide Icons and Contributors |
 | `mdast-util-from-markdown` | 2.1.0 | MIT | Copyright (c) Titus Wormer <tituswormer@gmail.com> |
 | `mdast-util-to-hast` | 13.2.1 | MIT | Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com> |
 | `mdast-util-to-string` | 4.0.0 | MIT | Copyright (c) 2015 Titus Wormer <tituswormer@gmail.com> |
@@ -125,7 +124,7 @@ frontend packages inlined into the client bundle.
 | `style-mod` | 4.1.4 | MIT | Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
 | `style-to-js` | 1.1.21 | MIT | Copyright (c) 2020 Menglin "Mark" Xu <mark@remarkablemark.org> |
 | `style-to-object` | 1.0.14 | MIT | Copyright (c) 2017 Menglin "Mark" Xu <mark@remarkablemark.org> |
-| `tailwind-merge` | 3.7.1 | MIT | Copyright (c) 2021 Dany Castillo |
+| `tailwind-merge` | 3.7.3 | MIT | Copyright (c) 2021 Dany Castillo |
 | `trim-lines` | 3.0.1 | MIT | Copyright (c) 2015 Titus Wormer <mailto:tituswormer@gmail.com> |
 | `trough` | 2.2.0 | MIT | Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com> |
 | `tslib` | 2.8.1 | 0BSD | Copyright (c) Microsoft Corporation. |
@@ -151,7 +150,7 @@ in the table above and the upstream repository.
 
 ### MIT
 
-Applies to: `@radix-ui/number@1.1.3`, `@radix-ui/primitive@1.2.0`, `@radix-ui/react-collection@1.2.0`, `@radix-ui/react-compose-refs@1.1.5`, `@radix-ui/react-context@1.3.0`, `@radix-ui/react-dialog@1.3.1`, `@radix-ui/react-direction@1.2.0`, `@radix-ui/react-dismissable-layer@1.2.1`, `@radix-ui/react-dropdown-menu@2.2.1`, `@radix-ui/react-focus-guards@1.2.0`, `@radix-ui/react-focus-scope@1.3.1`, `@radix-ui/react-hover-card@1.2.1`, `@radix-ui/react-id@1.1.4`, `@radix-ui/react-menu@2.2.1`, `@radix-ui/react-popper@1.4.0`, `@radix-ui/react-portal@1.2.0`, `@radix-ui/react-presence@1.1.11`, `@radix-ui/react-primitive@2.2.0`, `@radix-ui/react-roving-focus@1.2.1`, `@radix-ui/react-scroll-area@1.4.0`, `@radix-ui/react-separator@1.2.0`, `@radix-ui/react-slot@1.5.0`, `@radix-ui/react-tooltip@1.4.1`, `@radix-ui/react-use-callback-ref@1.1.5`, `@radix-ui/react-use-controllable-state@1.3.0`, `@radix-ui/react-use-effect-event@0.0.5`, `@radix-ui/react-use-is-hydrated@0.1.3`, `@radix-ui/react-use-layout-effect@1.1.4`, `@radix-ui/react-use-size@1.1.5`, `@radix-ui/react-visually-hidden@1.2.13`
+Applies to: `@radix-ui/number@1.1.4`, `@radix-ui/primitive@1.2.1`, `@radix-ui/react-collection@1.2.1`, `@radix-ui/react-compose-refs@1.1.6`, `@radix-ui/react-context@1.3.1`, `@radix-ui/react-dialog@1.3.2`, `@radix-ui/react-direction@1.2.1`, `@radix-ui/react-dismissable-layer@1.2.2`, `@radix-ui/react-dropdown-menu@2.2.2`, `@radix-ui/react-focus-guards@1.2.1`, `@radix-ui/react-focus-scope@1.3.2`, `@radix-ui/react-hover-card@1.2.2`, `@radix-ui/react-id@1.1.5`, `@radix-ui/react-menu@2.2.2`, `@radix-ui/react-popper@1.4.1`, `@radix-ui/react-portal@1.2.1`, `@radix-ui/react-presence@1.1.12`, `@radix-ui/react-primitive@2.2.1`, `@radix-ui/react-roving-focus@1.2.2`, `@radix-ui/react-scroll-area@1.4.1`, `@radix-ui/react-separator@1.2.1`, `@radix-ui/react-slot@1.5.1`, `@radix-ui/react-tooltip@1.4.2`, `@radix-ui/react-use-callback-ref@1.1.6`, `@radix-ui/react-use-controllable-state@1.3.1`, `@radix-ui/react-use-effect-event@0.0.6`, `@radix-ui/react-use-is-hydrated@0.1.4`, `@radix-ui/react-use-layout-effect@1.1.5`, `@radix-ui/react-use-size@1.1.6`, `@radix-ui/react-visually-hidden@1.2.14`
 
 ```text
 MIT License
@@ -204,34 +203,6 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
-### MIT
-
-Applies to: `aria-hidden@1.2.6`, `react-remove-scroll@2.7.2`, `react-style-singleton@2.2.3`, `use-callback-ref@1.3.3`, `use-sidecar@1.1.3`
-
-```text
-MIT License
-
-Copyright (c) 2017 Anton Korzunov
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 
 ### MIT
@@ -316,6 +287,34 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### MIT
+
+Applies to: `react-remove-scroll@2.7.2`, `react-style-singleton@2.2.3`, `use-callback-ref@1.3.3`, `use-sidecar@1.1.3`
+
+```text
+MIT License
+
+Copyright (c) 2017 Anton Korzunov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### MIT
@@ -405,7 +404,7 @@ SOFTWARE.
 
 ### MIT
 
-Applies to: `@tanstack/query-core@5.108.4`, `@tanstack/react-query@5.108.4`
+Applies to: `@tanstack/query-core@5.108.5`, `@tanstack/react-query@5.108.5`
 
 ```text
 MIT License
@@ -1187,7 +1186,7 @@ THE SOFTWARE.
 
 ### ISC
 
-Applies to: `lucide-react@1.84.0`
+Applies to: `lucide-react@1.88.0`
 
 ```text
 ISC License
@@ -1450,7 +1449,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### MIT
 
-Applies to: `tailwind-merge@3.7.1`
+Applies to: `tailwind-merge@3.7.3`
 
 ```text
 MIT License

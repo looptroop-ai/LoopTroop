@@ -731,9 +731,10 @@ async function stopIncompleteStart(
 }
 
 /**
- * Asks the daemon to shut itself down, escalating only when that request was
- * not accepted. An accepted request that cannot prove completion is returned
- * as retryable incomplete so its ownership boundary is not destroyed.
+ * Asks the daemon to shut itself down. An accepted request gets the graceful
+ * and cleanup windows; a generation that has published `shutdownPending` and
+ * outlives them is force-stopped as a last resort, because its closed listener
+ * leaves no other way to finish and release ownership.
  *
  * The HTTP request is first because it is the only rung that works everywhere:
  * it reaches the daemon's own graceful path, which stops an OpenCode it owns
@@ -769,6 +770,30 @@ export async function stopRunningDaemon(
     }
     return finishStop(state, options.configDir, false)
   }
+  /**
+   * The daemon committed to its own cleanup but outlived the cleanup window.
+   * A stuck generation must not keep the ownership records and its log file
+   * forever: verify that the live pid is still this daemon, then stop its whole
+   * tree so any command descendant it still owns goes with it.
+   */
+  const forcePendingStop = async (): Promise<StopOutcome> => {
+    // POSIX command children lead their own process groups, which killing the
+    // daemon's group cannot reach. Keep the retry boundary there; only Windows
+    // has a tree kill that includes those children.
+    if (process.platform !== 'win32') {
+      return { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
+    }
+    const identity = stillTheDaemon(state)
+    if (identity === 'gone') return outcomeAfterExit(readDaemonState(options.configDir))
+    if (identity !== 'ours') {
+      return { kind: 'not-ours', pid: state.pid, reason: identity.reason }
+    }
+    const killed = await killProcessTree(state.pid, state.startToken ?? null)
+    if (!killed || !await waitForExit(state.pid, budgets.forceMs)) {
+      return { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
+    }
+    return finishStop(state, options.configDir, true)
+  }
 
   const accepted = await requestShutdown(state)
   if (accepted) {
@@ -787,22 +812,24 @@ export async function stopRunningDaemon(
     }
 
     if (exited) return outcomeAfterExit(fresh)
-    // The daemon acknowledged the authenticated request and is still alive.
-    // Its supervisor may be retaining an OpenCode child deliberately; do not
-    // escalate to a blind SIGKILL or clear the records that make retry safe.
+    // The daemon acknowledged the authenticated request, published the pending
+    // marker, and still outlived the cleanup window. It is wedged rather than
+    // slow; force its tree down so its owned command descendants and records
+    // cannot outlive the generation.
     return shutdownPending
-      ? { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
+      ? forcePendingStop()
       : { kind: 'incomplete', pid: state.pid }
   }
 
   const freshAfterFailedRequest = readDaemonState(options.configDir)
   const shutdownPending = isShutdownPending(freshAfterFailedRequest)
   if (shutdownPending) {
-    // This generation already began an in-process shutdown. Once its listener
-    // is gone, force escalation would destroy the only retry boundary. POSIX
-    // can give the daemon's own signal handler one bounded retry when its
-    // recorded identity still matches; Windows has no graceful signal, so it
-    // remains incomplete until the authenticated control plane is reachable.
+    // This generation already began an in-process shutdown and its listener is
+    // gone. POSIX can give the daemon's own signal handler one bounded retry
+    // when the recorded identity still matches; Windows has no graceful
+    // signal. Either way, wait the cleanup window and then force the tree down
+    // if the daemon is still alive, so a stuck generation cannot keep its
+    // ownership records forever.
     if (process.platform !== 'win32') {
       const identity = stillTheDaemon(state)
       if (identity === 'ours') {
@@ -819,13 +846,12 @@ export async function stopRunningDaemon(
       }
     }
     // A retry can arrive after the daemon has closed its listener but while
-    // its own runtime drain is still finishing. Keep waiting for that drain,
-    // without force-killing it, instead of returning incomplete moments
-    // before it clears the records.
+    // its own runtime drain is still finishing. Wait for that drain first, then
+    // force a generation that outlives the cleanup window.
     if (await waitForExit(state.pid, budgets.cleanupMs)) {
       return outcomeAfterExit(readDaemonState(options.configDir))
     }
-    return { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
+    return forcePendingStop()
   }
 
   const beforeSignal = stillTheDaemon(state)
@@ -864,7 +890,12 @@ export async function stopRunningDaemon(
   await new Promise<void>((resolve) => setImmediate(resolve))
   const pendingBeforeForce = readDaemonState(options.configDir)
   if (pendingBeforeForce?.instanceId === state.instanceId && pendingBeforeForce.shutdownPending) {
-    return { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
+    // A pending marker published this late still earns the daemon its cleanup
+    // window before the tree is forced down.
+    if (await waitForExit(state.pid, budgets.cleanupMs)) {
+      return outcomeAfterExit(readDaemonState(options.configDir))
+    }
+    return forcePendingStop()
   }
 
   const killed = await killProcessTree(state.pid, expectedStartToken)
@@ -879,10 +910,18 @@ export async function stopRunningDaemon(
   }
 
   const pendingAfterForce = readDaemonState(options.configDir)
-  if (pendingAfterForce?.instanceId === state.instanceId && pendingAfterForce.shutdownPending) {
+  if (pendingAfterForce?.instanceId === state.instanceId
+    && pendingAfterForce.shutdownPending
+    && process.platform !== 'win32') {
+    // A POSIX daemon-group kill cannot reach command children in their own
+    // groups. If a pending marker appeared during the kill, keep the records
+    // even though the daemon leader is gone.
     return { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
   }
 
+  // The daemon is dead after the kill and wait above. A pending marker it
+  // published during that race no longer blocks a Windows tree stop, which
+  // included its command children.
   return finishStop(state, options.configDir, true)
 }
 
@@ -906,7 +945,7 @@ async function finishStop(state: DaemonState, configDir: string | undefined, for
   const fresh = readDaemonState(configDir)
   const left = await reapLeftOpenCode(fresh?.instanceId === state.instanceId ? fresh : state)
   if (left !== null) return left
-  clearDaemonState(state.instanceId, configDir)
+  clearDaemonState(state.instanceId, configDir, { confirmedShutdown: forced })
   return { kind: 'stopped', forced }
 }
 

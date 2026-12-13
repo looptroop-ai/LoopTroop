@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { readProcessStartToken } from '../server/lib/processIdentity'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -10,10 +10,22 @@ import { readRunningDaemon, stopRunningDaemon, type StopBudgets } from '../serve
 import { getDaemonLockPath, getDaemonStatePath, readDaemonState, readDaemonStartFailure, writeDaemonStartFailure, writeDaemonState, type DaemonState } from '../server/lib/daemonPaths'
 import { removeTempDir } from '../server/test/tempDir'
 
+const killHook = vi.hoisted(() => ({ onKill: null as null | (() => void) }))
+vi.mock('../server/cli/processControl', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../server/cli/processControl')>()
+  return {
+    ...actual,
+    killProcessTree: vi.fn(async (...args: Parameters<typeof actual.killProcessTree>) => {
+      killHook.onKill?.()
+      return actual.killProcessTree(...args)
+    }),
+  }
+})
+
 /**
- * 2.7 contract: `stop` asks the daemon over HTTP, escalates only when that
- * request was not accepted, and every fallback rung is bounded. An accepted
- * request that cannot prove owned cleanup retains the retry boundary.
+ * 2.7 contract: `stop` asks the daemon over HTTP, waits for an accepted
+ * cleanup, and force-stops a generation that publishes `shutdownPending` but
+ * outlives the cleanup window. Every fallback rung is bounded.
  */
 describe('stopping a running daemon', () => {
   const tempDirs: string[] = []
@@ -212,6 +224,24 @@ describe('stopping a running daemon', () => {
     expect(existsSync(getDaemonLockPath(configDir))).toBe(false)
   }
 
+  async function expectWedgedPendingOutcome(configDir: string, state: DaemonState): Promise<void> {
+    const outcome = await stopRunningDaemon(state, { configDir, budgets: FAST_BUDGETS })
+    if (process.platform === 'win32') {
+      // Windows taskkill /T reaches the daemon's command children, so the
+      // forced stop can safely clear ownership.
+      expect(outcome).toEqual({ kind: 'stopped', forced: true })
+      expect(isAlive(state.pid)).toBe(false)
+      expect(existsSync(getDaemonStatePath(configDir))).toBe(false)
+      expect(existsSync(getDaemonLockPath(configDir))).toBe(false)
+      return
+    }
+    // POSIX command children lead their own groups; the retry boundary stays.
+    expect(outcome).toEqual({ kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' })
+    expect(isAlive(state.pid)).toBe(true)
+    expect(existsSync(getDaemonStatePath(configDir))).toBe(true)
+    expect(existsSync(getDaemonLockPath(configDir))).toBe(true)
+  }
+
   it('waits for a pending daemon cleanup that outlasts the graceful budget', async () => {
     const fixture = await startPendingStopFixture({
       onShutdown: ({ fake, configDir, pid, startToken }) => {
@@ -236,63 +266,51 @@ describe('stopping a running daemon', () => {
     await expectPendingStopSucceeds(fixture.configDir, pending)
   })
 
-  it('never force-kills a generation whose runtime close is already pending', async () => {
-    const configDir = makeConfigDir()
-    const pid = spawnStandIn(true)
-    const startToken = readProcessStartToken(pid)
-    expect(startToken).not.toBeNull()
-    const fake = await startFakeDaemon({ instanceId: 'instance-under-test', apiToken: 'test-api-token' })
-    writeLock(configDir, pid)
-    writeFileSync(getDaemonStatePath(configDir), JSON.stringify(makeState({
-      pid,
-      port: fake.port,
-      startToken: startToken ?? undefined,
-      shutdownPending: true,
-    })))
+  it('handles a pending generation after the cleanup window', async () => {
+    const fixture = await startPendingStopFixture()
+    const pending = { ...fixture.state, shutdownPending: true }
+    writeDaemonState(pending, fixture.configDir)
 
-    const outcome = await stopRunningDaemon(
-      makeState({ pid, port: fake.port, startToken: startToken ?? undefined, shutdownPending: true }),
-      { configDir, budgets: FAST_BUDGETS },
-    )
-
-    expect(outcome).toEqual({ kind: 'incomplete', pid, context: 'shutdown-pending' })
-    expect(isAlive(pid)).toBe(true)
-    expect(existsSync(getDaemonLockPath(configDir))).toBe(true)
-    expect(existsSync(getDaemonStatePath(configDir))).toBe(true)
+    await expectWedgedPendingOutcome(fixture.configDir, pending)
   })
 
-  it('refreshes shutdown-pending state before any force escalation', async () => {
-    const configDir = makeConfigDir()
-    const pid = spawnStandIn(true)
-    const startToken = readProcessStartToken(pid)
-    expect(startToken).not.toBeNull()
-    const fake = await startFakeDaemon({
-      instanceId: 'instance-under-test',
-      apiToken: 'test-api-token',
-      onShutdown: () => {
-        writeDaemonState(makeState({
-          pid,
-          port: fake.port,
-          startToken: startToken ?? undefined,
-          shutdownPending: true,
-        }), configDir)
+  it('handles a pending marker published during the graceful wait', async () => {
+    const fixture = await startPendingStopFixture({
+      onShutdown: ({ fake, configDir, pid, startToken }) => {
+        writeDaemonState(makeState({ pid, port: fake.port, startToken, shutdownPending: true }), configDir)
       },
     })
-    writeLock(configDir, pid)
-    const state = makeState({ pid, port: fake.port, startToken: startToken ?? undefined })
-    writeDaemonState(state, configDir)
+    writeDaemonState(fixture.state, fixture.configDir)
 
-    const outcome = await stopRunningDaemon(state, { configDir, budgets: FAST_BUDGETS })
-
-    expect(outcome).toEqual({ kind: 'incomplete', pid, context: 'shutdown-pending' })
-    // Windows force escalation may race the leader's exit; the retained
-    // lock/state, not a momentary liveness observation, is the retry boundary.
-    if (process.platform !== 'win32') expect(isAlive(pid)).toBe(true)
-    expect(existsSync(getDaemonLockPath(configDir))).toBe(true)
-    expect(existsSync(getDaemonStatePath(configDir))).toBe(true)
+    await expectWedgedPendingOutcome(fixture.configDir, fixture.state)
   })
 
-  it('refreshes shutdown-pending state immediately before force escalation', async () => {
+  it('handles a closed listener with cleanup still pending', async () => {
+    const fixture = await startPendingStopFixture({ closeListener: true })
+    const pending = { ...fixture.state, shutdownPending: true }
+    writeDaemonState(pending, fixture.configDir)
+
+    await expectWedgedPendingOutcome(fixture.configDir, pending)
+  })
+
+  it('does not force a pending generation whose pid no longer matches its token', async () => {
+    const fixture = await startPendingStopFixture()
+    const mismatched = { ...fixture.state, startToken: 'not-this-process', shutdownPending: true }
+    writeDaemonState(mismatched, fixture.configDir)
+
+    const outcome = await stopRunningDaemon(mismatched, { configDir: fixture.configDir, budgets: FAST_BUDGETS })
+
+    if (process.platform === 'win32') {
+      expect(outcome).toMatchObject({ kind: 'not-ours', pid: fixture.pid })
+    } else {
+      expect(outcome).toMatchObject({ kind: 'incomplete', pid: fixture.pid, context: 'shutdown-pending' })
+    }
+    expect(isAlive(fixture.pid)).toBe(true)
+    expect(existsSync(getDaemonStatePath(fixture.configDir))).toBe(true)
+    expect(existsSync(getDaemonLockPath(fixture.configDir))).toBe(true)
+  })
+
+  it.runIf(process.platform !== 'win32')('retains a pending record published during the ordinary kill', async () => {
     const configDir = makeConfigDir()
     const pid = await spawnReadyStandIn()
     const startToken = readProcessStartToken(pid)
@@ -300,18 +318,20 @@ describe('stopping a running daemon', () => {
     writeLock(configDir, pid)
     const state = makeState({ pid, port: 1, startToken: startToken ?? undefined })
     writeDaemonState(state, configDir)
-    const pendingState = makeState({ pid, port: 1, shutdownPending: true })
-    const pendingTimer = setTimeout(() => writeDaemonState(pendingState, configDir), 50)
-    pendingTimer.unref()
+    killHook.onKill = () => {
+      writeDaemonState({ ...state, shutdownPending: true }, configDir)
+    }
 
-    const outcome = await stopRunningDaemon(state, { configDir, budgets: FAST_BUDGETS })
+    try {
+      const outcome = await stopRunningDaemon(state, { configDir, budgets: FAST_BUDGETS })
 
-    expect(outcome).toEqual({ kind: 'incomplete', pid, context: 'shutdown-pending' })
-    // The Windows taskkill tree may finish before this assertion or just after
-    // it. POSIX keeps the stronger leader-liveness check.
-    if (process.platform !== 'win32') expect(isAlive(pid)).toBe(true)
-    expect(readDaemonState(configDir)?.shutdownPending).toBe(true)
-    expect(existsSync(getDaemonLockPath(configDir))).toBe(true)
+      expect(outcome).toEqual({ kind: 'incomplete', pid, context: 'shutdown-pending' })
+      expect(isAlive(pid)).toBe(false)
+      expect(readDaemonState(configDir)?.shutdownPending).toBe(true)
+      expect(existsSync(getDaemonLockPath(configDir))).toBe(true)
+    } finally {
+      killHook.onKill = null
+    }
   })
 
   it('retries a retained startup owner using its recorded identity', async () => {

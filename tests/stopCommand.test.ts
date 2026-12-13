@@ -271,6 +271,19 @@ describe('stopping a running daemon', () => {
     await expectPendingForceStop(fixture.configDir, pending)
   })
 
+  it('does not force a pending generation whose pid no longer matches its token', async () => {
+    const fixture = await startPendingStopFixture()
+    const mismatched = { ...fixture.state, startToken: 'not-this-process', shutdownPending: true }
+    writeDaemonState(mismatched, fixture.configDir)
+
+    const outcome = await stopRunningDaemon(mismatched, { configDir: fixture.configDir, budgets: FAST_BUDGETS })
+
+    expect(outcome).toMatchObject({ kind: 'not-ours', pid: fixture.pid })
+    expect(isAlive(fixture.pid)).toBe(true)
+    expect(existsSync(getDaemonStatePath(fixture.configDir))).toBe(true)
+    expect(existsSync(getDaemonLockPath(fixture.configDir))).toBe(true)
+  })
+
   it('retries a retained startup owner using its recorded identity', async () => {
     const configDir = makeConfigDir()
     const previous = process.env.LOOPTROOP_CONFIG_DIR

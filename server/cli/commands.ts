@@ -909,8 +909,19 @@ export async function stopRunningDaemon(
     return { kind: 'incomplete', pid: state.pid }
   }
 
+  const pendingAfterForce = readDaemonState(options.configDir)
+  if (pendingAfterForce?.instanceId === state.instanceId
+    && pendingAfterForce.shutdownPending
+    && process.platform !== 'win32') {
+    // A POSIX daemon-group kill cannot reach command children in their own
+    // groups. If a pending marker appeared during the kill, keep the records
+    // even though the daemon leader is gone.
+    return { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
+  }
+
   // The daemon is dead after the kill and wait above. A pending marker it
-  // published during that race is no longer a reason to keep the records.
+  // published during that race no longer blocks a Windows tree stop, which
+  // included its command children.
   return finishStop(state, options.configDir, true)
 }
 

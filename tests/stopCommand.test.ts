@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { readProcessStartToken } from '../server/lib/processIdentity'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -7,8 +7,20 @@ import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir, hostname } from 'node:os'
 import { join } from 'node:path'
 import { readRunningDaemon, stopRunningDaemon, type StopBudgets } from '../server/cli/commands'
-import { getDaemonLockPath, getDaemonStatePath, readDaemonStartFailure, writeDaemonStartFailure, writeDaemonState, type DaemonState } from '../server/lib/daemonPaths'
+import { getDaemonLockPath, getDaemonStatePath, readDaemonState, readDaemonStartFailure, writeDaemonStartFailure, writeDaemonState, type DaemonState } from '../server/lib/daemonPaths'
 import { removeTempDir } from '../server/test/tempDir'
+
+const killHook = vi.hoisted(() => ({ onKill: null as null | (() => void) }))
+vi.mock('../server/cli/processControl', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../server/cli/processControl')>()
+  return {
+    ...actual,
+    killProcessTree: vi.fn(async (...args: Parameters<typeof actual.killProcessTree>) => {
+      killHook.onKill?.()
+      return actual.killProcessTree(...args)
+    }),
+  }
+})
 
 /**
  * 2.7 contract: `stop` asks the daemon over HTTP, waits for an accepted
@@ -296,6 +308,30 @@ describe('stopping a running daemon', () => {
     expect(isAlive(fixture.pid)).toBe(true)
     expect(existsSync(getDaemonStatePath(fixture.configDir))).toBe(true)
     expect(existsSync(getDaemonLockPath(fixture.configDir))).toBe(true)
+  })
+
+  it.runIf(process.platform !== 'win32')('retains a pending record published during the ordinary kill', async () => {
+    const configDir = makeConfigDir()
+    const pid = await spawnReadyStandIn()
+    const startToken = readProcessStartToken(pid)
+    expect(startToken).not.toBeNull()
+    writeLock(configDir, pid)
+    const state = makeState({ pid, port: 1, startToken: startToken ?? undefined })
+    writeDaemonState(state, configDir)
+    killHook.onKill = () => {
+      writeDaemonState({ ...state, shutdownPending: true }, configDir)
+    }
+
+    try {
+      const outcome = await stopRunningDaemon(state, { configDir, budgets: FAST_BUDGETS })
+
+      expect(outcome).toEqual({ kind: 'incomplete', pid, context: 'shutdown-pending' })
+      expect(isAlive(pid)).toBe(false)
+      expect(readDaemonState(configDir)?.shutdownPending).toBe(true)
+      expect(existsSync(getDaemonLockPath(configDir))).toBe(true)
+    } finally {
+      killHook.onKill = null
+    }
   })
 
   it('retries a retained startup owner using its recorded identity', async () => {

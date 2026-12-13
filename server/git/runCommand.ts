@@ -81,13 +81,7 @@ function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
 
 function childCleanupConfirmed(child: ChildProcess): boolean {
   if (!childHasExited(child)) return false
-  if (process.platform === 'win32') {
-    // Windows gives no portable way to prove a closed child's descendants are
-    // gone. Keep the close as the authoritative fact: a failed best-effort
-    // taskkill must not retain an exited child forever and keep the daemon from
-    // finishing its own shutdown.
-    return true
-  }
+  if (process.platform === 'win32') return windowsTreeCleanup.get(child) === 'succeeded'
   return !processGroupHasMembers(child)
 }
 

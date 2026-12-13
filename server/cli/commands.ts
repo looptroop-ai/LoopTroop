@@ -777,6 +777,12 @@ export async function stopRunningDaemon(
    * tree so any command descendant it still owns goes with it.
    */
   const forcePendingStop = async (): Promise<StopOutcome> => {
+    // POSIX command children lead their own process groups, which killing the
+    // daemon's group cannot reach. Keep the retry boundary there; only Windows
+    // has a tree kill that includes those children.
+    if (process.platform !== 'win32') {
+      return { kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' }
+    }
     const identity = stillTheDaemon(state)
     if (identity === 'gone') return outcomeAfterExit(readDaemonState(options.configDir))
     if (identity !== 'ours') {

@@ -212,12 +212,22 @@ describe('stopping a running daemon', () => {
     expect(existsSync(getDaemonLockPath(configDir))).toBe(false)
   }
 
-  async function expectPendingForceStop(configDir: string, state: DaemonState): Promise<void> {
+  async function expectWedgedPendingOutcome(configDir: string, state: DaemonState): Promise<void> {
     const outcome = await stopRunningDaemon(state, { configDir, budgets: FAST_BUDGETS })
-    expect(outcome).toEqual({ kind: 'stopped', forced: true })
-    expect(isAlive(state.pid)).toBe(false)
-    expect(existsSync(getDaemonStatePath(configDir))).toBe(false)
-    expect(existsSync(getDaemonLockPath(configDir))).toBe(false)
+    if (process.platform === 'win32') {
+      // Windows taskkill /T reaches the daemon's command children, so the
+      // forced stop can safely clear ownership.
+      expect(outcome).toEqual({ kind: 'stopped', forced: true })
+      expect(isAlive(state.pid)).toBe(false)
+      expect(existsSync(getDaemonStatePath(configDir))).toBe(false)
+      expect(existsSync(getDaemonLockPath(configDir))).toBe(false)
+      return
+    }
+    // POSIX command children lead their own groups; the retry boundary stays.
+    expect(outcome).toEqual({ kind: 'incomplete', pid: state.pid, context: 'shutdown-pending' })
+    expect(isAlive(state.pid)).toBe(true)
+    expect(existsSync(getDaemonStatePath(configDir))).toBe(true)
+    expect(existsSync(getDaemonLockPath(configDir))).toBe(true)
   }
 
   it('waits for a pending daemon cleanup that outlasts the graceful budget', async () => {
@@ -244,15 +254,15 @@ describe('stopping a running daemon', () => {
     await expectPendingStopSucceeds(fixture.configDir, pending)
   })
 
-  it('force-kills a pending generation after the cleanup window', async () => {
+  it('handles a pending generation after the cleanup window', async () => {
     const fixture = await startPendingStopFixture()
     const pending = { ...fixture.state, shutdownPending: true }
     writeDaemonState(pending, fixture.configDir)
 
-    await expectPendingForceStop(fixture.configDir, pending)
+    await expectWedgedPendingOutcome(fixture.configDir, pending)
   })
 
-  it('force-kills after a daemon publishes shutdown-pending during the graceful wait', async () => {
+  it('handles a pending marker published during the graceful wait', async () => {
     const fixture = await startPendingStopFixture({
       onShutdown: ({ fake, configDir, pid, startToken }) => {
         writeDaemonState(makeState({ pid, port: fake.port, startToken, shutdownPending: true }), configDir)
@@ -260,15 +270,15 @@ describe('stopping a running daemon', () => {
     })
     writeDaemonState(fixture.state, fixture.configDir)
 
-    await expectPendingForceStop(fixture.configDir, fixture.state)
+    await expectWedgedPendingOutcome(fixture.configDir, fixture.state)
   })
 
-  it('force-kills immediately when the listener is closed and cleanup is still pending', async () => {
+  it('handles a closed listener with cleanup still pending', async () => {
     const fixture = await startPendingStopFixture({ closeListener: true })
     const pending = { ...fixture.state, shutdownPending: true }
     writeDaemonState(pending, fixture.configDir)
 
-    await expectPendingForceStop(fixture.configDir, pending)
+    await expectWedgedPendingOutcome(fixture.configDir, pending)
   })
 
   it('does not force a pending generation whose pid no longer matches its token', async () => {
@@ -278,7 +288,11 @@ describe('stopping a running daemon', () => {
 
     const outcome = await stopRunningDaemon(mismatched, { configDir: fixture.configDir, budgets: FAST_BUDGETS })
 
-    expect(outcome).toMatchObject({ kind: 'not-ours', pid: fixture.pid })
+    if (process.platform === 'win32') {
+      expect(outcome).toMatchObject({ kind: 'not-ours', pid: fixture.pid })
+    } else {
+      expect(outcome).toMatchObject({ kind: 'incomplete', pid: fixture.pid, context: 'shutdown-pending' })
+    }
     expect(isAlive(fixture.pid)).toBe(true)
     expect(existsSync(getDaemonStatePath(fixture.configDir))).toBe(true)
     expect(existsSync(getDaemonLockPath(fixture.configDir))).toBe(true)

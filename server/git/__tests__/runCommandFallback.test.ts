@@ -119,4 +119,32 @@ describe('runCommand timeout abandonment', () => {
       Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform })
     }
   })
+
+  it('releases a closed Windows child when taskkill cannot prove the tree cleanup', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+    try {
+      const child = makeChild()
+      const taskkill = new EventEmitter()
+      spawnMock.mockReturnValue(child)
+      terminateProcessTreeMock.mockReturnValue(taskkill)
+
+      const { runCommand, stopActiveCommands } = await import('../runCommand')
+      const resultPromise = runCommand('git', ['windows-timeout'], { timeoutMs: 10, log: false })
+      await vi.advanceTimersByTimeAsync(10)
+      child.emit('close', null, 'SIGTERM')
+      taskkill.emit('close', 1)
+      await vi.advanceTimersByTimeAsync(4_100)
+
+      const result = await resultPromise
+      expect(result.timedOut).toBe(true)
+      expect(result.ok).toBe(false)
+      // A failed taskkill must not keep a closed child owned forever: retaining
+      // it can never produce the proof Windows does not offer, and it blocked
+      // daemon shutdown from reaching daemon.json/daemon.lock cleanup.
+      await expect(stopActiveCommands()).resolves.toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform })
+    }
+  })
 })

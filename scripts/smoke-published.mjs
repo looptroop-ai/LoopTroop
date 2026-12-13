@@ -1923,6 +1923,15 @@ async function runChannel(recipe, options) {
     heading('It stops cleanly and leaves nothing behind')
     const stopped = cli(['stop'])
     check('stop', stopped.code === 0, `exit ${stopped.code}: ${stopped.combined.trim().slice(-200)}`)
+    if (stopped.code !== 0) {
+      // A failed stop is exactly when the daemon log explains which shutdown
+      // step is still owning the generation; start failures already dump it.
+      try {
+        log(`  daemon.log (last 30 lines):\n${readFileSync(join(configDir, 'logs', 'daemon.log'), 'utf8').trim().split('\n').slice(-30).join('\n')}`)
+      } catch (error) {
+        log(`  daemon log unavailable: ${error.message}`)
+      }
+    }
     check('daemon port released', await portIsClosed(port), `${port} still answers`)
     // Checked before the scratch directory is removed: deleting it would hide
     // stale lifecycle state rather than prove it was cleaned up.

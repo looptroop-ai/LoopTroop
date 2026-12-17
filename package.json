@@ -106,7 +106,7 @@
     "@hono/node-server": "^2.1.11",
     "@opencode-ai/sdk": "^1.19.6",
     "drizzle-orm": "1.0.0-rc.6",
-    "hono": "^4.13.24",
+    "hono": "^5.0.1",
     "js-yaml": "^5.5.1",
     "xstate": "^5.33.5",
     "zod": "^4.6.7"

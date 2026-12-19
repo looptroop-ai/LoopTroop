@@ -260,6 +260,11 @@ function initializeProjectSqlite(sqlite: Database) {
       ON bead_execution_metrics(size_bucket, effort_tier, completed_at);
     CREATE INDEX IF NOT EXISTS idx_bead_metrics_ticket
       ON bead_execution_metrics(ticket_id);
+    -- Read per ticket on every board refresh; a ticket_id lookup keeps the full scan's rowid order.
+    CREATE INDEX IF NOT EXISTS idx_ticket_status_history_ticket
+      ON ticket_status_history(ticket_id);
+    CREATE INDEX IF NOT EXISTS idx_question_waits_ticket
+      ON question_waits(ticket_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_turn_metrics_message
       ON ticket_ai_turn_metrics(ticket_id, session_id, assistant_message_id);
     CREATE INDEX IF NOT EXISTS idx_ai_turn_metrics_scope

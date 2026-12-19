@@ -17,7 +17,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The weekly install check reports a version still waiting in Chocolatey's moderation queue as not run instead of failing.
 - Release and install-check failure issues close themselves once the failure is fixed: after a successful "Re-run failed jobs", or when a newer release passes every channel.
 - Live log views and artifact panels do less work per streamed line, so the ticket workspace stays responsive while models write.
-- Database queries are faster: compiled statements are reused instead of being rebuilt on every query.
+- Database queries are faster: compiled statements are reused, ticket status history and question waits are indexed, and per-log-line lookups no longer load whole ticket rows.
 
 ### Performance
 
@@ -28,6 +28,9 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Each log line is built once and its phase attempt looked up once, instead of up to three database lookups per persisted line and two per streamed chunk.
 - Streaming tool input from OpenCode no longer re-parses the whole input on every chunk that cannot complete it (a 123 KB input: 1.7 s to 0.2 s), tool state is formatted once per event, and multi-part text is only joined when an update is actually emitted.
 - Looking up provider error details in OpenCode logs skips lines that cannot match before running the field regexes (about 2.7 times faster per log file).
+- Project databases index `ticket_status_history` and `question_waits` by ticket. Both were scanned in full for every ticket on every board refresh.
+- Phase-attempt lookups and the log projection read only the ticket id instead of the whole ticket row with its workflow snapshot, and each ticket build parses that snapshot once instead of twice.
+- Board refreshes resolve each worktree path and target folder once per read instead of once per bead and target, and log projection catch-up resolves each log path once per channel.
 
 ### Changed
 

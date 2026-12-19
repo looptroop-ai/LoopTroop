@@ -1023,7 +1023,7 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
   }
   const lockedCouncilMembers = parseLockedCouncilMembers(ticket.lockedCouncilMembers)
   const lockedCouncilMemberVariants = parseLockedCouncilMemberVariants(ticket.lockedCouncilMemberVariants)
-  const snapshot = parseJsonObject<{ context?: { previousStatus?: unknown } }>(ticket.xstateSnapshot)
+  const snapshot = parseJsonObject<{ context?: { previousStatus?: unknown; maxIterations?: unknown } }>(ticket.xstateSnapshot)
   const errorOccurrences = readTicketErrorOccurrences(projectContext, ticket.id)
   const activeErrorOccurrenceId = readActiveErrorOccurrenceId(errorOccurrences)
   const previousStatusFromSnapshot = typeof snapshot?.context?.previousStatus === 'string' ? snapshot.context.previousStatus : null
@@ -1044,7 +1044,7 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
     errorOccurrences,
     activeErrorOccurrenceId,
   )
-  const runtime = project ? buildRuntime(lookups, project.folderPath, ticket, baseBranch, previousStatus, artifactRoot) : {
+  const runtime = project ? buildRuntime(lookups, project.folderPath, ticket, snapshot, baseBranch, previousStatus, artifactRoot) : {
     baseBranch,
     currentBead: ticket.currentBead ?? 0,
     completedBeads: 0,
@@ -1287,11 +1287,11 @@ function buildRuntime(
   { projectContext, profile }: ProjectLookups,
   projectRoot: string,
   ticket: LocalTicketRow,
+  snapshot: { context?: { maxIterations?: unknown } } | null,
   baseBranch: string,
   previousStatus: string | null,
   artifactRoot: string,
 ): PublicTicket['runtime'] {
-  const snapshot = parseJsonObject<{ context?: { maxIterations?: unknown } }>(ticket.xstateSnapshot)
   const maxIterations = typeof snapshot?.context?.maxIterations === 'number'
     ? snapshot.context.maxIterations
     : projectContext?.project.maxIterations
@@ -1495,6 +1495,7 @@ function readRuntimeBeads(projectRoot: string, externalId: string, baseBranch: s
       console.warn(`[tickets] Could not resolve the runtime worktree for ${logSafe(externalId)}; treating bead targets as external.`)
       worktreePath = null
     }
+    const realpaths = new Map<string, string>()
     const beads = result.beads.map((bead) => {
       const qaOrigin = RuntimeQaOriginSchema.safeParse(bead.qaOrigin)
       const targetFiles = Array.isArray(bead.targetFiles) ? bead.targetFiles.filter(isBeadTargetFile) : []
@@ -1503,7 +1504,7 @@ function readRuntimeBeads(projectRoot: string, externalId: string, baseBranch: s
         title: typeof bead.title === 'string' ? bead.title : 'Untitled',
         status: bead.status,
         iteration: typeof bead.iteration === 'number' ? bead.iteration : 0,
-        externalTargetFiles: worktreePath ? getExternalTargetFiles(targetFiles, worktreePath) : targetFiles,
+        externalTargetFiles: worktreePath ? getExternalTargetFiles(targetFiles, worktreePath, realpaths) : targetFiles,
         targetFiles,
         failedIterationNotes: Array.isArray(bead.failedIterationNotes) ? bead.failedIterationNotes : [],
         userRetryNotes: Array.isArray(bead.userRetryNotes) ? bead.userRetryNotes : [],
@@ -1644,6 +1645,22 @@ export function getTicketContext(ticketRef: string): TicketContext | undefined {
     projectRoot: project.projectRoot,
     localProject: project.project,
     localTicket,
+    localTicketId: localTicket.id,
+    projectDb: project.projectDb,
+  }
+}
+
+/** `getTicketContext` without loading the ticket row (its workflow snapshot is large), for per-log-line callers. */
+export function getTicketIdContext(ticketRef: string): Pick<TicketContext, 'ticketRef' | 'projectRoot' | 'localTicketId' | 'projectDb'> | undefined {
+  const parsed = parseTicketRef(ticketRef)
+  if (!parsed) return undefined
+  const project = getProjectContextById(parsed.projectId)
+  if (!project) return undefined
+  const localTicket = project.projectDb.select({ id: tickets.id }).from(tickets).where(eq(tickets.externalId, parsed.externalId)).get()
+  if (!localTicket) return undefined
+  return {
+    ticketRef,
+    projectRoot: project.projectRoot,
     localTicketId: localTicket.id,
     projectDb: project.projectDb,
   }

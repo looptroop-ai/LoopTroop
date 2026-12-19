@@ -1185,15 +1185,15 @@ it('drags the assistant window, clamps it to the viewport, and restores its posi
   // jsdom models a single active pointer, the mouse at id 1.
   const header = panel.querySelector('header')
   if (!header) throw new Error('Assistant window header not found')
-  await act(() => {
+  act(() => {
     fireEvent.pointerDown(header, { button: 0, pointerId: 1, clientX: 110, clientY: 110 })
   })
-  await act(() => {
+  act(() => {
     fireEvent.pointerMove(window, { pointerId: 1, clientX: 310, clientY: 310 })
   })
   expect(panel).toHaveStyle({ left: '300px', top: '300px' })
 
-  await act(() => {
+  act(() => {
     fireEvent.pointerMove(window, { pointerId: 1, clientX: -20, clientY: -20 })
     fireEvent.pointerUp(window, { pointerId: 1 })
   })

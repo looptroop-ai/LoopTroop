@@ -603,32 +603,37 @@ export function patchTicket(
   assertLockedGitHookConfigurationMutable(context.localTicket, patch)
   const statusChanged = typeof patch.status === 'string' && patch.status !== previousStatus
 
-  context.projectDb.update(tickets)
-    .set({
-      ...patch,
-      workflowRevision: statusChanged
-        ? context.localTicket.workflowRevision + 1
-        : context.localTicket.workflowRevision,
-      updatedAt: new Date().toISOString(),
-    })
-    .where(eq(tickets.id, context.localTicketId))
-    .run()
-
-  const updated = context.projectDb.select().from(tickets).where(eq(tickets.id, context.localTicketId)).get()
-  if (!updated) {
-    throw new Error(`Ticket not found after patch: ${ticketRef}`)
-  }
-
-  if (statusChanged) {
-    context.projectDb.insert(ticketStatusHistory)
-      .values({
-        ticketId: context.localTicketId,
-        previousStatus,
-        newStatus: patch.status!,
-        reason: typeof patch.errorMessage === 'string' ? patch.errorMessage : null,
+  // One transaction: a status change and its history row land together or not at all.
+  // Phase-run boundaries come from that history, so a status without its row misfiles logs.
+  const updated = context.projectDb.transaction((tx) => {
+    tx.update(tickets)
+      .set({
+        ...patch,
+        workflowRevision: statusChanged
+          ? context.localTicket.workflowRevision + 1
+          : context.localTicket.workflowRevision,
+        updatedAt: new Date().toISOString(),
       })
+      .where(eq(tickets.id, context.localTicketId))
       .run()
-  }
+
+    const updatedRow = tx.select().from(tickets).where(eq(tickets.id, context.localTicketId)).get()
+    if (!updatedRow) {
+      throw new Error(`Ticket not found after patch: ${ticketRef}`)
+    }
+
+    if (statusChanged) {
+      tx.insert(ticketStatusHistory)
+        .values({
+          ticketId: context.localTicketId,
+          previousStatus,
+          newStatus: patch.status!,
+          reason: typeof patch.errorMessage === 'string' ? patch.errorMessage : null,
+        })
+        .run()
+    }
+    return updatedRow
+  })
 
   const publicTicket = toPublicTicket(context.projectId, updated)
   syncTicketRuntimeProjection(publicTicket)

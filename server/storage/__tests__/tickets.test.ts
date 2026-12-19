@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, w
 import { join } from 'node:path'
 import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
-import { clearProjectDatabaseCache } from '../../db/project'
+import { clearProjectDatabaseCache, getProjectDatabase } from '../../db/project'
 import { readTicketMeta } from '../../ticket/metadata'
 import * as ticketMetadata from '../../ticket/metadata'
 import * as ticketFileStorage from '../../ticket/containedPath'
@@ -1034,6 +1034,29 @@ describe('ticket error occurrences', () => {
   afterAll(() => {
     clearProjectDatabaseCache()
     errorRepoManager.cleanup()
+  })
+
+  it('rolls a status change back when its history row cannot be written', () => {
+    const repoDir = errorRepoManager.createRepo()
+    const project = attachProject({ folderPath: repoDir, name: 'LoopTroop', shortname: 'ERR' })
+    const ticket = createTicket({ projectId: project.id, title: 'Atomic status change' })
+    const before = getTicketByRef(ticket.id)!
+    const projectSqlite = getProjectDatabase(repoDir).sqlite
+    projectSqlite.exec(`CREATE TEMP TRIGGER fail_status_history BEFORE INSERT ON ticket_status_history
+      BEGIN SELECT RAISE(ABORT, 'injected history failure'); END`)
+    try {
+      expect(() => patchTicket(ticket.id, { status: 'CANCELED', errorMessage: 'gone' })).toThrow()
+    } finally {
+      projectSqlite.exec('DROP TRIGGER fail_status_history')
+    }
+    const after = getTicketByRef(ticket.id)!
+    expect(after.status).toBe(before.status)
+    expect(after.errorMessage).toBe(before.errorMessage)
+    expect(after.updatedAt).toBe(before.updatedAt)
+
+    expect(patchTicket(ticket.id, { status: 'CANCELED' })?.status).toBe('CANCELED')
+    const history = projectSqlite.prepare('SELECT previous_status, new_status FROM ticket_status_history ORDER BY id DESC LIMIT 1').get()
+    expect(history).toEqual({ previous_status: before.status, new_status: 'CANCELED' })
   })
 
   it('filters error codes, ignores missing tickets, and safely drops malformed stored diagnostics', async () => {

@@ -60,6 +60,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The log panel kept only live rows when one arrived while fetched history was still rendering: the live row was written over the history as a fixed snapshot, so history vanished until the next refresh and the next live row could drop the previous one. Live rows now merge through React's update queue on top of whatever is already queued.
 - The log projection no longer skips a line for good when indexing it fails. Each append used to move the cursor past its own line, and so past any earlier line that had failed, so the catch-up never read that line again. The cursor now moves only over an unbroken run of indexed lines, so the next read re-reads from the failed one. A catch-up that re-reads a line a live append has already superseded keeps the newer row instead of rolling it back.
 - A browser tab that stops reading the live stream no longer makes the server hold every later event for it. Once about 16 MB is waiting for one client, that client is disconnected. It then reconnects and catches up through the replay buffer, or through a refetch when the gap is too old.
+- A ticket's status change and its status-history row are now written in one transaction. Phase-run boundaries come from that history, so a crash between the two writes used to leave a status with no history row and attribute later logs to the wrong run.
 
 ## 0.6.5 (2026-11-24)
 

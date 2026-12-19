@@ -230,12 +230,16 @@ describe('ticket log projection API', () => {
   })
 
   it('re-reads a line whose live index failed, without rolling back a row a later append updated', async () => {
-    const { ticket, repoDir, paths } = createLogTestTicket()
+    const { ticket, paths } = createLogTestTicket()
     const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`
     const status = { entryId: 'build-status', op: 'upsert', streaming: false } as const
     appendLogEvent(ticket.id, 'info', 'CODING', 'before', { timestamp: at(1) }, 'system', 'CODING')
     await Promise.resolve()
-    const projectSqlite = getProjectDatabase(repoDir).sqlite
+    const context = getTicketContext(ticket.id)
+    assert(context)
+    // A TEMP trigger lives on one connection: open it through the root the app uses, which on
+    // Windows is normalized to forward slashes and so is not the same cache key as `repoDir`.
+    const projectSqlite = getProjectDatabase(context.projectRoot).sqlite
     projectSqlite.exec(`CREATE TEMP TRIGGER poison_projection BEFORE INSERT ON execution_log_projection
       WHEN NEW.entry_json LIKE '%poisoned%' BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END`)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -268,8 +272,6 @@ describe('ticket log projection API', () => {
     // The next read re-indexes v2 once and moves the cursor to the end of the file.
     const again = await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
     expect(again?.entries.map(entry => entry.content)).toEqual(['before', 'poisoned', 'status v2'])
-    const context = getTicketContext(ticket.id)
-    assert(context)
     const cursor = projectSqlite.prepare(`SELECT indexed_offset FROM execution_log_projection_cursors WHERE ticket_id = ? AND channel = 'normal'`)
       .get(context.localTicketId) as { indexed_offset: number }
     expect(cursor.indexed_offset).toBe(statSync(paths.executionLogPath).size)

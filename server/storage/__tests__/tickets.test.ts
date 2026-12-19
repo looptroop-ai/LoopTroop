@@ -1041,7 +1041,9 @@ describe('ticket error occurrences', () => {
     const project = attachProject({ folderPath: repoDir, name: 'LoopTroop', shortname: 'ERR' })
     const ticket = createTicket({ projectId: project.id, title: 'Atomic status change' })
     const before = getTicketByRef(ticket.id)!
-    const projectSqlite = getProjectDatabase(repoDir).sqlite
+    // A TEMP trigger lives on one connection: open it through the root the app uses, which on
+    // Windows is normalized to forward slashes and so is not the same cache key as `repoDir`.
+    const projectSqlite = getProjectDatabase(getProjectContextById(project.id)!.projectRoot).sqlite
     projectSqlite.exec(`CREATE TEMP TRIGGER fail_status_history BEFORE INSERT ON ticket_status_history
       BEGIN SELECT RAISE(ABORT, 'injected history failure'); END`)
     try {

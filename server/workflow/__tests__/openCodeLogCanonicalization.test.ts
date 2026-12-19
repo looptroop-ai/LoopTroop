@@ -471,6 +471,43 @@ describe('OpenCode log canonicalization', () => {
     }
   })
 
+  it('starts the live text cadence only once some part of the message has text', () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(2000)
+    const state = createOpenCodeStreamState()
+    const base = [TEST.ticketId, TEST.externalId, 'CODING', TEST.model, 'ses-empty-parts'] as const
+    const text = (messageId: string, partId: string, value: unknown) => emitOpenCodeStreamEvent(...base, {
+      type: 'text', sessionId: 'ses-empty-parts', messageId, partId,
+      text: value as string, streaming: true, complete: false,
+    }, state)
+    const liveTexts = () => mockBroadcast.mock.calls
+      .map(([, , payload]) => payload as Record<string, unknown>)
+      .filter((payload) => payload.kind === 'text')
+      .map((payload) => payload.content)
+
+    try {
+      text('msg-a', 'part-a', '')
+      text('msg-a', 'part-b', '')
+      expect(liveTexts()).toEqual([])
+      expect(state.liveStreamEmissions.size).toBe(0)
+
+      // The empty updates never armed the throttle, so the first text goes out at the same instant.
+      text('msg-a', 'part-b', 'b')
+      text('msg-a', 'part-a', 'a')
+      expect(liveTexts()).toEqual(['b'])
+
+      nowSpy.mockReturnValue(2010)
+      text('msg-a', 'part-b', 'bc')
+      expect(liveTexts()).toEqual(['b', 'abc'])
+
+      // Malformed non-string texts count exactly as join('') renders them.
+      text('msg-array', 'part-array', [])
+      text('msg-zero', 'part-zero', 0)
+      expect(liveTexts()).toEqual(['b', 'abc', '0'])
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
   it('truncates oversized live debug broadcasts while keeping the persisted debug entry complete', () => {
     emitOpenCodeSessionLogs(
       '1:T-42',

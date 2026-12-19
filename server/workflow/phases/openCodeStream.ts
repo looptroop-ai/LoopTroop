@@ -38,7 +38,6 @@ export function createOpenCodeStreamState(): OpenCodeStreamState {
 function shouldEmitStreamingLogUpdate(
   state: OpenCodeStreamState,
   entryId: string,
-  _content: string,
   complete: boolean,
 ): boolean {
   const now = Date.now()
@@ -635,7 +634,7 @@ export function emitOpenCodeStreamEvent(
     const kind = 'reasoning'
     state.liveKinds.set(partId, kind)
     state.liveContents.set(partId, event.text)
-    if (!shouldEmitStreamingLogUpdate(state, entryId, event.text, event.complete)) {
+    if (!shouldEmitStreamingLogUpdate(state, entryId, event.complete)) {
       return
     }
     emitAiDetail(
@@ -670,15 +669,16 @@ export function emitOpenCodeStreamEvent(
     const messageId = event.messageId ?? event.partId ?? event.type
     const partId = event.partId ?? messageId
     const message = upsertLiveTextMessage(state, sessionId, messageId, partId, event.text)
-    const content = buildLiveTextMessageContent(message)
+    // Equals buildLiveTextMessageContent(message) !== '' (String mirrors join) without joining throttled updates.
+    const hasContent = message.partOrder.some((id) => String(message.partTexts.get(id) ?? '') !== '')
 
-    if (content.length > 0 && shouldEmitStreamingLogUpdate(state, message.entryId, content, event.complete)) {
+    if (hasContent && shouldEmitStreamingLogUpdate(state, message.entryId, event.complete)) {
       emitAiDetail(
         ticketId,
         ticketExternalId,
         phase,
         'model_output',
-        content,
+        buildLiveTextMessageContent(message),
         {
           entryId: message.entryId,
           audience: 'ai',
@@ -699,13 +699,14 @@ export function emitOpenCodeStreamEvent(
     emitFirstActivity()
     const partId = event.partId ?? event.callId
     state.liveKinds.set(partId, 'tool')
-    state.liveContents.set(partId, formatToolState(event))
+    const content = formatToolState(event)
+    state.liveContents.set(partId, content)
     emitAiDetail(
       ticketId,
       ticketExternalId,
       phase,
       'info',
-      formatToolState(event),
+      content,
       {
         entryId: `${sessionId}:${partId}`,
         audience: 'ai',

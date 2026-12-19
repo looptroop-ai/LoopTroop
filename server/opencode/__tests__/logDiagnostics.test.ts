@@ -94,6 +94,39 @@ describe('OpenCode log diagnostics', () => {
     expect(findOpenCodeLogErrorDetails('ses-123', { logDirs: [dir] })).toMatchObject({ statusCode: 401 })
   })
 
+  it('matches only the unquoted llm service and the exact session field, whatever else the line mentions', () => {
+    const dir = makeLogDir()
+    const error = 'error={"statusCode":401,"message":"token expired"}'
+    writeLog(dir, [
+      `service="llm" session.id=ses-quoted-service ${error}`,
+      `service=llm session.id="ses-quoted-id" ${error}`,
+      `service=session msg="service=llm" session.id=ses-service-in-message ${error}`,
+      `service=session service=llm session.id=ses-second-service ${error}`,
+      `service=llmx session.id=ses-llmx ${error}`,
+      `service=llm msg="retrying session.id=ses-mentioned" session.id=ses-owner ${error}`,
+      `msg="a \\"service=llm\\" b" service=llm session.id=ses-escaped ${error}`,
+      `service=session session.id=ses-no-llm ${error}`,
+      `service=llm ${error} session.id=ses-last-field`,
+    ].join('\n'))
+    const find = (sessionId: string) => findOpenCodeLogErrorDetails(sessionId, { logDirs: [dir] })
+
+    for (const sessionId of [
+      'ses-quoted-service',
+      'ses-quoted-id',
+      'ses-service-in-message',
+      'ses-second-service',
+      'ses-llmx',
+      'ses-mentioned',
+      'ses-no-llm',
+      'ses-absent',
+    ]) {
+      expect(find(sessionId), sessionId).toBeUndefined()
+    }
+    for (const sessionId of ['"ses-quoted-id"', 'ses-owner', 'ses-escaped', 'ses-last-field']) {
+      expect(find(sessionId), sessionId).toMatchObject({ statusCode: 401, message: 'token expired' })
+    }
+  })
+
   it('returns a troubleshooting hint when a generic provider error has no matching local log', () => {
     const enrichment = enrichGenericOpenCodeProviderError('Provider returned error', 'ses-missing', {
       logDirs: [join(makeLogDir(), 'missing')],

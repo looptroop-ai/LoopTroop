@@ -26,6 +26,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
 - Database queries reuse compiled SQLite statements (up to 256 per connection) instead of compiling every query again, roughly a third of the cost per query on board refreshes, ticket polls and log writes.
 - Each log line is built once and its phase attempt looked up once, instead of up to three database lookups per persisted line and two per streamed chunk.
+- Streaming tool input from OpenCode no longer re-parses the whole input on every chunk that cannot complete it (a 123 KB input: 1.7 s to 0.2 s), tool state is formatted once per event, and multi-part text is only joined when an update is actually emitted.
+- Looking up provider error details in OpenCode logs skips lines that cannot match before running the field regexes (about 2.7 times faster per log file).
 
 ### Changed
 

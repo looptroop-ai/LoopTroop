@@ -7,6 +7,7 @@ import { expandStoredLogEntry } from '../../../log/storedEntry'
 import { broadcaster } from '../../../sse/broadcaster'
 import * as phaseAttempts from '../../../storage/ticketPhaseAttempts'
 import * as tickets from '../../../storage/tickets'
+import { emitRoutePhaseLog } from '../../../routes/ticketHandlers/routeUtils'
 import {
   buildBeadLogFields,
   emitDebugLog,
@@ -334,6 +335,31 @@ describe('phase attempt resolution', () => {
     } finally {
       for (const spy of [resolveAttempt, storage, logPath, projectionQueue, write, broadcast]) spy.mockRestore()
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('fingerprint dedupe', () => {
+  it.each([
+    ['emitPhaseLog', (ticketId: string) => emitPhaseLog(ticketId, 'T-dedupe', 'CODING', 'info', 'Repeated milestone', { fingerprint: 'fp-repeat', phaseAttempt: 1 })],
+    ['emitRoutePhaseLog', (ticketId: string) => emitRoutePhaseLog(ticketId, 'CODING', 'info', 'Repeated route notice', { fingerprint: 'fp-repeat', phaseAttempt: 1 })],
+  ] as const)('%s drops a repeated fingerprint before broadcasting or persisting it', (name, emit) => {
+    const ticketId = `1:T-dedupe-${name}`
+    const append = vi.spyOn(executionLog, 'appendLogEvent').mockImplementation(() => {})
+    const broadcast = vi.spyOn(broadcaster, 'broadcast').mockImplementation(() => {})
+    try {
+      emit(ticketId)
+      const broadcastsAfterFirst = broadcast.mock.calls.length
+      expect(broadcastsAfterFirst).toBeGreaterThan(0)
+      expect(append).toHaveBeenCalledTimes(1)
+
+      emit(ticketId)
+      expect(broadcast).toHaveBeenCalledTimes(broadcastsAfterFirst)
+      expect(append).toHaveBeenCalledTimes(1)
+    } finally {
+      append.mockRestore()
+      broadcast.mockRestore()
+      executionLog.clearTicketFingerprints(ticketId)
     }
   })
 })

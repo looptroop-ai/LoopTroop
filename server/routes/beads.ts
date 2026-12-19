@@ -234,10 +234,11 @@ function formatBeadValidationDetails(errors: readonly BeadValidationError[]): st
 
 function withExternalTargets(items: unknown[], ticketId: string): unknown[] {
   const worktreePath = getTicketPaths(ticketId)?.worktreePath
+  const realpaths = new Map<string, string>()
   return items.map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item
     const record = item as Record<string, unknown>
-    const externalTargetFiles = worktreePath ? getExternalTargetFiles(record.targetFiles, worktreePath) : []
+    const externalTargetFiles = worktreePath ? getExternalTargetFiles(record.targetFiles, worktreePath, realpaths) : []
     const { externalTargetFiles: _storedClassification, ...bead } = record
     return externalTargetFiles.length > 0 ? { ...bead, externalTargetFiles } : bead
   })

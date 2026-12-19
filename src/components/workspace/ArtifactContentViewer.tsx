@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { use, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import * as jsYaml from 'js-yaml'
 import { renderCommandSpec, type CommandSpec } from '@shared/commandSpec'
 import { isCouncilMemberOutcome, isCouncilVotingControlPhase } from '@shared/councilMembers'
@@ -7,7 +7,8 @@ import { Trophy, Lightbulb } from 'lucide-react'
 import { getModelDisplayName } from '@/components/shared/modelBadgeUtils'
 import { ModelBadge, ModelIcon } from '@/components/shared/ModelBadge'
 import { cn } from '@/lib/utils'
-import { useLogActions, useLogState } from '@/context/useLogContext'
+import { LogStateContext } from '@/context/logContextDef'
+import { useLogActions } from '@/context/useLogContext'
 import type {
   ArtifactStructuredOutputData,
   CoverageArtifactData,
@@ -108,6 +109,7 @@ import {
   getRejectedVoteRawResponse,
   getValidatedDraftContent,
   hasStructuredRetryMetadata,
+  shouldReadDraftRawLogsForPhase,
   shouldShowValidatedDraftRawOnly,
   withDraftRawLogFallback,
 } from './artifactViewers/rawAttempts'
@@ -507,7 +509,7 @@ function getFullAnswersNoticeContext(content: string): ArtifactProcessingNoticeC
 }
 
 function RefinementDiffView({ content, domain, phase }: { content: string; domain: 'prd' | 'beads'; phase?: string }) {
-  const diffs = buildRefinementDiffEntries(content, domain)
+  const diffs = useMemo(() => buildRefinementDiffEntries(content, domain), [content, domain])
   const hideCoverageAttributionUi = shouldHideCoverageAttributionUi(phase)
   const modifiedCount = diffs.filter((d) => d.changeType === 'modified').length
   const addedCount = diffs.filter((d) => d.changeType === 'added').length
@@ -856,6 +858,9 @@ function FinalPrdDraftView({
       </div>
       )
     : null
+  const domain = isBeads ? 'beads' : 'prd'
+  // Hoisted above the early returns for the hook rule; when `parsed` is null it repeats that parse and returns [].
+  const diffEntries = useMemo(() => buildRefinementDiffEntries(content, domain), [content, domain])
 
   if (!parsed) {
     return (
@@ -878,8 +883,6 @@ function FinalPrdDraftView({
     )
   }
 
-  const domain = isBeads ? 'beads' : 'prd'
-  const diffEntries = buildRefinementDiffEntries(content, domain)
   const diffLabel = parsed?.coverageDiffLabel ?? 'Diff'
   const hideDiffInApproval = phase === 'WAITING_PRD_APPROVAL' || phase === 'WAITING_BEADS_APPROVAL'
   const shouldShowDiffTab = showDiffTab ?? !hideDiffInApproval
@@ -2647,6 +2650,16 @@ function getValidatedVoteResponse(
   return buildValidatedVoteResponseFromVotes(voterId, data)
 }
 
+function readCoverageInput(content: string): CoverageInputData | null {
+  try {
+    const p = JSON.parse(content) as unknown
+    if (p && typeof p === 'object' && 'refinedContent' in p && !('drafts' in p) && !('votes' in p)) {
+      return p as CoverageInputData
+    }
+  } catch { /* not json */ }
+  return null
+}
+
 export function ArtifactContent({
   content,
   artifactId,
@@ -2658,7 +2671,8 @@ export function ArtifactContent({
   phase?: string
   reportContent?: string | null
 }) {
-  const logState = useLogState()
+  // Only drafting and voting phases build anything from logs (see rawAttempts.ts); elsewhere a streamed line would re-render the artifact for nothing.
+  const logState = shouldReadDraftRawLogsForPhase(phase) || phase?.includes('VOTING') ? use(LogStateContext) : null
   const logActions = useLogActions()
   const getLogsForPhase = logState?.getLogsForPhase
   const loadLogsForPhase = logActions?.loadLogsForPhase
@@ -2705,6 +2719,11 @@ export function ArtifactContent({
   const voteRawLogHistories = useMemo(
     () => buildVoteRawLogHistories(phaseLogs, phase),
     [phaseLogs, phase],
+  )
+  // Guarded exactly like the refined-beads branch below, so the diff is built only where that branch would build it.
+  const refinedBeadsDiffEntries = useMemo(
+    () => (artifactId === 'refined-beads' && readCoverageInput(content) ? buildRefinementDiffEntries(content, 'beads') : []),
+    [artifactId, content],
   )
 
   useEffect(() => {
@@ -2853,20 +2872,13 @@ export function ArtifactContent({
     )
   }
 
-  let parsedCoverageInput: CoverageInputData | null = null
-  try {
-    const p = JSON.parse(content) as unknown
-    if (p && typeof p === 'object' && 'refinedContent' in p && !('drafts' in p) && !('votes' in p)) {
-      parsedCoverageInput = p as CoverageInputData
-    }
-  } catch { /* not json */ }
+  const parsedCoverageInput = readCoverageInput(content)
 
   if (parsedCoverageInput && artifactId === 'refined-beads') {
-    const diffEntries = buildRefinementDiffEntries(content, 'beads')
     const parsedRefinement = parseRefinementArtifact(content)
     const coverageResult = parseCoverageArtifact(content)
     const hasExpansionDiff = phase === 'EXPANDING_BEADS' && expansionDiffCount > 0
-    const hasRefinementChanges = diffEntries.length > 0 || Boolean(parsedRefinement?.winnerDraftContent) || Boolean(parsedRefinement?.coverageBaselineContent)
+    const hasRefinementChanges = refinedBeadsDiffEntries.length > 0 || Boolean(parsedRefinement?.winnerDraftContent) || Boolean(parsedRefinement?.coverageBaselineContent)
     const hasChanges = hasExpansionDiff || (phase !== 'EXPANDING_BEADS' && hasRefinementChanges)
     const defaultBeadsTab = phase === 'VERIFYING_BEADS_COVERAGE' || phase === 'EXPANDING_BEADS' || phase === 'WAITING_BEADS_APPROVAL'
       ? 'sections'

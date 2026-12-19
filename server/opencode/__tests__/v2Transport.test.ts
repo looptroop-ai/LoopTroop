@@ -3411,6 +3411,55 @@ describe("OpenCode v2 fetch transport", () => {
     expect(observed[0]?.cursor).toBeUndefined();
   });
 
+  it("starts a restarted tool input from nothing instead of appending to the abandoned text", async () => {
+    const child = "child-session";
+    const call = { sessionID: child, assistantMessageID: "message-1", id: "call-1" };
+    const { transport } = publicEventTransport([
+      {
+        type: "session.created",
+        data: { sessionID: child, parentID: "session-1", location: { directory: "/worktree/child" } },
+        durable: { aggregateID: child, seq: 1 },
+      },
+      { type: "session.tool.input.started", data: { ...call, name: "bash" }, durable: { aggregateID: child, seq: 2 } },
+      { type: "session.tool.input.delta", data: { ...call, delta: '{"command":"git st' }, durable: { aggregateID: child, seq: 3 } },
+      { type: "session.tool.input.started", data: { ...call, name: "bash" }, durable: { aggregateID: child, seq: 4 } },
+      {
+        type: "session.tool.input.delta",
+        data: { ...call, delta: JSON.stringify({ command: "git status", workdir: "../other" }) },
+        durable: { aggregateID: child, seq: 5 },
+      },
+      { type: "session.tool.input.ended", data: call, durable: { aggregateID: child, seq: 6 } },
+      {
+        type: "permission.asked",
+        data: {
+          sessionID: child,
+          id: "restarted-permission",
+          action: "shell",
+          resources: ["git status"],
+          source: { type: "tool", messageID: "message-1", id: "call-1" },
+        },
+      },
+    ], 0);
+    const subscription = await transport.subscribeToEvents("session-1", "/worktree");
+    const iterator = subscription.events[Symbol.asyncIterator]();
+    let permission: OpenCodeTransportEventEnvelope | undefined;
+    try {
+      for (let index = 0; index < 20 && !permission; index++) {
+        const next = await iterator.next();
+        if (next.done) break;
+        if (next.value.event?.type === "permission") permission = next.value;
+      }
+    } finally {
+      await iterator.return?.();
+    }
+
+    expect(permission?.event).toMatchObject({
+      permissionId: "restarted-permission",
+      permissionDirectory: resolve("/worktree/child", "../other"),
+    });
+    expect(permission?.event).not.toHaveProperty("permissionDirectoryUnverified");
+  });
+
   it("marks a child shell permission unverified when it arrives before matching tool input", async () => {
     const child = "child-session";
     const { transport } = publicEventTransport(

@@ -775,6 +775,64 @@ describe('assistant evidence workspace', () => {
     expect(manifest.coverage.gaps).toContainEqual(expect.objectContaining({ area: 'workflow artifacts', detail: expect.stringContaining('500 attempts') }))
   })
 
+  describe('dashboard cache fingerprint', () => {
+    async function dashboardWithTickets(count: number): Promise<string> {
+      const { cwd, projectRoot, root } = await fixture()
+      await mkdir(join(projectRoot, '.git'))
+      await writeFile(join(projectRoot, 'source.ts'), 'export {}\n')
+      mocks.runGit.mockResolvedValue({ ok: true, stdout: 'source.ts\0' })
+      const paths = {
+        executionLogPath: join(root, 'normal.jsonl'), debugLogPath: join(root, 'debug.jsonl'),
+        aiLogPath: join(root, 'ai.jsonl'), beadsPath: join(root, 'beads.jsonl'),
+      }
+      await Promise.all(Object.values(paths).map(path => writeFile(path, '')))
+      mocks.getTicketPaths.mockReturnValue(paths)
+      mocks.listProjects.mockReturnValue([{ id: 7, name: 'First', shortname: 'F', folderPath: projectRoot }])
+      mocks.listTickets.mockReturnValue(Array.from({ length: count }, (_, index) => makeTicket(`7:T-${index + 1}`, 7)))
+      // Storage reports at least one attempt for every phase, as listPhaseAttempts does.
+      mocks.listPhaseAttempts.mockImplementation((_id: string, phase: string) => [{ phase, attemptNumber: 1 }])
+      return cwd
+    }
+
+    it('still caches a dashboard whose attempts fit the fingerprint budget', async () => {
+      expect(14 * WORKFLOW_PHASES.length).toBeLessThanOrEqual(500)
+      const cwd = await dashboardWithTickets(14)
+
+      await prepareAssistantEvidence({}, cwd)
+      const pages = mocks.queryLogPage.mock.calls.length
+      await prepareAssistantEvidence({}, cwd)
+
+      expect(mocks.queryLogPage).toHaveBeenCalledTimes(pages)
+    })
+
+    it('does not walk projects or tickets for a dashboard that always exceeds the budget', async () => {
+      expect(15 * WORKFLOW_PHASES.length).toBeGreaterThan(500)
+      const cwd = await dashboardWithTickets(15)
+
+      await prepareAssistantEvidence({}, cwd)
+      // The snapshot reads the Git selection once; a fingerprint walk would read it again.
+      expect(mocks.runGit).toHaveBeenCalledTimes(1)
+      expect(mocks.getTicketPaths).not.toHaveBeenCalled()
+      const pages = mocks.queryLogPage.mock.calls.length
+      await prepareAssistantEvidence({}, cwd)
+
+      expect(mocks.queryLogPage).toHaveBeenCalledTimes(pages * 2)
+    })
+
+    it('rejects with the abort reason when canceled while that dashboard is being fingerprinted', async () => {
+      const cwd = await dashboardWithTickets(15)
+      const controller = new AbortController()
+      const reason = new Error('stopped')
+
+      // Aborts after the synchronous pre-fingerprint check, while the directory is still being resolved.
+      const preparing = prepareAssistantEvidence({}, cwd, controller.signal)
+      controller.abort(reason)
+
+      await expect(preparing).rejects.toBe(reason)
+      expect(mocks.runGit).not.toHaveBeenCalled()
+    })
+  })
+
   it('reports a repeated history cursor and retries incomplete evidence on the next question', async () => {
     const { cwd, projectRoot, root } = await fixture()
     const ticket = makeTicket('7:CURSOR', 7)

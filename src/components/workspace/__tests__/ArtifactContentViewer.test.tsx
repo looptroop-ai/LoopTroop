@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render as baseRender, screen, within } from '@testing-library/react'
-import type { ReactElement, ReactNode } from 'react'
+import { Profiler, useState, type ReactElement, type ReactNode } from 'react'
 import { deriveStructuredInterventions } from '@shared/structuredInterventions'
 import { estimateTokens } from '@shared/tokenEstimate'
 import { ArtifactContent, BeadsDraftView, CollapsibleSection, InterviewAnswersView, PrdDraftView, WithRawTab } from '../ArtifactContentViewer'
 import { buildArtifactProcessingNoticeCopy } from '../artifactProcessingNotice'
 import { serializeBeadCommitsDiffContent } from '../diffUtils'
 import type { ArtifactStructuredOutputData } from '../phaseArtifactTypes'
-import type { LogContextValue, LogEntry } from '@/context/logUtils'
+import type { LogActionsValue, LogContextValue, LogEntry, LogStateValue } from '@/context/logUtils'
+import { LogActionsContext, LogStateContext } from '@/context/logContextDef'
 import { TEST } from '@/test/factories'
 import { withLogContext } from '@/test/renderHelpers'
 import {
@@ -5347,5 +5348,52 @@ items:
 
       expect(screen.getByText(testCase.content)).toBeInTheDocument()
     }
+  })
+})
+
+describe('ArtifactContent log subscription', () => {
+  /** Mounts the artifact under a log state that can change alone, and counts the artifact's renders caused by one streamed line. */
+  function countRendersOnStreamedLine(phase: string) {
+    const logState = (lines: LogEntry[]): LogStateValue => ({
+      logsByPhase: { [phase]: lines },
+      activePhase: null,
+      isLoadingLogs: false,
+      getLogsForPhase: () => lines,
+      getAllLogs: () => lines,
+    })
+    const actions = { addLog: vi.fn(), addLogRecord: vi.fn(), setActivePhase: vi.fn(), clearLogs: vi.fn() } satisfies LogActionsValue
+    const harness: { setLogState?: (value: LogStateValue) => void } = {}
+    function LogStateHarness({ children }: { children: ReactNode }) {
+      const [value, setValue] = useState(() => logState([]))
+      harness.setLogState = setValue
+      return <LogStateContext.Provider value={value}>{children}</LogStateContext.Provider>
+    }
+    // A Profiler that is itself the bail-out point misses context-driven renders below it (lazy propagation), so a pass-through takes that spot.
+    function PassThrough({ children }: { children: ReactNode }) {
+      return children
+    }
+    const onRender = vi.fn()
+    render(
+      <LogActionsContext.Provider value={actions}>
+        <LogStateHarness>
+          <PassThrough>
+            <Profiler id="artifact" onRender={onRender}>
+              <ArtifactContent artifactId="not-produced" phase={phase} content="# Pending artifact" />
+            </Profiler>
+          </PassThrough>
+        </LogStateHarness>
+      </LogActionsContext.Provider>,
+    )
+    const rendersBeforeLine = onRender.mock.calls.length
+    act(() => harness.setLogState?.(logState([makeLogEntry('[MODEL] streamed output', { status: phase, modelId: 'vendor/model' })])))
+    return onRender.mock.calls.length - rendersBeforeLine
+  }
+
+  it('does not re-render on a streamed log line in a phase that builds nothing from logs', () => {
+    expect(countRendersOnStreamedLine('WAITING_PRD_APPROVAL')).toBe(0)
+  })
+
+  it.each(['DRAFTING_PRD', 'COUNCIL_VOTING_PRD'])('still re-renders on a streamed log line in %s', (phase) => {
+    expect(countRendersOnStreamedLine(phase)).toBeGreaterThan(0)
   })
 })

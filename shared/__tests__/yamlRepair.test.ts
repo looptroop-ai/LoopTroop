@@ -1401,6 +1401,27 @@ describe('repairYamlInlineKeys', () => {
   ])('does not break %s', (_, input) => {
     expect(repairYamlInlineKeys(input)).toBe(input)
   })
+
+  it('keeps lines with fewer than two colons byte for byte while still tracking block scalars', () => {
+    const input = [
+      'title: Plain value with trailing spaces   ',
+      '  - item: one\t',
+      'no colon at all',
+      'description: |',
+      '  key1: v1 key2: v2',
+      'batch_number: 4 is_final_free_form: false',
+    ].join('\n')
+
+    expect(repairYamlInlineKeys(input)).toBe([
+      'title: Plain value with trailing spaces   ',
+      '  - item: one\t',
+      'no colon at all',
+      'description: |',
+      '  key1: v1 key2: v2',
+      'batch_number: 4',
+      'is_final_free_form: false',
+    ].join('\n'))
+  })
 })
 
 describe('repairYamlInlineSequenceParents', () => {
@@ -1957,6 +1978,19 @@ describe.concurrent('block scalar headers YAML allows', () => {
   it.each(['- - |', '- - |- # nested body'])('recognizes compact nested sequence headers through the shared guard: %s', (header) => {
     expect(LIST_BLOCK_SCALAR_HEADER.test(header)).toBe(true)
     expect(isBlockScalarHeaderLine(header)).toBe(true)
+  })
+
+  it.each([
+    ['description: plain text', false],
+    ['- item', false],
+    ['', false],
+    ['a | b', false],
+    ['x > y', false],
+    ['  |', true],
+    ['- >-', true],
+    ['key: |2', true],
+  ])('classifies %j through the shared guard', (line, expected) => {
+    expect(isBlockScalarHeaderLine(line)).toBe(expected)
   })
 
   it.each([

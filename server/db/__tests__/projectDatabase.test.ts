@@ -57,6 +57,21 @@ describe('project database', () => {
       .not.toContain('TEMP B-TREE')
   })
 
+  it('reads status history and question waits per ticket through their ticket indexes', () => {
+    const { sqlite } = getProjectDatabase(makeRoot())
+    const plan = (sql: string, ...params: number[]) => (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{ detail: string }>)
+      .map((row) => row.detail)
+      .join(' | ')
+
+    const history = plan('SELECT new_status FROM ticket_status_history WHERE ticket_id = ? ORDER BY id', 1)
+    expect(history).toContain('USING INDEX idx_ticket_status_history_ticket (ticket_id=?)')
+    expect(history).not.toContain('TEMP B-TREE')
+    expect(plan('SELECT started_at, ended_at FROM question_waits WHERE ticket_id = ? AND started_at < ?', 1, 2))
+      .toContain('USING INDEX idx_question_waits_ticket (ticket_id=?)')
+    // The startup sweep reads open waits across tickets in table order, unchanged by the index.
+    expect(plan('SELECT ticket_id FROM question_waits WHERE ended_at IS NULL')).not.toContain('INDEX')
+  })
+
   // Nothing adds a missing column after creation any more, so the CREATE TABLE
   // statements alone must give every column the ORM reads and writes.
   it('creates every column schema.ts declares, in both databases', () => {

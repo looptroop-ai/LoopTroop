@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { useQueries, useQuery, type QueryClient } from '@tanstack/react-query'
 import { throwIfNotOk } from '@/lib/fetchError'
 import { apiTicketPath } from '@/lib/apiPaths'
@@ -203,9 +204,20 @@ export function useTicketArtifactBundle(
   const isLoading = enabled && !failedQuery && queries.some((query) => query.isPending)
   const isFetching = enabled && queries.some((query) => query.isFetching)
   const hasCompleteData = enabled && queries.every((query) => query.data !== undefined)
-  const artifacts = hasCompleteData
-    ? Array.from(new Map(queries.flatMap((query) => query.data ?? []).map((artifact) => [artifact.id, artifact])).values())
-    : undefined
+  // Same scope data, same array: consumers memoise their artifact parsing over it, and a
+  // fresh array on every render re-ran all of that work for unchanged data.
+  const mergedRef = useRef<{ inputs: Array<TicketArtifact[] | undefined>, artifacts: TicketArtifact[] } | null>(null)
+  let artifacts: TicketArtifact[] | undefined
+  if (hasCompleteData) {
+    const inputs = queries.map((query) => query.data)
+    const cached = mergedRef.current
+    if (cached && cached.inputs.length === inputs.length && cached.inputs.every((data, index) => data === inputs[index])) {
+      artifacts = cached.artifacts
+    } else {
+      artifacts = Array.from(new Map(inputs.flatMap((data) => data ?? []).map((artifact) => [artifact.id, artifact])).values())
+      mergedRef.current = { inputs, artifacts }
+    }
+  }
 
   return {
     artifacts,

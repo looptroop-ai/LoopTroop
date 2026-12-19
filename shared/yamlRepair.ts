@@ -29,6 +29,8 @@ export const BLOCK_SCALAR_VALUE = /^\s*([>|](?:[+-][1-9]?|[1-9][+-]?)?)(?:\s+#.*
 
 /** A same-line header or an indented standalone scalar indicator. */
 export function isBlockScalarHeaderLine(line: string): boolean {
+  // Every form below needs a `|` or `>` indicator.
+  if (!line.includes('|') && !line.includes('>')) return false
   const trimmed = line.trim()
   return BLOCK_SCALAR_HEADER.test(trimmed)
     || LIST_BLOCK_SCALAR_HEADER.test(trimmed)
@@ -2293,6 +2295,13 @@ export function repairYamlInlineKeys(yaml: string, options?: YamlInlineKeyRepair
     // Skip block scalar indicators
     if (isBlockScalarHeaderLine(line)) {
       blockScalarBaseIndent = getBlockScalarBaseIndent(line)
+      result.push(line)
+      continue
+    }
+
+    // Splitting needs at least two key matches, and each one consumes its own ':'.
+    const firstColon = trimmed.indexOf(':')
+    if (firstColon < 0 || trimmed.indexOf(':', firstColon + 1) < 0) {
       result.push(line)
       continue
     }

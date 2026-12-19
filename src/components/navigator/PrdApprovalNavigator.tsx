@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { useQuery } from '@tanstack/react-query'
 import { QUERY_STALE_TIME_5M } from '@/lib/constants'
@@ -53,8 +53,8 @@ export function PrdApprovalNavigator({ ticketId }: { ticketId: string }) {
     staleTime: QUERY_STALE_TIME_5M,
   })
 
-  const document = parsePrdDocument(fetchedContent ?? '')
-  const outline = document ? buildPrdApprovalOutline(document) : null
+  const document = useMemo(() => parsePrdDocument(fetchedContent ?? ''), [fetchedContent])
+  const outline = useMemo(() => (document ? buildPrdApprovalOutline(document) : null), [document])
 
   return (
     <ApprovalOutlineShell

@@ -49,6 +49,7 @@ interface PhaseLogPanelProps {
 type LogTab = 'ALL' | 'SYS' | 'AI' | 'ERROR' | 'DEBUG'
 
 const FIXED_TABS: LogTab[] = ['ALL', 'SYS', 'AI', 'ERROR', 'DEBUG']
+const NO_LOG_ENTRIES: LogEntry[] = []
 
 function isAiLogTab(tab: string): boolean {
   return tab === 'AI' || (!FIXED_TABS.includes(tab as LogTab) && tab !== 'CMD')
@@ -158,9 +159,12 @@ export function PhaseLogPanel({
     enabled: currentActivityEnabled,
     requestedAttempt: phaseAttempt,
   })
+  // The strip renders nothing while disabled, so it needs no live rows then.
   const liveActivityEntries = useMemo(
-    () => mergeEntriesBatch(getLogsForPhase?.(phase, liveLogOptions) ?? [], propLogs ?? []),
-    [getLogsForPhase, phase, liveLogOptions, propLogs],
+    () => (currentActivityEnabled
+      ? mergeEntriesBatch(getLogsForPhase?.(phase, liveLogOptions) ?? [], propLogs ?? [])
+      : NO_LOG_ENTRIES),
+    [currentActivityEnabled, getLogsForPhase, phase, liveLogOptions, propLogs],
   )
 
   useEffect(() => {
@@ -338,7 +342,7 @@ export function PhaseLogPanel({
   if (shouldLoadHistoricalLogs && (historicalLogs.modelIds !== null || historicalLogs.isError) && effectiveTab !== activeTab) {
     setActiveTab(effectiveTab)
   }
-  const filteredLogs = filterEntries(phaseLogs, effectiveTab)
+  const filteredLogs = useMemo(() => filterEntries(phaseLogs, effectiveTab), [phaseLogs, effectiveTab])
   const shouldShowModelNameInLogTags = effectiveTab === 'ALL' || effectiveTab === 'AI'
   const aiDetailsModelId = isAiLogTab(effectiveTab) && effectiveTab !== 'AI' ? effectiveTab : undefined
   const showAiDetails = Boolean(ticket?.id) && isAiLogTab(effectiveTab)

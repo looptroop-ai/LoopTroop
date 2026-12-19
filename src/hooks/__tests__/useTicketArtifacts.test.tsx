@@ -294,6 +294,31 @@ describe('useTicketArtifactBundle', () => {
     expect(result.current.error).toBeNull()
   })
 
+  it('returns the same merged array until a scope delivers different data', async () => {
+    let buildContent = 'built'
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const phase = new URL(url, 'http://localhost').searchParams.get('phase')
+      return response(phase === 'PLAN' ? [artifact()] : [{ ...artifact(buildContent), id: 2 }])
+    }))
+    const { client, wrapper } = setup()
+    const scopes = [{ phase: 'PLAN' }, { phase: 'BUILD' }]
+    const { result, rerender } = renderHook(() => useTicketArtifactBundle(ticketId, scopes), { wrapper })
+
+    await waitFor(() => expect(result.current.status).toBe('success'))
+    const first = result.current.artifacts
+    rerender()
+    expect(result.current.artifacts).toBe(first)
+
+    // A refetch with identical content keeps the cached data reference, so the array holds.
+    await act(async () => { await result.current.refetch() })
+    expect(result.current.artifacts).toBe(first)
+
+    buildContent = 'rebuilt'
+    await act(async () => { await client.refetchQueries({ queryKey: getTicketArtifactsQueryKey(ticketId, { phase: 'BUILD' }) }) })
+    await waitFor(() => expect(result.current.artifacts?.map(({ content }) => content)).toEqual(['durable content', 'rebuilt']))
+    expect(result.current.artifacts).not.toBe(first)
+  })
+
   it('keeps artifacts unavailable until each requested scope has data', async () => {
     let resolveBuild!: (value: Response) => void
     vi.stubGlobal('fetch', vi.fn((url: string) => {

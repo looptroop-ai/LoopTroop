@@ -557,12 +557,12 @@ export class OpenCodeV1Transport implements OpenCodeTransport {
         const partId = String(part.id)
         if (finalizedPartIds.has(partId)) return null
 
-        const nextPart = this.clonePart(part)
         const previousPart = partCache.get(partId)
-        if (previousPart && !this.hasMeaningfulPartUpdate(previousPart, nextPart)) {
+        if (previousPart && !this.hasMeaningfulPartUpdate(previousPart, part)) {
           return null
         }
 
+        const nextPart = this.clonePart(part)
         partCache.set(partId, nextPart)
         const normalized = this.mapPartUpdate(nextPart)
         if (normalized && 'complete' in normalized && normalized.complete) {

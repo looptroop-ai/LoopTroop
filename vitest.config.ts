@@ -308,6 +308,9 @@ const serverIntegrationTests = [
   // runner and passed locally, where more workers kept the files apart. Every
   // other test that mocks the factory is already in this list.
   'server/workflow/__tests__/questionWindows.test.ts',
+  // Both mock a module (the output cap, host detection) that siblings import first under `isolate: false`.
+  'server/lib/__tests__/commandOutput.test.ts',
+  'server/structuredOutput/__tests__/lazyHostDetection.test.ts',
 
   // Below: integration-grade work that had been filed into `server-pure`, the
   // bucket documented as "no DB, no global state". They drive the real database

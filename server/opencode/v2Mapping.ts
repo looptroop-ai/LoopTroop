@@ -688,8 +688,13 @@ function mapEventData(
       const id = stringValue(data.id);
       if (!id) return null;
       const tool = state.toolNames.get(id) ?? id;
-      const inputText = `${state.toolInputText.get(id) ?? ""}${stringValue(data.delta) ?? ""}`;
-      const input = parseInput(inputText);
+      const delta = stringValue(data.delta) ?? "";
+      const inputText = `${state.toolInputText.get(id) ?? ""}${delta}`;
+      // Any JSON text ends in } ] " a digit, e or l before whitespace; skip the whole-input re-parse when it must fail.
+      const last = delta.trimEnd().at(-1);
+      const input = last === undefined || '}]"0123456789el'.includes(last)
+        ? parseInput(inputText)
+        : { raw: inputText };
       state.toolInputText.set(id, inputText);
       state.toolInputs.set(id, input);
       return mapToolEvent(sessionId, messageId, id, tool, "pending", input);

@@ -56,6 +56,36 @@ function getTimestampPlaceholder(includeMilliseconds: boolean): string {
   return includeMilliseconds ? '--:--:--.---' : '--:--:--'
 }
 
+const LOG_TIMESTAMP_FORMAT: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+}
+
+// The browser applies locale and time-zone changes between tasks, so a formatter is reused only until the current task ends.
+let formattersForTask: Map<Intl.DateTimeFormatOptions, Intl.DateTimeFormat> | undefined
+
+/**
+ * `date.toLocaleString(undefined, options)` for a valid date, without building a formatter per call.
+ * Pass a constant `options` that names a date or time field: with none, the two APIs default differently.
+ */
+export function formatLocaleDateTime(date: Date, options: Intl.DateTimeFormatOptions): string {
+  let formatters = formattersForTask
+  if (!formatters) {
+    formatters = formattersForTask = new Map()
+    queueMicrotask(() => { formattersForTask = undefined })
+  }
+  let formatter = formatters.get(options)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(undefined, options)
+    formatters.set(options, formatter)
+  }
+  return formatter.format(date)
+}
+
 function resolveTimestampParts(
   timestamp?: string,
   options: TimestampFormatOptions = {},
@@ -65,14 +95,7 @@ function resolveTimestampParts(
   const parsed = new Date(timestamp)
   if (Number.isNaN(parsed.getTime())) return null
 
-  const timeString = parsed.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  })
+  const timeString = formatLocaleDateTime(parsed, LOG_TIMESTAMP_FORMAT)
 
   return {
     timeString,

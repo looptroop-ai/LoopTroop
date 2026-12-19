@@ -474,7 +474,7 @@ function normalizeExecutionSetupCommand(
   repairWarnings?: string[],
   commandContext?: ExecutionSetupCommandContext,
 ) {
-  const normalized = normalizeCommandSpec(value, commandContext?.host ?? detectHostContext(), {
+  const normalized = normalizeCommandSpec(value, commandContext?.host ?? detectHostContext, {
     repoRoot: commandContext?.repoRoot,
   })
   if (normalized.warning) repairWarnings?.push(`${fieldLabel}: ${normalized.warning}`)

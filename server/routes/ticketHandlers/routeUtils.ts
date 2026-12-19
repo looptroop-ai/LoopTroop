@@ -15,7 +15,7 @@ import { clearTicketSessionContinuations } from '../../opencode/sessionContinuat
 import { clearTicketWorkBudget } from '../../workflow/workBudget'
 import { forgetTicketQuestionMemory } from '../../workflow/questionWindows'
 import { broadcaster } from '../../sse/broadcaster'
-import { appendLogEvent, createLogEvent, shouldSkipLogEmission } from '../../log/executionLog'
+import { appendLogEvent, createLogEvent, shouldSkipLogEvent } from '../../log/executionLog'
 import {
   cancelTicket,
   claimInterviewBatch,
@@ -109,10 +109,7 @@ export function emitRoutePhaseLog(
     streaming: false,
     ...(typeof data?.phaseAttempt === 'number' && Number.isFinite(data.phaseAttempt) ? { phaseAttempt: data.phaseAttempt } : {}),
   } as const
-  if (shouldSkipLogEmission(ticketId, type, phase, content, emissionData, source, phase, structuredExtra)) {
-    return
-  }
-
+  // Built once, and its attempt handed to the append: each build could otherwise look the attempt up in the database.
   const event = createLogEvent(
     ticketId,
     type,
@@ -123,6 +120,10 @@ export function emitRoutePhaseLog(
     phase,
     structuredExtra,
   )
+  if (shouldSkipLogEvent(ticketId, phase, event)) {
+    return
+  }
+
   broadcaster.broadcast(ticketId, 'log', { ...event })
   appendLogEvent(
     ticketId,
@@ -132,7 +133,7 @@ export function emitRoutePhaseLog(
     emissionData,
     source,
     phase,
-    structuredExtra,
+    { ...structuredExtra, phaseAttempt: event.phaseAttempt },
   )
 }
 

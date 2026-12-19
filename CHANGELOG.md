@@ -21,6 +21,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Commands that print a lot, like `npm install` or a test run, no longer stall the server while their output is collected.
 - Checking PRDs and execution setup plans no longer probes the host shell for every story and command, which took seconds on WSL.
 - Log history no longer shows an older version of an entry that changed while the history was loading.
+- The server now runs on Hono 5, keeping the same API, streaming and asset serving with a smaller HTTP framework.
 
 ### Performance
 
@@ -47,6 +48,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Changed
 
+- Upgraded `hono` from 4.13 to 5.0.2. Hono 5 is ESM-only (LoopTroop already is) and requires Node.js 22.12 or newer (LoopTroop already requires 24.21 or newer). Request bodies now arrive as `unknown`, so the open-path and ticket-patch handlers narrow JSON bodies before reading fields; non-object bodies still return validation errors. Routes, wildcards, middleware, cookies and streaming are unchanged.
 - Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules, and aligned `CONTRIBUTING.md` so every change gets an `Unreleased` entry.
 
 ### Fixed

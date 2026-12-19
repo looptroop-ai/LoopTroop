@@ -31,6 +31,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Project databases index `ticket_status_history` and `question_waits` by ticket. Both were scanned in full for every ticket on every board refresh.
 - Phase-attempt lookups and the log projection read only the ticket id instead of the whole ticket row with its workflow snapshot, and each ticket build parses that snapshot once instead of twice.
 - Board refreshes resolve each worktree path and target folder once per read instead of once per bead and target, and log projection catch-up resolves each log path once per channel.
+- With 15 or more tickets, the assistant no longer builds a dashboard evidence fingerprint that could never fit its attempt limit. It used to walk every attached project and load hundreds of phase attempts first, only to discard the result. Evidence snapshots also compute each source path's sort priority once.
+- Final-test and Manual QA workspace checks hash dirty files with one `git hash-object` process instead of one per file whenever no command log is being written (300 untracked files took about 3 s on WSL). Inside a logged command scope every file keeps its own call and `[CMD]` line.
 
 ### Changed
 

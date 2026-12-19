@@ -1,9 +1,12 @@
+import { statSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { getLatestPhaseArtifact } from '../../storage/tickets'
 import { literalPathspec, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
 import { normalizeRepoScopedPath, uniqueRepoScopedPaths } from '../../git/repoScopedPath'
 import { runGitMutationOrThrow, runGitSync } from '../../git/runCommand'
 import { parseGitStatusPorcelainZ } from '../../git/statusPorcelain'
 import { classifyWorktreePath } from '../../git/worktreeChanges'
+import { getCommandLogContext } from '../../log/commandLogger'
 import {
   FINAL_TEST_FILE_EFFECTS_AUDIT_ARTIFACT,
   type FinalTestFileEffect,
@@ -78,12 +81,41 @@ function getContentSignature(worktreePath: string, filePath: string): string | n
   return result.ok ? result.stdout || null : null
 }
 
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/** `getContentSignature` of the regular files in one process; none inside a command-log scope, so `[CMD]` lines stay per file. */
+function batchContentSignatures(worktreePath: string, filePaths: string[]): Map<string, string | undefined> {
+  if (!isAbsolute(worktreePath) || getCommandLogContext() !== undefined) return new Map()
+  // Absolute: git reads a stdin path from the top level but a file argument from the cwd. Lines git would split or unquote stay per file.
+  const batch = [...new Set(filePaths)]
+    .map((filePath) => ({ filePath, line: `${worktreePath}/${filePath}` }))
+    .filter(({ line }) => !/[\r\n]/.test(line) && !line.startsWith('"') && isRegularFile(line))
+  if (batch.length === 0) return new Map()
+  const result = runGitSync(worktreePath, ['hash-object', '--no-filters', '--stdin-paths'], {
+    input: batch.map(({ line }) => `${line}\n`).join(''),
+  })
+  const hashes = result.ok ? result.stdout.split('\n') : []
+  if (hashes.length !== batch.length || !hashes.every((hash) => /^[0-9a-f]+$/.test(hash))) return new Map()
+  return new Map(batch.map(({ filePath }, index) => [filePath, hashes[index]]))
+}
+
 function parseGitStatusPorcelain(stdout: string, worktreePath: string): FinalTestDirtyFile[] {
   const dirtyFiles: FinalTestDirtyFile[] = []
+  const records = parseGitStatusPorcelainZ(stdout)
+  const batchedSignatures = batchContentSignatures(
+    worktreePath,
+    records.map((record) => normalizeAuditPath(record.path)).filter((path): path is string => path !== null),
+  )
 
   // A rename reaches the audit as the destination plus a deletion of the
   // original, so neither half of the move goes unrecorded.
-  for (const record of parseGitStatusPorcelainZ(stdout)) {
+  for (const record of records) {
     const { indexStatus, worktreeStatus } = record
     const path = normalizeAuditPath(record.path)
     if (!path) continue
@@ -94,7 +126,7 @@ function parseGitStatusPorcelain(stdout: string, worktreePath: string): FinalTes
       worktreeStatus,
       rawStatus: `${indexStatus}${worktreeStatus}`,
       untracked: indexStatus === '?' && worktreeStatus === '?',
-      contentSignature: getContentSignature(worktreePath, path),
+      contentSignature: batchedSignatures.get(path) ?? getContentSignature(worktreePath, path),
     })
   }
 

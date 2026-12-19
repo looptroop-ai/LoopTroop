@@ -16,7 +16,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - A release no longer stops at its install test because npm listed the new version a few minutes before it served the package.
 - The weekly install check reports a version still waiting in Chocolatey's moderation queue as not run instead of failing.
 - Release and install-check failure issues close themselves once the failure is fixed: after a successful "Re-run failed jobs", or when a newer release passes every channel.
-- Live log views and artifact panels do less work per streamed line, so the ticket workspace stays responsive while models write.
+- Live log views, artifact panels and the error view do less work per streamed line, so the ticket workspace stays responsive while models write.
 - Database queries are faster: compiled statements are reused, ticket status history and question waits are indexed, and per-log-line lookups no longer load whole ticket rows.
 - Commands that print a lot, like `npm install` or a test run, no longer stall the server while their output is collected.
 - Checking PRDs and execution setup plans no longer probes the host shell for every story and command, which took seconds on WSL.
@@ -28,6 +28,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
 - Log rows skip re-rendering when a merge re-creates an unchanged entry. Timestamps reuse one date formatter per browser task instead of building one per row, the log panel re-filters only when its rows or tab change, line counts are cached per entry, and the live activity strip stops merging rows while it is hidden.
 - The coding view parses the bead execution artifact only when the artifact or the viewed bead changes, not on every streamed line, and the bead grid skips re-rendering while its beads and selection stay the same.
+- Artifact views outside drafting and voting phases no longer re-render on every streamed log line, and refinement diffs are built once per content change instead of on every render.
+- When a log line arrives, the error view re-renders only its collapsed log section. The ticket navigator skips re-rendering while the divider is dragged or a poll returns unchanged data, and the PRD and interview approval outlines parse their documents once per change.
 - Database queries reuse compiled SQLite statements (up to 256 per connection) instead of compiling every query again, roughly a third of the cost per query on board refreshes, ticket polls and log writes.
 - Each log line is built once and its phase attempt looked up once, instead of up to three database lookups per persisted line and two per streamed chunk.
 - Streaming tool input from OpenCode no longer re-parses the whole input on every chunk that cannot complete it (a 123 KB input: 1.7 s to 0.2 s), tool state is formatted once per event, and multi-part text is only joined when an update is actually emitted.

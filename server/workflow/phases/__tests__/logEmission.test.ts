@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
+import { resolve } from 'node:path'
+import * as atomicAppend from '../../../io/atomicAppend'
 import * as executionLog from '../../../log/executionLog'
+import * as projection from '../../../log/projection'
 import { expandStoredLogEntry } from '../../../log/storedEntry'
 import { broadcaster } from '../../../sse/broadcaster'
+import * as phaseAttempts from '../../../storage/ticketPhaseAttempts'
+import * as tickets from '../../../storage/tickets'
 import {
   buildBeadLogFields,
   emitDebugLog,
@@ -279,6 +284,56 @@ describe('DEBUG emission storage', () => {
     } finally {
       append.mockRestore()
       broadcast.mockRestore()
+    }
+  })
+})
+
+describe('phase attempt resolution', () => {
+  it('looks the attempt up once per emission and broadcasts and persists the same bytes', () => {
+    const timestamp = '2026-04-20T10:00:00.000Z'
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(timestamp))
+    const resolveAttempt = vi.spyOn(phaseAttempts, 'resolvePhaseAttempt').mockReturnValue(3)
+    const storage = vi.spyOn(tickets, 'getTicketStorageContext').mockReturnValue({ projectId: 1, projectRoot: resolve(process.cwd()), externalId: 'T-attempt' })
+    const logPath = vi.spyOn(projection, 'resolveTicketLogPath').mockImplementation((_storage, channel) => resolve(`attempt-${channel}.jsonl`))
+    const projectionQueue = vi.spyOn(projection, 'queueProjectionAppend').mockImplementation(() => {})
+    const write = vi.spyOn(atomicAppend, 'safeAtomicAppendWithin').mockImplementation((_root, _path, line) => ({ offset: 0, length: line.length }))
+    const broadcast = vi.spyOn(broadcaster, 'broadcast').mockImplementation(() => {})
+    try {
+      emitPhaseLog('1:T-attempt', 'T-attempt', 'DRAFTING_PRD', 'info', 'Drafting the PRD', { source: 'system', kind: 'milestone', entryId: 'draft-1', note: 'kept' })
+
+      // Compared as JSON, which is what SSE clients and the log file receive, so key order counts.
+      expect(JSON.stringify(broadcast.mock.calls[0]?.[2])).toBe(JSON.stringify({
+        timestamp, type: 'info', ticketId: '1:T-attempt', phase: 'DRAFTING_PRD', phaseAttempt: 3,
+        message: 'Drafting the PRD', content: 'Drafting the PRD', source: 'system', status: 'DRAFTING_PRD',
+        data: { source: 'system', kind: 'milestone', entryId: 'draft-1', note: 'kept', timestamp },
+        entryId: 'draft-1', kind: 'milestone',
+      }))
+      expect(write.mock.calls.map(([, , line]) => line)).toEqual([JSON.stringify({
+        timestamp, type: 'info', ticketId: '1:T-attempt', phase: 'DRAFTING_PRD', phaseAttempt: 3,
+        message: 'Drafting the PRD', source: 'system', status: 'DRAFTING_PRD', entryId: 'draft-1', kind: 'milestone',
+        data: { note: 'kept' },
+      })])
+      expect(resolveAttempt).toHaveBeenCalledTimes(1)
+
+      emitDebugLog('1:T-attempt', 'DRAFTING_PRD', 'raw response', { value: 1 })
+
+      const content = '[DEBUG] raw response {"value":1}'
+      expect(JSON.stringify(broadcast.mock.calls[2]?.[2])).toBe(JSON.stringify({
+        timestamp, type: 'debug', ticketId: '1:T-attempt', phase: 'DRAFTING_PRD', phaseAttempt: 3,
+        message: content, content, source: 'debug', status: 'DRAFTING_PRD', data: { value: 1, timestamp },
+        audience: 'debug', kind: 'session', op: 'append', streaming: false,
+      }))
+      expect(write.mock.calls[1]?.[2]).toBe(JSON.stringify({
+        timestamp, type: 'debug', ticketId: '1:T-attempt', phase: 'DRAFTING_PRD', phaseAttempt: 3,
+        message: '[DEBUG] raw response', source: 'debug', status: 'DRAFTING_PRD',
+        audience: 'debug', kind: 'session', op: 'append', streaming: false, payloadInData: true,
+        data: { value: 1, timestamp },
+      }))
+      expect(resolveAttempt).toHaveBeenCalledTimes(2)
+    } finally {
+      for (const spy of [resolveAttempt, storage, logPath, projectionQueue, write, broadcast]) spy.mockRestore()
+      vi.useRealTimers()
     }
   })
 })

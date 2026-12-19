@@ -25,6 +25,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Log timestamps are parsed once per distinct value; log sorts used to re-parse the same timestamps on every comparison.
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
 - Database queries reuse compiled SQLite statements (up to 256 per connection) instead of compiling every query again, roughly a third of the cost per query on board refreshes, ticket polls and log writes.
+- Each log line is built once and its phase attempt looked up once, instead of up to three database lookups per persisted line and two per streamed chunk.
 
 ### Changed
 

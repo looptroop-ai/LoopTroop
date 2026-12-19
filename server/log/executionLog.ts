@@ -267,7 +267,10 @@ export function shouldSkipLogEmission(
   status?: string,
   extra?: Partial<StructuredLogFields>,
 ): boolean {
-  const event = createLogEvent(ticketId, type, phase, message, data, source, status, extra)
+  return shouldSkipLogEvent(ticketId, phase, createLogEvent(ticketId, type, phase, message, data, source, status, extra))
+}
+
+export function shouldSkipLogEvent(ticketId: string, phase: WorkflowPhaseId, event: LogEvent): boolean {
   const phaseAttempt = event.phaseAttempt ?? DEFAULT_PHASE_ATTEMPT
   const fingerprint = typeof event.fingerprint === 'string' && event.fingerprint
     ? event.fingerprint

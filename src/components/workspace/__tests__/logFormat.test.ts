@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { LogEntry } from '@/context/LogContext'
-import { filterBeadLogEntries, filterEntries, formatLogLine } from '../logFormat'
+import { countLogTextLines } from '../logCountUtils'
+import { filterBeadLogEntries, filterEntries, formatLocaleDateTime, formatLogLine, formatTimestampString } from '../logFormat'
 import { isDebugLogEntry, normalizeLogRecord } from '@/context/logUtils'
 
 function makeLog(overrides: Partial<LogEntry> = {}): LogEntry {
@@ -153,5 +154,55 @@ describe('logFormat AI headers', () => {
     const entry = makeLog({ line: '[MODEL] Result', kind: 'text' })
 
     expect(formatLogLine(entry, false).visibleText).toBe('[OUTPUT] Result')
+  })
+})
+
+describe('formatLocaleDateTime', () => {
+  const logRowFormat = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false } as const
+  const beadFormat = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' } as const
+  // 2026 clock changes in New York, Bucharest and Lord Howe (a 30-minute shift), every 5 minutes for 2 hours either side.
+  const clockChanges = ['2026-03-08T07:00Z', '2026-11-01T06:00Z', '2026-03-29T01:00Z', '2026-10-25T01:00Z', '2026-04-04T15:00Z', '2026-10-03T15:30Z']
+  const dates = [
+    ...clockChanges.flatMap(iso => Array.from({ length: 49 }, (_, step) => new Date(Date.parse(iso) + (step - 24) * 5 * 60_000))),
+    ...Array.from({ length: 365 }, (_, day) => new Date(Date.UTC(2026, 0, 1 + day, day % 24, 7, 9, 123))),
+  ]
+
+  it.each(['local', 'America/New_York', 'Europe/Bucharest', 'Australia/Lord_Howe', 'Asia/Kathmandu'])('matches toLocaleString in the %s time zone', zone => {
+    for (const format of [logRowFormat, beadFormat]) {
+      const options: Intl.DateTimeFormatOptions = zone === 'local' ? format : { ...format, timeZone: zone }
+      expect(dates.map(date => formatLocaleDateTime(date, options))).toEqual(dates.map(date => date.toLocaleString(undefined, options)))
+    }
+  })
+
+  it('leaves log row timestamps unchanged', () => {
+    expect(dates.map(date => formatTimestampString(date.toISOString()))).toEqual(dates.map(date =>
+      `${date.toLocaleString(undefined, logRowFormat)}.${date.getMilliseconds().toString().padStart(3, '0')}`))
+    expect(formatTimestampString('not a date')).toBe('--:--:--.---')
+  })
+
+  it('reuses a formatter only within the task that built it', async () => {
+    const construct = vi.spyOn(Intl, 'DateTimeFormat')
+    try {
+      const options: Intl.DateTimeFormatOptions = { hour: 'numeric' }
+      formatLocaleDateTime(dates[0]!, options)
+      formatLocaleDateTime(dates[1]!, options)
+      expect(construct).toHaveBeenCalledTimes(1)
+      await Promise.resolve()
+      expect(formatLocaleDateTime(dates[0]!, options)).toBe(dates[0]!.toLocaleString(undefined, options))
+      expect(construct).toHaveBeenCalledTimes(2)
+    } finally {
+      construct.mockRestore()
+    }
+  })
+})
+
+describe('countLogTextLines', () => {
+  it('returns the same counts when it reads them back from its cache', () => {
+    const entries = [makeLog({ line: 'one' }), makeLog({ line: 'a\nb\r\nc\rd' }), makeLog({ line: '' }), makeLog({ line: 'tail\n' })]
+
+    expect(countLogTextLines(entries)).toBe(7)
+    expect(countLogTextLines(entries)).toBe(7)
+    expect(countLogTextLines([entries[1]!, entries[1]!])).toBe(8)
+    expect(countLogTextLines([{ ...entries[1]!, line: 'replaced' }])).toBe(1)
   })
 })

@@ -26,6 +26,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Each log scope is now filtered and sorted once per update and shared by every panel that reads it, instead of once per panel on every streamed line.
 - Log timestamps are parsed once per distinct value; log sorts used to re-parse the same timestamps on every comparison.
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
+- Log rows skip re-rendering when a merge re-creates an unchanged entry. Timestamps reuse one date formatter per browser task instead of building one per row, the log panel re-filters only when its rows or tab change, line counts are cached per entry, and the live activity strip stops merging rows while it is hidden.
+- The coding view parses the bead execution artifact only when the artifact or the viewed bead changes, not on every streamed line, and the bead grid skips re-rendering while its beads and selection stay the same.
 - Database queries reuse compiled SQLite statements (up to 256 per connection) instead of compiling every query again, roughly a third of the cost per query on board refreshes, ticket polls and log writes.
 - Each log line is built once and its phase attempt looked up once, instead of up to three database lookups per persisted line and two per streamed chunk.
 - Streaming tool input from OpenCode no longer re-parses the whole input on every chunk that cannot complete it (a 123 KB input: 1.7 s to 0.2 s), tool state is formatted once per event, and multi-part text is only joined when an update is actually emitted.

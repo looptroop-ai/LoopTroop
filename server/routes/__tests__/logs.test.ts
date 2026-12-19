@@ -229,6 +229,52 @@ describe('ticket log projection API', () => {
     expect(await exported.text()).toBe([1, 2, 3].map(second => `[2026-01-01T00:00:0${second}.000Z] ${content}`).join('\n'))
   })
 
+  it('re-reads a line whose live index failed, without rolling back a row a later append updated', async () => {
+    const { ticket, repoDir, paths } = createLogTestTicket()
+    const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`
+    const status = { entryId: 'build-status', op: 'upsert', streaming: false } as const
+    appendLogEvent(ticket.id, 'info', 'CODING', 'before', { timestamp: at(1) }, 'system', 'CODING')
+    await Promise.resolve()
+    const projectSqlite = getProjectDatabase(repoDir).sqlite
+    projectSqlite.exec(`CREATE TEMP TRIGGER poison_projection BEFORE INSERT ON execution_log_projection
+      WHEN NEW.entry_json LIKE '%poisoned%' BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END`)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      appendLogEvent(ticket.id, 'info', 'CODING', 'poisoned', { timestamp: at(2) }, 'system', 'CODING')
+      appendLogEvent(ticket.id, 'info', 'CODING', 'status v1', { ...status, timestamp: at(3) }, 'system', 'CODING')
+      await Promise.resolve()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('projection append deferred'))
+    } finally {
+      projectSqlite.exec('DROP TRIGGER poison_projection')
+      warn.mockRestore()
+    }
+
+    // v2 lands after the catch-up sized its read: its own append indexes it, and the catch-up
+    // then re-reads v1 from the stuck cursor, which must not merge over v2.
+    const realStat = fsPromises.stat
+    const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementationOnce(async (...args: Parameters<typeof fsPromises.stat>) => {
+      const stats = await realStat(...args)
+      appendLogEvent(ticket.id, 'info', 'CODING', 'status v2', { ...status, timestamp: at(4) }, 'system', 'CODING')
+      return stats
+    })
+    try {
+      const page = await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
+      expect(statSpy).toHaveBeenCalled()
+      expect(page?.entries.map(entry => entry.content)).toEqual(['before', 'poisoned', 'status v2'])
+    } finally {
+      statSpy.mockRestore()
+    }
+
+    // The next read re-indexes v2 once and moves the cursor to the end of the file.
+    const again = await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
+    expect(again?.entries.map(entry => entry.content)).toEqual(['before', 'poisoned', 'status v2'])
+    const context = getTicketContext(ticket.id)
+    assert(context)
+    const cursor = projectSqlite.prepare(`SELECT indexed_offset FROM execution_log_projection_cursors WHERE ticket_id = ? AND channel = 'normal'`)
+      .get(context.localTicketId) as { indexed_offset: number }
+    expect(cursor.indexed_offset).toBe(statSync(paths.executionLogPath).size)
+  })
+
   it('rejects a cursor reused for another occurrence instead of replaying its native session set', async () => {
     const { ticket, repoDir } = createLogTestTicket()
     const context = getTicketContext(ticket.id)

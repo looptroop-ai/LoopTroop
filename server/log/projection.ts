@@ -27,6 +27,7 @@ interface ProjectionRow {
   ordinal: number
   entry_json: string
   mirror_occurrence: number
+  byte_offset: number
 }
 
 interface ProjectionCursor {
@@ -40,6 +41,7 @@ interface ProjectionStatements {
   upsertEntry: Statement
   selectCursor: Statement
   advanceCursor: Statement
+  extendCursor: Statement
   setCursor: Statement
   deleteChannel: Statement
   queryPages: Map<string, Statement>
@@ -62,7 +64,7 @@ function prepareProjectionStatements(sqlite: Database): ProjectionStatements {
   const cached = projectionStatements.get(sqlite)
   if (cached) return cached
   const statements: ProjectionStatements = {
-    selectEntry: sqlite.prepare(`SELECT identity, ordinal, entry_json, mirror_occurrence FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND identity = ?`),
+    selectEntry: sqlite.prepare(`SELECT identity, ordinal, entry_json, mirror_occurrence, byte_offset FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND identity = ?`),
     countMirrors: sqlite.prepare(`SELECT COUNT(*) AS count FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND mirror_key = ?`),
     upsertEntry: sqlite.prepare(`
       INSERT INTO execution_log_projection (
@@ -88,6 +90,11 @@ function prepareProjectionStatements(sqlite: Database): ProjectionStatements {
     advanceCursor: sqlite.prepare(`
       INSERT INTO execution_log_projection_cursors (ticket_id, channel, indexed_offset) VALUES (?, ?, ?)
       ON CONFLICT(ticket_id, channel) DO UPDATE SET indexed_offset = MAX(indexed_offset, excluded.indexed_offset)
+    `),
+    // Only over a contiguous indexed prefix: the cursor already covers everything before the line.
+    extendCursor: sqlite.prepare(`
+      UPDATE execution_log_projection_cursors SET indexed_offset = MAX(indexed_offset, ?)
+      WHERE ticket_id = ? AND channel = ? AND indexed_offset >= ?
     `),
     setCursor: sqlite.prepare(`
       INSERT INTO execution_log_projection_cursors (ticket_id, channel, indexed_offset) VALUES (?, ?, ?)
@@ -309,7 +316,7 @@ function storedEntryColumns(entry: Record<string, unknown>, channel: PersistedLo
   ] as const
 }
 
-function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown, offset: number, length: number, existingStorage?: ProjectionStorage) {
+function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown, offset: number, length: number, existingStorage?: ProjectionStorage, catchUp = false) {
   const storage = existingStorage ?? ensureProjectionSchema(ticketId)
   if (!storage) return
   const entry = normalizePersistedLogEntry(raw)
@@ -317,6 +324,9 @@ function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown
   const { context, statements } = storage
   const identity = identityFor(entry, offset)
   const existing = statements.selectEntry.get(context.localTicketId, channel, identity) as ProjectionRow | undefined
+  // A catch-up can re-read lines a live append already indexed. Merging an older line over a
+  // row that already holds a later one would roll that row back, so the later line stands.
+  if (catchUp && existing && existing.byte_offset > offset) return
   // Merge readable forms: merging stored ones could keep a stale `content` that the
   // newer line left out because it equaled its `message`.
   const canonical = existing ? mergeCanonical(readStoredEntry(existing.entry_json), entry) : entry
@@ -357,7 +367,10 @@ export function queueProjectionAppend(ticketId: string, channel: PersistedLogCha
       const storage = ensureProjectionSchema(ticketId)
       if (!storage) return
       indexEntry(ticketId, channel, raw, offset, length, storage)
-      storage.statements.advanceCursor.run(storage.context.localTicketId, channel, offset + length)
+      // Never past an earlier line that failed to index: the cursor waits there, and the next
+      // catch-up re-reads from it. A MAX here used to step over that line for good.
+      if (offset === 0) storage.statements.advanceCursor.run(storage.context.localTicketId, channel, length)
+      else storage.statements.extendCursor.run(offset + length, storage.context.localTicketId, channel, offset)
     } catch (error) {
       console.warn(`[logs] projection append deferred for ${logSafe(ticketId)}: ${logSafe(getErrorMessage(error))}`)
     }
@@ -409,7 +422,7 @@ async function readTailCooperatively(
   let batch: Array<{ raw: unknown; offset: number; length: number }> = []
   const indexBatch = storage.sqlite.transaction((entries: typeof batch) => {
     for (const entry of entries) {
-      indexEntry(ticketId, channel, entry.raw, entry.offset, entry.length, storage)
+      indexEntry(ticketId, channel, entry.raw, entry.offset, entry.length, storage, true)
     }
   })
   const flushBatch = () => {

@@ -953,6 +953,46 @@ describe('LogProvider', () => {
     expect(localStorage.length).toBe(0)
   })
 
+  it('keeps fetched history when a live row lands before the history transition renders', async () => {
+    // The fetch queues its rows as a transition; an SSE row arriving before React renders that
+    // transition used to be written as an absolute snapshot, which replaced the history on rebase.
+    let releaseFetch: (() => void) | null = null
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise((resolve) => {
+      releaseFetch = () => resolve(new Response(JSON.stringify([{
+        type: 'info', phase: 'CODING', status: 'CODING', source: 'system',
+        content: 'history row', entryId: 'history-1', timestamp: '2026-03-13T10:00:00.000Z',
+      }]), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    }))
+    render(createElement(LogProvider, {
+      ticketId: '1:T-live-race', currentStatus: 'CODING', children: createElement(LogHarness),
+    }))
+    await flushMicrotasks()
+    expect(releaseFetch).not.toBeNull()
+
+    await act(async () => {
+      releaseFetch?.()
+      // React work stays queued until this callback returns, so the live row is dispatched
+      // after the history transition is queued but before it renders.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      latestLogApi?.addLogRecord('CODING', {
+        type: 'info', phase: 'CODING', status: 'CODING', source: 'system',
+        content: 'live row', entryId: 'live-1', timestamp: '2026-03-13T10:00:01.000Z',
+      })
+    })
+
+    expect(getCodingLogs().map((entry) => entry.entryId)).toEqual(['history-1', 'live-1'])
+
+    // Later live rows build on the same snapshot instead of a stale copy that lacks the first one.
+    await act(async () => {
+      latestLogApi?.addLogRecord('CODING', {
+        type: 'info', phase: 'CODING', status: 'CODING', source: 'system',
+        content: 'live row 2', entryId: 'live-2', timestamp: '2026-03-13T10:00:02.000Z',
+      })
+    })
+    expect(getCodingLogs().map((entry) => entry.entryId)).toEqual(['history-1', 'live-1', 'live-2'])
+  })
+
   it('dedupes SSE-delivered logs against the initial server fetch', async () => {
     vi.useFakeTimers()
     vi.spyOn(globalThis, 'fetch')

@@ -20,6 +20,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Database queries are faster: compiled statements are reused, ticket status history and question waits are indexed, and per-log-line lookups no longer load whole ticket rows.
 - Commands that print a lot, like `npm install` or a test run, no longer stall the server while their output is collected.
 - Checking PRDs and execution setup plans no longer probes the host shell for every story and command, which took seconds on WSL.
+- Log history no longer drops rows when live lines arrive while it loads, and a log line whose indexing failed shows up again instead of staying missing.
 
 ### Performance
 
@@ -56,6 +57,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The published install smoke's Chocolatey leg reports a version still waiting in Chocolatey's moderation queue as not run, as intended. `choco search --version` finds a submitted version before it is approved, so the leg used to treat it as published, install the previous approved version with `choco install looptroop`, and fail. A version the search finds now counts as served unless moderation says it is still queued or was rejected; if the moderation lookup itself fails, the search's answer stands.
 - **Re-run failed jobs** that finishes a release closes its "Release vX.Y.Z: partial failure" issue, provided that run reached the tag and the container notes itself. A full re-run, a new dispatch or a republish workflow cannot prove that, so the issue says to close it by hand after those.
 - A published install smoke run that covers every channel, on the full weekly tier with no filter, pin or skipped leg, also closes open issues for earlier versions as superseded, release candidates of the same or an older version included. The weekly run only tests the current release, so an older version's issue used to stay open after a release fixed it. A narrower run closes only its own version's issue, as before. It reads up to 100 open issues, leaves alone titles that are not a plain version, and reports a failed close as a warning rather than failing the run.
+- The log panel kept only live rows when one arrived while fetched history was still rendering: the live row was written over the history as a fixed snapshot, so history vanished until the next refresh and the next live row could drop the previous one. Live rows now merge through React's update queue on top of whatever is already queued.
+- The log projection no longer skips a line for good when indexing it fails. Each append used to move the cursor past its own line, and so past any earlier line that had failed, so the catch-up never read that line again. The cursor now moves only over an unbroken run of indexed lines, so the next read re-reads from the failed one. A catch-up that re-reads a line a live append has already superseded keeps the newer row instead of rolling it back.
 
 ## 0.6.5 (2026-11-24)
 

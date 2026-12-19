@@ -130,7 +130,6 @@ export function LogProvider({
   const loadedScopeKeysRef = useRef<Set<string>>(new Set())
   const loadingScopeKeysRef = useRef<Set<string>>(new Set())
   const failedScopeKeysRef = useRef<Set<string>>(new Set())
-  const logsByPhaseRef = useRef<Record<string, LogEntry[]>>({})
   const activePhaseRef = useRef(activePhase)
   const requestedScopesRef = useRef(new Map<string, ServerLogScope>())
   const requestedTicketIdRef = useRef<string | undefined>(undefined)
@@ -158,7 +157,6 @@ export function LogProvider({
     loadedScopeKeysRef.current = new Set()
     loadingScopeKeysRef.current = new Set()
     failedScopeKeysRef.current = new Set()
-    logsByPhaseRef.current = {}
 
     // `serverLogCache` is module scope, so it outlives this provider. Nothing forces a refetch of
     // a scope it already holds, so leaving the departing ticket's entries behind means coming back
@@ -175,18 +173,21 @@ export function LogProvider({
     }
   }, [ticketId])
 
+  // An updater, not a snapshot: fetched history lands in a transition, and an absolute value
+  // computed before that transition renders would replace the history when React rebases.
   const mergeLiveEntry = useCallback((entry: LogEntry) => {
-    const { logsByPhase: merged, hasChanges } = mergeLogBuckets(logsByPhaseRef.current, {
-      [entry.status]: [entry],
-    })
-    if (!hasChanges) return
+    setLogsByPhase(prev => {
+      const { logsByPhase: merged, hasChanges } = mergeLogBuckets(prev, {
+        [entry.status]: [entry],
+      })
+      if (!hasChanges) return prev
 
-    const bucket = merged[entry.status]
-    if (bucket && bucket.length > MAX_LIVE_ROWS_PER_PHASE) {
-      merged[entry.status] = bucket.slice(-MAX_LIVE_ROWS_PER_PHASE)
-    }
-    logsByPhaseRef.current = merged
-    setLogsByPhase(merged)
+      const bucket = merged[entry.status]
+      if (bucket && bucket.length > MAX_LIVE_ROWS_PER_PHASE) {
+        merged[entry.status] = bucket.slice(-MAX_LIVE_ROWS_PER_PHASE)
+      }
+      return merged
+    })
   }, [])
 
   const setScopeLoading = useCallback((scopeKey: string, isLoading: boolean) => {
@@ -280,9 +281,7 @@ export function LogProvider({
           }
         }
 
-        if (!hasChanges) return prev
-        logsByPhaseRef.current = merged
-        return merged
+        return hasChanges ? merged : prev
       })
     })
   }, [ticketId])
@@ -489,7 +488,6 @@ export function LogProvider({
     failedScopeKeysRef.current.clear()
     setLoadedScopeKeys(new Set())
     setFailedScopeKeys(new Set())
-    logsByPhaseRef.current = {}
     setLoadingScopeKeys(new Set())
 
     startTransition(() => {

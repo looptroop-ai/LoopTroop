@@ -353,17 +353,6 @@ function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown
   )
 }
 
-// Live appends whose indexing failed. The next append that succeeds moves the cursor past them
-// (MAX), so a catch-up would never read them again: each read indexes them from the file instead.
-// shortcut: kept in memory, so a restart before the next read still loses them, as it always
-// did; persist them if that window ever matters.
-const failedProjectionAppends = new Map<string, Map<number, number>>()
-const MAX_FAILED_APPENDS_PER_CHANNEL = 10_000
-
-function failedAppendsKey(ticketId: string, channel: PersistedLogChannel): string {
-  return `${ticketId}\0${channel}`
-}
-
 /** Index an append after disk persistence. This is deliberately best-effort: reads catch up any queued tail. */
 export function queueProjectionAppend(ticketId: string, channel: PersistedLogChannel, raw: unknown, offset: number, length: number) {
   queueMicrotask(() => {
@@ -371,17 +360,9 @@ export function queueProjectionAppend(ticketId: string, channel: PersistedLogCha
       // One ticket lookup per append: indexEntry takes the storage it would otherwise resolve again.
       const storage = ensureProjectionSchema(ticketId)
       if (!storage) return
-      // One transaction: a row never lands without the cursor move that covers it, so a log file
-      // deleted below the cursor always resets its channel.
-      storage.sqlite.transaction(() => {
-        indexEntry(ticketId, channel, raw, offset, length, storage)
-        storage.statements.advanceCursor.run(storage.context.localTicketId, channel, offset + length)
-      })()
+      indexEntry(ticketId, channel, raw, offset, length, storage)
+      storage.statements.advanceCursor.run(storage.context.localTicketId, channel, offset + length)
     } catch (error) {
-      const key = failedAppendsKey(ticketId, channel)
-      const failed = failedProjectionAppends.get(key) ?? new Map<number, number>()
-      if (failed.size < MAX_FAILED_APPENDS_PER_CHANNEL) failed.set(offset, length)
-      failedProjectionAppends.set(key, failed)
       console.warn(`[logs] projection append deferred for ${logSafe(ticketId)}: ${logSafe(getErrorMessage(error))}`)
     }
   })
@@ -474,42 +455,6 @@ async function readTailCooperatively(
   }
 }
 
-/** Index again the lines whose live indexing failed. One that fails again waits for the next read. */
-async function reindexFailedAppends(ticketId: string, channel: PersistedLogChannel, filePath: string | null, storage: ProjectionStorage) {
-  const key = failedAppendsKey(ticketId, channel)
-  const failed = failedProjectionAppends.get(key)
-  if (!failed) return
-  const file = filePath ? await open(filePath, 'r').catch(() => null) : null
-  if (!file) {
-    // The file is gone, and those lines with it.
-    failedProjectionAppends.delete(key)
-    return
-  }
-  try {
-    for (const [offset, length] of failed) {
-      const buffer = Buffer.alloc(length)
-      const { bytesRead } = await file.read(buffer, 0, length, offset)
-      let raw: unknown
-      try {
-        raw = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'))
-      } catch {
-        // The file no longer holds that line where it was written: there is nothing to index.
-        failed.delete(offset)
-        continue
-      }
-      try {
-        indexEntry(ticketId, channel, raw, offset, length, storage, true)
-        failed.delete(offset)
-      } catch (error) {
-        console.warn(`[logs] projection re-index deferred for ${logSafe(ticketId)}: ${logSafe(getErrorMessage(error))}`)
-      }
-    }
-  } finally {
-    await file.close()
-    if (failed.size === 0) failedProjectionAppends.delete(key)
-  }
-}
-
 /** Catch up just the unindexed JSONL suffix; a truncated/replaced file rebuilds its channel. */
 async function performLogProjectionCatchUp(ticketId: string) {
   const storage = ensureProjectionSchema(ticketId)
@@ -523,13 +468,10 @@ async function performLogProjectionCatchUp(ticketId: string) {
     if (start > size) {
       statements.deleteChannel.run(context.localTicketId, channel)
       statements.setCursor.run(context.localTicketId, channel, 0)
-      // Offsets into the old file: the rebuild reads the new one from its start.
-      failedProjectionAppends.delete(failedAppendsKey(ticketId, channel))
     }
     // Resolved above with no await in between, so a second resolution would see the same state.
     const indexedOffset = await readTailCooperatively(ticketId, channel, path, start > size ? 0 : start, storage)
     statements.advanceCursor.run(context.localTicketId, channel, indexedOffset)
-    await reindexFailedAppends(ticketId, channel, path, storage)
   }
 }
 

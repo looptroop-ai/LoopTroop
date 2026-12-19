@@ -229,49 +229,16 @@ describe('ticket log projection API', () => {
     expect(await exported.text()).toBe([1, 2, 3].map(second => `[2026-01-01T00:00:0${second}.000Z] ${content}`).join('\n'))
   })
 
-  it('indexes a line whose live index failed after a later line moved the cursor past it', async () => {
-    const { ticket, paths } = createLogTestTicket()
-    const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`
-    const query = () => queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
-    appendLogEvent(ticket.id, 'info', 'CODING', 'before', { timestamp: at(1) }, 'system', 'CODING')
-    await Promise.resolve()
-    const context = getTicketContext(ticket.id)
-    assert(context)
-    // A TEMP trigger lives on one connection: open it through the root the app uses, which on
-    // Windows is normalized to forward slashes and so is not the same cache key as `repoDir`.
-    const projectSqlite = getProjectDatabase(context.projectRoot).sqlite
-    const indexedOffset = () => (projectSqlite.prepare(`SELECT indexed_offset FROM execution_log_projection_cursors WHERE ticket_id = ? AND channel = 'normal'`)
-      .get(context.localTicketId) as { indexed_offset: number }).indexed_offset
-    projectSqlite.exec(`CREATE TEMP TRIGGER poison_projection BEFORE INSERT ON execution_log_projection
-      WHEN NEW.entry_json LIKE '%poisoned%' BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END`)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      appendLogEvent(ticket.id, 'info', 'CODING', 'poisoned', { timestamp: at(2) }, 'system', 'CODING')
-      appendLogEvent(ticket.id, 'info', 'CODING', 'after', { timestamp: at(3) }, 'system', 'CODING')
-      await Promise.resolve()
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('projection append deferred'))
-      // 'after' moved the cursor past the failed line, so no tail read will see it again.
-      expect(indexedOffset()).toBe(statSync(paths.executionLogPath).size)
-      // While the line still cannot be indexed, reads keep working without it.
-      expect((await query())?.entries.map(entry => entry.content)).toEqual(['before', 'after'])
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('projection re-index deferred'))
-    } finally {
-      projectSqlite.exec('DROP TRIGGER poison_projection')
-      warn.mockRestore()
-    }
-
-    expect((await query())?.entries.map(entry => entry.content)).toEqual(['before', 'poisoned', 'after'])
-  })
-
-  it('does not read a line again that a live append indexed as the catch-up started', async () => {
+  it('does not roll an entry back when a catch-up reads a line a live append already indexed', async () => {
     const { ticket } = createLogTestTicket()
     const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`
     const status = { entryId: 'build-status', op: 'upsert', streaming: false } as const
     appendLogEvent(ticket.id, 'info', 'CODING', 'before', { timestamp: at(1) }, 'system', 'CODING')
     await Promise.resolve()
 
-    // v1 is written before the catch-up's stat and v2 after it. Both continue the indexed prefix,
-    // so each is indexed as it is written. Reading v1 again would merge it over v2.
+    // v1 is written before the catch-up's stat and v2 after it, and each is indexed as it is
+    // written. The catch-up still reads v1 from the cursor it started with: merging it again
+    // would put v1 over v2.
     const realStat = fsPromises.stat
     const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementationOnce(async (...args: Parameters<typeof fsPromises.stat>) => {
       appendLogEvent(ticket.id, 'info', 'CODING', 'status v1', { ...status, timestamp: at(2) }, 'system', 'CODING')
@@ -313,35 +280,6 @@ describe('ticket log projection API', () => {
     rmSync(paths.executionLogPath)
     const page = await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
     expect(page?.entries).toEqual([])
-  })
-
-  it('keeps no row whose cursor move failed, so deleting the log still clears it', async () => {
-    const { ticket, paths } = createLogTestTicket()
-    const context = getTicketContext(ticket.id)
-    assert(context)
-    const query = () => queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
-    // A first read, as when the ticket opens, creates the projection's tables.
-    expect((await query())?.entries).toEqual([])
-    const projectSqlite = getProjectDatabase(context.projectRoot).sqlite
-    projectSqlite.exec(`
-      CREATE TEMP TRIGGER fail_cursor_insert BEFORE INSERT ON execution_log_projection_cursors
-        BEGIN SELECT RAISE(ABORT, 'injected cursor failure'); END;
-      CREATE TEMP TRIGGER fail_cursor_update BEFORE UPDATE ON execution_log_projection_cursors
-        BEGIN SELECT RAISE(ABORT, 'injected cursor failure'); END;
-    `)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      appendLogEvent(ticket.id, 'info', 'CODING', 'only line', { timestamp: '2026-01-01T00:00:01.000Z' }, 'system', 'CODING')
-      await Promise.resolve()
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('projection append deferred'))
-    } finally {
-      projectSqlite.exec('DROP TRIGGER fail_cursor_insert; DROP TRIGGER fail_cursor_update')
-      warn.mockRestore()
-    }
-
-    // A row kept with the cursor still at 0 would survive this: the reset needs a cursor past the file.
-    rmSync(paths.executionLogPath)
-    expect((await query())?.entries).toEqual([])
   })
 
   it('rejects a cursor reused for another occurrence instead of replaying its native session set', async () => {

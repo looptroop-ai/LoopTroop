@@ -106,6 +106,16 @@ describe('filesRouter GET /files/:ticketId/logs', () => {
     expect(open.status).toBe(400)
   })
 
+  it('rejects open-path requests whose body has no usable path', async () => {
+    for (const body of [null, 'path', [], {}, { path: 42 }, { path: '   ' }]) {
+      const response = await app.request('/api/files/open-path', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({ error: 'A valid "path" parameter is required.' })
+    }
+  })
+
   it('reads normal, debug, and AI logs while preserving filters and folding upserts', async () => {
     const { ticket, paths } = createProjectTicket()
 

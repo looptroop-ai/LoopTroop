@@ -293,7 +293,7 @@ filesRouter.put('/files/:ticketId/:file', async (c) => {
 filesRouter.post('/files/open-path', async (c) => {
   try {
     const body = await c.req.json()
-    if (!body || typeof body.path !== 'string' || !body.path.trim()) {
+    if (!body || typeof body !== 'object' || !('path' in body) || typeof body.path !== 'string' || !body.path.trim()) {
       return c.json({ error: 'A valid "path" parameter is required.' }, 400)
     }
     await revealFolderInExplorer(body.path, [

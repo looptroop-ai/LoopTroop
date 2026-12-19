@@ -84,7 +84,7 @@ export async function handlePatchTicket(c: Context) {
   const ticketId = getTicketParam(c)
   const body = await c.req.json()
 
-  if ('status' in body) {
+  if (body !== null && typeof body === 'object' && 'status' in body) {
     return c.json({ error: 'Status field is API-protected. Use workflow actions to change status.' }, 403)
   }
 

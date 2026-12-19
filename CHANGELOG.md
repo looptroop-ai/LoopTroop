@@ -18,6 +18,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Release and install-check failure issues close themselves once the failure is fixed: after a successful "Re-run failed jobs", or when a newer release passes every channel.
 - Live log views and artifact panels do less work per streamed line, so the ticket workspace stays responsive while models write.
 - Database queries are faster: compiled statements are reused, ticket status history and question waits are indexed, and per-log-line lookups no longer load whole ticket rows.
+- Commands that print a lot, like `npm install` or a test run, no longer stall the server while their output is collected.
 
 ### Performance
 
@@ -33,6 +34,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Board refreshes resolve each worktree path and target folder once per read instead of once per bead and target, and log projection catch-up resolves each log path once per channel.
 - With 15 or more tickets, the assistant no longer builds a dashboard evidence fingerprint that could never fit its attempt limit. It used to walk every attached project and load hundreds of phase attempts first, only to discard the result. Evidence snapshots also compute each source path's sort priority once.
 - Final-test and Manual QA workspace checks hash dirty files with one `git hash-object` process instead of one per file whenever no command log is being written (300 untracked files took about 3 s on WSL). Inside a logged command scope every file keeps its own call and `[CMD]` line.
+- Command output collection keeps a running byte count instead of measuring everything collected so far on every chunk. A megabyte of output in 200-byte chunks used to block the server for about 2.6 s; it now takes about 12 ms.
+- Command logs normalize each output stream once instead of two or three times (a 5 MB `git status` entry: 39 ms to 15 ms), and git and gh runs copy the process environment once per spawn instead of two to five times.
 
 ### Changed
 

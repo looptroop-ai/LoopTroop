@@ -267,9 +267,13 @@ function logCmd(
   commandLogger.logCommand?.(bin, args, result)
 }
 
-function buildEnv(extra: NodeJS.ProcessEnv | undefined, preserveCoreSshCommand = false): NodeJS.ProcessEnv {
+function buildEnv(
+  extra: NodeJS.ProcessEnv | undefined,
+  preserveCoreSshCommand = false,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
   // `gh` shells out to git, so the non-interactive pair is applied to both.
-  const env = createChildEnvironment({ ...process.env, ...NON_INTERACTIVE_GIT_ENV, ...extra })
+  const env = createChildEnvironment({ ...processEnv, ...NON_INTERACTIVE_GIT_ENV, ...extra })
   // Preserve an explicitly configured SSH wrapper/command; otherwise make
   // Git's SSH transport fail closed instead of opening /dev/tty for prompts.
   // Check the values rather than property presence: callers sometimes carry
@@ -364,11 +368,12 @@ function isTimeoutError(error: Error | undefined): boolean {
  * `ok: false` with the message in `errorDetail`, and the message here names the
  * directory and the override rather than saying ENOENT.
  */
-function resolveBin(bin: string, options: RunCommandOptions | undefined): { path: string; failure?: undefined } | { path?: undefined; failure: Error } {
-  // Against the environment the child will actually get. Resolving against
-  // `process.env` while spawning with a caller's `env` let the two disagree:
-  // a caller that narrowed PATH on purpose had it ignored.
-  const resolution = resolveTrustedProgram(bin, { env: buildEnv(options?.env, options?.preserveCoreSshCommand) })
+function resolveBin(bin: string, env: NodeJS.ProcessEnv): { path: string; failure?: undefined } | { path?: undefined; failure: Error } {
+  // Against the environment the child will actually get — the same object the
+  // caller then spawns with. Resolving against `process.env` while spawning
+  // with a caller's `env` let the two disagree: a caller that narrowed PATH on
+  // purpose had it ignored.
+  const resolution = resolveTrustedProgram(bin, { env })
   return resolution.path === undefined ? { failure: new Error(resolution.reason) } : { path: resolution.path }
 }
 
@@ -376,8 +381,15 @@ function unresolvedOutcome<TOut>(failure: Error, empty: TOut): RawOutcome<TOut> 
   return { status: null, signal: null, timedOut: false, stdout: empty, stderr: '', spawnError: failure }
 }
 
-function runSyncRaw(bin: string, args: string[], options: RunCommandOptions | undefined): RawOutcome<Buffer> {
-  const resolved = resolveBin(bin, options)
+/** `processEnv` may replace `process.env` only with a copy taken in the same synchronous call. */
+function runSyncRaw(
+  bin: string,
+  args: string[],
+  options: RunCommandOptions | undefined,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): RawOutcome<Buffer> {
+  const env = buildEnv(options?.env, options?.preserveCoreSshCommand, processEnv)
+  const resolved = resolveBin(bin, env)
   if (resolved.path === undefined) return unresolvedOutcome(resolved.failure, Buffer.alloc(0))
 
   let spawned: ReturnType<typeof spawnSync>
@@ -385,7 +397,7 @@ function runSyncRaw(bin: string, args: string[], options: RunCommandOptions | un
     spawned = spawnSync(resolved.path, args, {
       cwd: options?.cwd,
       input: options?.input,
-      env: buildEnv(options?.env, options?.preserveCoreSshCommand),
+      env,
       maxBuffer: options?.maxBuffer ?? GIT_MAX_BUFFER_BYTES,
       timeout: options?.timeoutMs ?? GIT_DEFAULT_TIMEOUT_MS,
       // spawnSync blocks until the child exits and never escalates, so a child
@@ -483,8 +495,12 @@ const CONFIG_LOCATION_ENV = new Set(['HOME', 'XDG_CONFIG_HOME', 'USERPROFILE', '
  * The directory plus the environment git will run with, as far as it decides
  * which config files git reads: the caller's values over the process's.
  */
-function coreSshCommandProbeKey(directory: string, env: NodeJS.ProcessEnv | undefined): string {
-  const scoped = Object.entries({ ...process.env, ...env })
+function coreSshCommandProbeKey(
+  directory: string,
+  env: NodeJS.ProcessEnv | undefined,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): string {
+  const scoped = Object.entries({ ...processEnv, ...env })
     .filter(([key, value]) => value !== undefined
       && (CONFIG_LOCATION_ENV.has(key.toUpperCase()) || key.toUpperCase().startsWith('GIT_')))
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
@@ -526,13 +542,17 @@ function gitInvocation(directory: string, args: string[], options: RunCommandOpt
   args: string[]
   displayArgs: string[]
   options: RunCommandOptions
+  processEnv: NodeJS.ProcessEnv
 } {
+  // One copy for the probe key, the probe and the command itself: copying
+  // process.env is slow, and nothing can change it within this synchronous run.
+  const processEnv = { ...process.env }
   let preserveCoreSshCommand = false
   if (!hasExplicitSshOverride(options)) {
     // GIT_SSH_COMMAND takes precedence over every Git config scope. Inspect
     // the effective config before adding our non-interactive fallback so a
     // repository's configured key, wrapper, or agent remains authoritative.
-    const key = coreSshCommandProbeKey(directory, options?.env)
+    const key = coreSshCommandProbeKey(directory, options?.env, processEnv)
     const cached = cachedCoreSshCommandProbe(key)
     if (cached !== undefined) {
       preserveCoreSshCommand = cached
@@ -543,7 +563,7 @@ function gitInvocation(directory: string, args: string[], options: RunCommandOpt
         log: false,
         timeoutMs: Math.min(options?.timeoutMs ?? GIT_DEFAULT_TIMEOUT_MS, COMMAND_AVAILABILITY_TIMEOUT_MS),
         preserveCoreSshCommand: false,
-      })
+      }, processEnv)
       preserveCoreSshCommand = configured.status === 0 && configured.stdout.toString('utf8').trim().length > 0
       rememberCoreSshCommandProbe(key, configured.status, preserveCoreSshCommand)
     }
@@ -552,6 +572,7 @@ function gitInvocation(directory: string, args: string[], options: RunCommandOpt
     args,
     displayArgs: ['-C', directory, ...args],
     options: { ...options, cwd: directory, preserveCoreSshCommand },
+    processEnv,
   }
 }
 
@@ -650,7 +671,7 @@ export function runGitSync(projectPath: string, args: string[], options?: RunCom
   if (directory.path === undefined) return finish(unresolvedOutcome(directory.failure, ''), 'git', args, options)
   const call = gitInvocation(directory.path, args, options)
   const raw = explainTimedOutGit(
-    explainMissingDirectory(runSyncRaw('git', call.args, call.options), directory.path),
+    explainMissingDirectory(runSyncRaw('git', call.args, call.options, call.processEnv), directory.path),
     directory.path,
   )
   return finish({ ...raw, stdout: decode(raw.stdout, options) }, 'git', call.displayArgs, options)
@@ -663,7 +684,7 @@ export function runGitBinarySync(projectPath: string, args: string[], options?: 
   const call = gitInvocation(directory.path, args, options)
   return finish(
     explainTimedOutGit(
-      explainMissingDirectory(runSyncRaw('git', call.args, call.options), directory.path),
+      explainMissingDirectory(runSyncRaw('git', call.args, call.options, call.processEnv), directory.path),
       directory.path,
     ),
     'git',
@@ -713,7 +734,8 @@ function runAsyncRaw(bin: string, args: string[], options: RunCommandOptions | u
   const timeoutMs = options?.timeoutMs ?? GIT_DEFAULT_TIMEOUT_MS
   const maxBuffer = options?.maxBuffer ?? GIT_MAX_BUFFER_BYTES
 
-  const resolved = resolveBin(bin, options)
+  const env = buildEnv(options?.env, options?.preserveCoreSshCommand)
+  const resolved = resolveBin(bin, env)
   if (resolved.path === undefined) return Promise.resolve(unresolvedOutcome(resolved.failure, ''))
 
   return new Promise((settleWith) => {
@@ -721,7 +743,7 @@ function runAsyncRaw(bin: string, args: string[], options: RunCommandOptions | u
     try {
       child = spawn(resolved.path, args, {
         cwd: options?.cwd,
-        env: buildEnv(options?.env, options?.preserveCoreSshCommand),
+        env,
         // `terminateProcessTree` signals the negative pid on POSIX. A detached
         // child starts its own process group, so Git hooks, filters, and their
         // descendants receive the same timeout signal instead of surviving

@@ -1182,13 +1182,20 @@ it('drags the assistant window, clamps it to the viewport, and restores its posi
     toJSON: () => ({}),
   } as DOMRect)
 
-  act(() => fireEvent.pointerDown(panel.querySelector('header')!, { button: 0, pointerId: 7, clientX: 110, clientY: 110 }))
-  act(() => fireEvent.pointerMove(window, { pointerId: 7, clientX: 310, clientY: 310 }))
+  // jsdom models a single active pointer, the mouse at id 1.
+  const header = panel.querySelector('header')
+  if (!header) throw new Error('Assistant window header not found')
+  act(() => {
+    fireEvent.pointerDown(header, { button: 0, pointerId: 1, clientX: 110, clientY: 110 })
+  })
+  act(() => {
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 310, clientY: 310 })
+  })
   expect(panel).toHaveStyle({ left: '300px', top: '300px' })
 
   act(() => {
-    fireEvent.pointerMove(window, { pointerId: 7, clientX: -20, clientY: -20 })
-    fireEvent.pointerUp(window, { pointerId: 7 })
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: -20, clientY: -20 })
+    fireEvent.pointerUp(window, { pointerId: 1 })
   })
   expect(panel).toHaveStyle({ left: '4px', top: '4px' })
   expect(JSON.parse(window.sessionStorage.getItem('looptroop.assistant.window-position')!)).toEqual({ left: 4, top: 4 })

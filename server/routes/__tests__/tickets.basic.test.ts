@@ -283,6 +283,22 @@ describe('ticketRouter basic ticket routes', () => {
     expect(getTicketByRef(ticket.id)?.status).toBe('DRAFT')
   })
 
+  it('returns 400 for patch bodies that are not JSON objects', async () => {
+    const { ticket } = createBasicTicket()
+
+    for (const body of [null, 'status', []]) {
+      const response = await app.request(`/api/tickets/${ticket.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({ error: 'Invalid input' })
+    }
+    expect(getTicketByRef(ticket.id)?.status).toBe('DRAFT')
+  })
+
   it('returns 404 for a missing ticket and rejects override edits after the draft phase', async () => {
     const missing = await app.request('/api/tickets/missing-ticket', {
       method: 'PATCH',

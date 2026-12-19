@@ -715,6 +715,11 @@ async function ticketEvidenceFingerprint(
   signal?: AbortSignal,
 ): Promise<string | null> {
   try {
+    // listPhaseAttempts yields at least one attempt per phase, so this many tickets always hit the attempt limit below.
+    if (tickets.length * WORKFLOW_PHASES.length > WORKFLOW_MAX_ATTEMPTS_PER_SCOPE) {
+      abortIfNeeded(signal)
+      return null
+    }
     const projectFiles: Array<{ id: number; files: FileFingerprint[]; gitSelection: string | null }> = []
     const scopeEntries = { count: 0 }
     for (const project of projects) {
@@ -873,6 +878,14 @@ async function snapshotLocalProject(
 
   const destination = join(evidenceDirectory, 'projects', String(project.id), 'source')
   const reservedSnapshotPaths = createSnapshotPathRegistry()
+  const priorities = new Map<string, number>()
+  const priorityOf = (path: string): number => {
+    const cached = priorities.get(path)
+    if (cached !== undefined) return cached
+    const priority = sourcePathPriority(path)
+    priorities.set(path, priority)
+    return priority
+  }
   const pending = ['']
   let hitWalkLimit = false
   while (pending.length > 0 && !hitWalkLimit) {
@@ -924,7 +937,7 @@ async function snapshotLocalProject(
       entries.sort((left, right) => {
         const leftPath = relativeDirectory ? join(relativeDirectory, left.name) : left.name
         const rightPath = relativeDirectory ? join(relativeDirectory, right.name) : right.name
-        const priority = sourcePathPriority(leftPath) - sourcePathPriority(rightPath)
+        const priority = priorityOf(leftPath) - priorityOf(rightPath)
         return priority || (leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0)
       })
       const pendingDirectories: string[] = []
@@ -1014,7 +1027,7 @@ async function snapshotLocalProject(
         result.files.push({ sourcePath: relativePath, snapshotPath })
       }
       pending.push(...pendingDirectories)
-      pending.sort((left, right) => sourcePathPriority(right) - sourcePathPriority(left)
+      pending.sort((left, right) => priorityOf(right) - priorityOf(left)
         || (left < right ? 1 : left > right ? -1 : 0))
       if (directoryLimitReached && !hitWalkLimit) {
         incrementOmission(result, 'walk_entry_limit', relativeDirectory || '.')

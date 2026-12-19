@@ -161,10 +161,11 @@ export function logCommand(
   let content: string
   let type: 'info' | 'error'
 
-  const shouldUseStructuredOutput = shouldRenderStructuredCommandOutput(result)
+  const streams = normalizeCommandStreams(result)
+  const shouldUseStructuredOutput = shouldRenderStructuredCommandOutput(result, streams)
 
   if (result.ok) {
-    const pushLog = formatKnownGitPushLog(bin, args, cmdStr, result)
+    const pushLog = formatKnownGitPushLog(bin, args, cmdStr, result, streams)
     if (pushLog !== null) {
       emitCommandLog(ctx, 'info', pushLog)
       return
@@ -181,7 +182,7 @@ export function logCommand(
     }
 
     if (shouldUseStructuredOutput) {
-      content = formatStructuredCommandLog(cmdStr, result)
+      content = formatStructuredCommandLog(cmdStr, result, streams)
     } else {
       const outputStr = formatCompactCommandOutput(result.stdout, result.stderr)
       const silentOutcome = outputStr ? null : formatKnownSilentSuccess(bin, args)
@@ -200,7 +201,7 @@ export function logCommand(
     }
 
     if (shouldUseStructuredOutput) {
-      content = formatStructuredCommandLog(cmdStr, result)
+      content = formatStructuredCommandLog(cmdStr, result, streams)
     } else {
       const error = compactCommandText(result.error)
       content = `[CMD] $ ${cmdStr}  →  error: ${truncateOutput(error, COMMAND_LOG_OUTPUT_PREVIEW_LENGTH)}`
@@ -266,11 +267,25 @@ function formatCompactCommandOutput(stdout?: string, stderr?: string): string {
   return ''
 }
 
-function shouldRenderStructuredCommandOutput(result: LoggedCommandResult): boolean {
-  const stdin = normalizeCommandText(result.stdin)
-  const stdout = normalizeCommandText(result.stdout)
-  const stderr = normalizeCommandText(result.stderr)
+interface NormalizedCommandStreams {
+  stdin: string
+  stdout: string
+  stderr: string
+}
 
+/** Normalized once per entry: a large stdout costs several full regex passes. */
+function normalizeCommandStreams(result: LoggedCommandResult): NormalizedCommandStreams {
+  return {
+    stdin: normalizeCommandText(result.stdin),
+    stdout: normalizeCommandText(result.stdout),
+    stderr: normalizeCommandText(result.stderr),
+  }
+}
+
+function shouldRenderStructuredCommandOutput(
+  result: LoggedCommandResult,
+  { stdin, stdout, stderr }: NormalizedCommandStreams,
+): boolean {
   if (stdin) return true
   if (!result.ok && (stdout || stderr)) return true
   if (stderr) return true
@@ -278,11 +293,12 @@ function shouldRenderStructuredCommandOutput(result: LoggedCommandResult): boole
   return false
 }
 
-function formatStructuredCommandLog(cmdStr: string, result: LoggedCommandResult): string {
+function formatStructuredCommandLog(
+  cmdStr: string,
+  result: LoggedCommandResult,
+  { stdin, stdout, stderr }: NormalizedCommandStreams,
+): string {
   const sections: string[] = []
-  const stdin = normalizeCommandText(result.stdin)
-  const stdout = normalizeCommandText(result.stdout)
-  const stderr = normalizeCommandText(result.stderr)
 
   if (stdin) {
     sections.push(`STDIN:\n${truncateOutput(stdin, COMMAND_LOG_OUTPUT_PREVIEW_LENGTH)}`)
@@ -327,15 +343,13 @@ function formatKnownGitPushLog(
   args: string[],
   cmdStr: string,
   result: LoggedCommandResult,
+  { stdout, stderr }: NormalizedCommandStreams,
 ): string | null {
   if (!result.ok || result.stdin) return null
   if (bin !== 'git') return null
 
   const command = getGitSubcommand(args)
   if (command?.name !== 'push') return null
-
-  const stderr = normalizeCommandText(result.stderr)
-  const stdout = normalizeCommandText(result.stdout)
 
   // No output — fall through to the silent path which returns 'push completed'
   if (!stderr && !stdout) return null

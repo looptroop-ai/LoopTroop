@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeTempDir, removeTempDir } from '../../test/tempDir'
 import { getExternalTargetFiles } from '../beadTargets'
@@ -43,5 +43,34 @@ describe('resolved bead target warnings', () => {
     symlinkSync(join(scratch, 'absent'), join(root, 'broken'), 'junction')
     expect(getExternalTargetFiles(['local.txt', '/outside/file'], join(scratch, 'missing'))).toEqual(['/outside/file'])
     expect(getExternalTargetFiles(['broken/file.txt'], root)).toEqual(['broken/file.txt'])
+  })
+
+  it('gives the same answer per bead through a shared map and keeps only successful resolutions', () => {
+    symlinkSync(join(scratch, 'absent'), join(root, 'broken'), 'junction')
+    const targets = ['linked/existing.txt', 'linked/new/nested.txt', 'local/new.txt', 'internal/new.txt', 'broken/file.txt', 'missing/file.txt']
+    const external = getExternalTargetFiles(targets, root)
+    expect(external).toEqual(['linked/existing.txt', 'linked/new/nested.txt', 'broken/file.txt'])
+
+    const realpaths = new Map<string, string>()
+    expect(targets.map((target) => getExternalTargetFiles([target], root, realpaths)))
+      .toEqual(targets.map((target) => external.includes(target) ? [target] : []))
+    const realRoot = realpathSync(root)
+    expect(realpaths.get(root)).toBe(realRoot)
+    expect(realpaths.get(join(realRoot, 'linked'))).toBe(realpathSync(join(scratch, 'outside')))
+    expect(realpaths.get(join(realRoot, 'internal'))).toBe(join(realRoot, 'local'))
+    // Failures are not kept, so every later lookup retries them as before.
+    expect(realpaths.has(join(realRoot, 'broken'))).toBe(false)
+    expect(realpaths.has(join(realRoot, 'missing'))).toBe(false)
+    // Later lookups read the map rather than the disk.
+    realpaths.set(join(realRoot, 'local'), realpathSync(join(scratch, 'outside')))
+    expect(getExternalTargetFiles(['local/new.txt'], root, realpaths)).toEqual(['local/new.txt'])
+  })
+
+  it('starts a fresh map per call, so a link swapped in between reads is seen', () => {
+    mkdirSync(join(root, 'swapped'))
+    expect(getExternalTargetFiles(['swapped/new.txt'], root)).toEqual([])
+    rmSync(join(root, 'swapped'), { recursive: true })
+    symlinkSync(join(scratch, 'outside'), join(root, 'swapped'), 'junction')
+    expect(getExternalTargetFiles(['swapped/new.txt'], root)).toEqual(['swapped/new.txt'])
   })
 })

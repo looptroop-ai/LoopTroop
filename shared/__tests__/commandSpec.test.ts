@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   commandSpecSchema,
   isRepoRelativePath,
@@ -71,6 +71,18 @@ describe('normalizeCommandSpec', () => {
 
   it('rejects empty legacy command text', () => {
     expect(() => normalizeCommandSpec('  ', host)).toThrow()
+  })
+
+  it('resolves a host getter only for legacy command text', () => {
+    const getHost = vi.fn(() => host)
+    const command = commandSpecSchema.parse({ mode: 'process', program: 'tool' })
+
+    expect(normalizeCommandSpec(command, getHost)).toEqual({ command, repaired: false })
+    expect(() => normalizeCommandSpec('  ', getHost)).toThrow()
+    expect(getHost).not.toHaveBeenCalled()
+
+    expect(normalizeCommandSpec('tool test', getHost)).toEqual(normalizeCommandSpec('tool test', host))
+    expect(getHost).toHaveBeenCalledTimes(1)
   })
 
   it('relabels a shell-mode command written with program and args as a process command', () => {

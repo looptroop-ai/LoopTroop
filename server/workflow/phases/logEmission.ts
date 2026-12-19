@@ -1,5 +1,5 @@
 import { broadcaster } from '../../sse/broadcaster'
-import { appendLogEvent, createLogEvent, shouldSkipLogEmission } from '../../log/executionLog'
+import { appendLogEvent, createLogEvent, shouldSkipLogEvent } from '../../log/executionLog'
 import type { LogEventType, LogSource } from '../../log/types'
 import { db as appDb } from '../../db/index'
 import { profiles } from '../../db/schema'
@@ -83,10 +83,7 @@ export function emitPhaseLog(
   }
   const timestamp = new Date().toISOString()
   const emissionData = data ? { ...data, timestamp } : { timestamp }
-  if (shouldSkipLogEmission(ticketId, type, phase, content, emissionData, source as LogSource | undefined, phase, structuredExtra)) {
-    return
-  }
-
+  // Built once, and its attempt handed to the append: each build could otherwise look the attempt up in the database.
   const event = createLogEvent(
     ticketId,
     type,
@@ -97,6 +94,10 @@ export function emitPhaseLog(
     phase,
     structuredExtra,
   )
+  if (shouldSkipLogEvent(ticketId, phase, event)) {
+    return
+  }
+
   broadcaster.broadcast(ticketId, 'log', { ...event })
   appendLogEvent(
     ticketId,
@@ -106,7 +107,7 @@ export function emitPhaseLog(
     emissionData,
     source as LogSource | undefined,
     phase,
-    structuredExtra,
+    { ...structuredExtra, phaseAttempt: event.phaseAttempt },
   )
   // Debug mirrors are broadcast via SSE for the real-time DEBUG tab but NOT
   // persisted to disk — they are near-identical copies of the original entry
@@ -189,11 +190,6 @@ export function emitDebugLog(
     streaming: false,
     ...(typeof logData.phaseAttempt === 'number' && Number.isFinite(logData.phaseAttempt) ? { phaseAttempt: logData.phaseAttempt } : {}),
   }
-  if (shouldSkipLogEmission(ticketId, 'debug', phase, content, logData, 'debug', phase, structuredExtra)) {
-    return
-  }
-
-  // Always broadcast via SSE so the real-time log viewer DEBUG tab works.
   const event = createLogEvent(
     ticketId,
     'debug',
@@ -204,6 +200,11 @@ export function emitDebugLog(
     phase,
     structuredExtra,
   )
+  if (shouldSkipLogEvent(ticketId, phase, event)) {
+    return
+  }
+
+  // Always broadcast via SSE so the real-time log viewer DEBUG tab works.
   broadcaster.broadcast(ticketId, 'log', { ...event })
 
   // Only persist to disk when this is a direct (non-mirror) debug call.
@@ -216,7 +217,9 @@ export function emitDebugLog(
       logData,
       'debug',
       phase,
-      payloadInData ? { ...structuredExtra, [PAYLOAD_IN_DATA_FIELD]: true } : structuredExtra,
+      payloadInData
+        ? { ...structuredExtra, phaseAttempt: event.phaseAttempt, [PAYLOAD_IN_DATA_FIELD]: true }
+        : { ...structuredExtra, phaseAttempt: event.phaseAttempt },
     )
   }
 }

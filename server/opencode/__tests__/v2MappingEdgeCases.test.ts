@@ -335,6 +335,43 @@ describe('OpenCode v2 mapping edge cases', () => {
     expect(state.toolInputText.size).toBe(0)
   })
 
+  it('streams tool input to the same result whether or not the delta could end JSON', () => {
+    const state = createV2EventMappingState()
+    const delta = (id: string, value: unknown) => mapV2Event({
+      type: 'session.tool.input.delta',
+      data: { sessionID: 'session-1', id, delta: value },
+    }, 'session-1', state)?.event as { input?: unknown } | undefined
+    const input = (id: string, value: unknown) => delta(id, value)?.input
+
+    // A delta ending in a char no JSON text ends with keeps the parse-failure shape.
+    expect(input('call-1', '{"command":')).toEqual({ raw: '{"command":' })
+    expect(input('call-1', '"pwd",')).toEqual({ raw: '{"command":"pwd",' })
+    expect(input('call-1', '"cwd":"/tmp"}')).toEqual({ command: 'pwd', cwd: '/tmp' })
+    expect(input('nbsp-after-comma', '{"a":1,\u00a0')).toEqual({ raw: '{"a":1,\u00a0' })
+    expect(input('emoji', '{"face":"😀')).toEqual({ raw: '{"face":"😀' })
+
+    // Blank deltas still parse: JSON whitespace succeeds, other trimEnd whitespace fails as before.
+    expect(input('call-1', ' \n\t\r')).toEqual({ command: 'pwd', cwd: '/tmp' })
+    expect(input('call-1', '')).toEqual({ command: 'pwd', cwd: '/tmp' })
+    expect(input('call-1', undefined)).toEqual({ command: 'pwd', cwd: '/tmp' })
+    expect(input('call-1', '\u00a0')).toEqual({ raw: '{"command":"pwd","cwd":"/tmp"} \n\t\r\u00a0' })
+    expect(input('nbsp-after-object', '{"a":1}\u00a0')).toEqual({ raw: '{"a":1}\u00a0' })
+    expect(input('line-separator', '{"a":1}\u2028')).toEqual({ raw: '{"a":1}\u2028' })
+
+    // Every way a JSON value can end still reaches the parse.
+    expect(input('number', ' -1.5e+3 \n')).toEqual({ value: -1500 })
+    expect(input('true', 'true')).toEqual({ value: true })
+    expect(input('false', 'false')).toEqual({ value: false })
+    expect(input('null', 'null')).toEqual({ value: null })
+    expect(input('string', '"done"')).toEqual({ value: 'done' })
+    expect(input('array', '[1, 2]')).toEqual({ value: [1, 2] })
+
+    const event = delta('stored', '{"x": tru')
+    expect(event?.input).toEqual({ raw: '{"x": tru' })
+    expect(state.toolInputs.get('stored')).toBe(event?.input)
+    expect(state.toolInputText.get('stored')).toBe('{"x": tru')
+  })
+
   it('maps status, permission, form cleanup, and cursor-only events', () => {
     const state = createV2EventMappingState()
     const map = (type: string, data: Record<string, unknown>) => mapV2Event({

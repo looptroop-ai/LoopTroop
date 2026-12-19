@@ -16,6 +16,34 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - A release no longer stops at its install test because npm listed the new version a few minutes before it served the package.
 - The weekly install check reports a version still waiting in Chocolatey's moderation queue as not run instead of failing.
 - Release and install-check failure issues close themselves once the failure is fixed: after a successful "Re-run failed jobs", or when a newer release passes every channel.
+- Live log views, artifact panels and the error view do less work per streamed line, so the ticket workspace stays responsive while models write.
+- Database queries are faster: compiled statements are reused, ticket status history and question waits are indexed, and per-log-line lookups no longer load whole ticket rows.
+- Commands that print a lot, like `npm install` or a test run, no longer stall the server while their output is collected.
+- Checking PRDs and execution setup plans no longer probes the host shell for every story and command, which took seconds on WSL.
+- Log history no longer shows an older version of an entry that changed while the history was loading.
+
+### Performance
+
+- Each log scope is now filtered and sorted once per update and shared by every panel that reads it, instead of once per panel on every streamed line.
+- Log timestamps are parsed once per distinct value; log sorts used to re-parse the same timestamps on every comparison.
+- `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
+- Log rows skip re-rendering when a merge re-creates an unchanged entry. Timestamps reuse one date formatter per browser task instead of building one per row, the log panel re-filters only when its rows or tab change, line counts are cached per entry, and the live activity strip stops merging rows while it is hidden.
+- The coding view parses the bead execution artifact only when the artifact or the viewed bead changes, not on every streamed line, and the bead grid skips re-rendering while its beads and selection stay the same.
+- Artifact views outside drafting and voting phases no longer re-render on every streamed log line, and refinement diffs are built once per content change instead of on every render.
+- When a log line arrives, the error view re-renders only its collapsed log section. The ticket navigator skips re-rendering while the divider is dragged or a poll returns unchanged data, and the PRD and interview approval outlines parse their documents once per change.
+- Database queries reuse compiled SQLite statements (up to 256 per connection) instead of compiling every query again, roughly a third of the cost per query on board refreshes, ticket polls and log writes.
+- Each log line is built once and its phase attempt looked up once, instead of up to three database lookups per persisted line and two per streamed chunk.
+- Streaming tool input from OpenCode no longer re-parses the whole input on every chunk that cannot complete it (a 123 KB input: 1.7 s to 0.2 s), tool state is formatted once per event, and multi-part text is only joined when an update is actually emitted.
+- Looking up provider error details in OpenCode logs skips lines that cannot match before running the field regexes (about 2.7 times faster per log file).
+- Project databases index `ticket_status_history` and `question_waits` by ticket. Both were scanned in full for every ticket on every board refresh.
+- Phase-attempt lookups and the log projection read only the ticket id instead of the whole ticket row with its workflow snapshot, and each ticket build parses that snapshot once instead of twice.
+- Board refreshes resolve each worktree path and target folder once per read instead of once per bead and target, and log projection catch-up resolves each log path once per channel.
+- With 15 or more tickets, the assistant no longer builds a dashboard evidence fingerprint that could never fit its attempt limit. It used to walk every attached project and load hundreds of phase attempts first, only to discard the result. Evidence snapshots also compute each source path's sort priority once.
+- Final-test and Manual QA workspace checks hash dirty files with one `git hash-object` process instead of one per file whenever no command log is being written (300 untracked files took about 3 s on WSL). Inside a logged command scope every file keeps its own call and `[CMD]` line.
+- Command output collection keeps a running byte count instead of measuring everything collected so far on every chunk. A megabyte of output in 200-byte chunks used to block the server for about 2.6 s; it now takes about 12 ms.
+- Command logs normalize each output stream once instead of two or three times (a 5 MB `git status` entry: 39 ms to 15 ms), and git and gh runs copy the process environment once per spawn instead of two to five times.
+- PRD and execution-setup validation detects the host shell only for legacy command text, at most once per call, instead of once per user story and setup command (a 20-story PRD on WSL: about 2 s to 10 ms).
+- Structured-output parsing scans each candidate source once, builds its hint patterns once per call, skips lines without a colon in glued-hint and inline-key repairs, no longer re-parses YAML that has already failed, and parses each losing bead draft once per refinement instead of once per inspired change.
 
 ### Changed
 
@@ -29,6 +57,11 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The published install smoke's Chocolatey leg reports a version still waiting in Chocolatey's moderation queue as not run, as intended. `choco search --version` finds a submitted version before it is approved, so the leg used to treat it as published, install the previous approved version with `choco install looptroop`, and fail. A version the search finds now counts as served unless moderation says it is still queued or was rejected; if the moderation lookup itself fails, the search's answer stands.
 - **Re-run failed jobs** that finishes a release closes its "Release vX.Y.Z: partial failure" issue, provided that run reached the tag and the container notes itself. A full re-run, a new dispatch or a republish workflow cannot prove that, so the issue says to close it by hand after those.
 - A published install smoke run that covers every channel, on the full weekly tier with no filter, pin or skipped leg, also closes open issues for earlier versions as superseded, release candidates of the same or an older version included. The weekly run only tests the current release, so an older version's issue used to stay open after a release fixed it. A narrower run closes only its own version's issue, as before. It reads up to 100 open issues, leaves alone titles that are not a plain version, and reports a failed close as a warning rather than failing the run.
+- The log panel kept only live rows when one arrived while fetched history was still rendering: the live row was written over the history as a fixed snapshot, so history vanished until the next refresh and the next live row could drop the previous one. Live rows now merge through React's update queue on top of whatever is already queued.
+- A log history read no longer rolls an entry back to an older version. A line written while the read was catching up was indexed as it arrived, and the read then merged an older line of the same entry over it. The read now leaves an entry alone when it already holds a later line.
+- A browser tab that stops reading the live stream no longer makes the server hold every later event for it. When one more event would leave more than about 16 MB waiting for a client, that client is disconnected instead. It then reconnects and catches up through the replay buffer, or through a refetch when the gap is too old.
+- A ticket's status change and its status-history row are now written in one transaction. Phase-run boundaries come from that history, so a crash between the two writes used to leave a status with no history row and attribute later logs to the wrong run.
+- An OpenCode shell tool call whose input stream restarts now starts the new input from scratch. The old text was kept and the new input appended to it, so the permission prompt could not read the command's working directory. Streamed input text is also dropped once the input is known, instead of staying in memory for the rest of the session.
 
 ## 0.6.5 (2026-11-24)
 

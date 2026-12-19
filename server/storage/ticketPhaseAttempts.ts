@@ -1,7 +1,7 @@
 import { desc, eq } from 'drizzle-orm'
 import { WORKFLOW_PHASES } from '@shared/workflowMeta'
 import { ticketPhaseAttempts } from '../db/schema'
-import { getTicketContext } from './ticketQueries'
+import { getTicketContext, getTicketIdContext } from './ticketQueries'
 
 const ATTEMPT_TRACKED_PHASES = new Set(
   WORKFLOW_PHASES
@@ -80,7 +80,7 @@ function toPublicAttempt(ticketRef: string, row: LocalTicketPhaseAttemptRow): Pu
 }
 
 function listAttemptRows(ticketRef: string, phase: string): LocalTicketPhaseAttemptRow[] {
-  const context = getTicketContext(ticketRef)
+  const context = getTicketIdContext(ticketRef)
   if (!context) return []
   return context.projectDb
     .select()

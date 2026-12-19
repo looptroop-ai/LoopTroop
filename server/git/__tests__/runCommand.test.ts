@@ -281,6 +281,28 @@ describe('server/git/runCommand', () => {
     }
   })
 
+  it.runIf(process.platform !== 'win32')('gives each git command the process environment of the moment it starts', async () => {
+    const root = makeTempDir('run-command-env-moment-')
+    const printProbe = ['-c', 'alias.envprobe=!printf %s "$LOOPTROOP_ENV_PROBE"', 'envprobe']
+    try {
+      execFileSync('git', ['-C', root, 'init'], { stdio: 'pipe' })
+      vi.stubEnv('LOOPTROOP_ENV_PROBE', 'first')
+      // The async command starts only once its core.sshCommand probe has
+      // answered, so a change made while the probe runs is the one it sees.
+      const pending = runGit(root, printProbe, { log: false })
+      vi.stubEnv('LOOPTROOP_ENV_PROBE', 'second')
+      expect((await pending).stdout).toBe('second')
+
+      vi.stubEnv('LOOPTROOP_ENV_PROBE', 'third')
+      expect(runGitSync(root, printProbe, { log: false }).stdout).toBe('third')
+      vi.stubEnv('LOOPTROOP_ENV_PROBE', 'fourth')
+      expect(runGitSync(root, printProbe, { log: false }).stdout).toBe('fourth')
+    } finally {
+      vi.unstubAllEnvs()
+      removeTempDir(root)
+    }
+  })
+
   it('writes stdin and closes it', async () => {
     const echo = script('let d = ""; process.stdin.on("data", (c) => { d += c }); process.stdin.on("end", () => process.stdout.write(d))')
     expect((await runCommand(node, echo, { input: 'from-stdin', log: false })).stdout).toBe('from-stdin')

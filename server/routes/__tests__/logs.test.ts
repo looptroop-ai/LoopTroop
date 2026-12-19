@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, statSync } from 'node:fs'
+import { appendFileSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { clearProjectDatabaseCache, getProjectDatabase } from '../../db/project'
@@ -227,6 +227,59 @@ describe('ticket log projection API', () => {
     expect(body.olderCursor).toBe(page.olderCursor)
     const exported = await app.request(`/api/tickets/${encodeURIComponent(ticket.id)}/logs/export?view=debug&phase=CODING`)
     expect(await exported.text()).toBe([1, 2, 3].map(second => `[2026-01-01T00:00:0${second}.000Z] ${content}`).join('\n'))
+  })
+
+  it('does not roll an entry back when a catch-up reads a line a live append already indexed', async () => {
+    const { ticket } = createLogTestTicket()
+    const at = (second: number) => `2026-01-01T00:00:0${second}.000Z`
+    const status = { entryId: 'build-status', op: 'upsert', streaming: false } as const
+    appendLogEvent(ticket.id, 'info', 'CODING', 'before', { timestamp: at(1) }, 'system', 'CODING')
+    await Promise.resolve()
+
+    // v1 is written before the catch-up's stat and v2 after it, and each is indexed as it is
+    // written. The catch-up still reads v1 from the cursor it started with: merging it again
+    // would put v1 over v2.
+    const realStat = fsPromises.stat
+    const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementationOnce(async (...args: Parameters<typeof fsPromises.stat>) => {
+      appendLogEvent(ticket.id, 'info', 'CODING', 'status v1', { ...status, timestamp: at(2) }, 'system', 'CODING')
+      const stats = await realStat(...args)
+      appendLogEvent(ticket.id, 'info', 'CODING', 'status v2', { ...status, timestamp: at(3) }, 'system', 'CODING')
+      return stats
+    })
+    try {
+      const page = await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
+      expect(statSpy).toHaveBeenCalled()
+      expect(page?.entries.map(entry => entry.content)).toEqual(['before', 'status v2'])
+    } finally {
+      statSpy.mockRestore()
+    }
+  })
+
+  it('drops deleted logs even when the first line never reached the projection', async () => {
+    const { ticket, paths } = createLogTestTicket()
+    const context = getTicketContext(ticket.id)
+    assert(context)
+    // A first read, as when the ticket opens, creates the projection's tables.
+    expect((await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 }))?.entries).toEqual([])
+    const projectSqlite = getProjectDatabase(context.projectRoot).sqlite
+    projectSqlite.exec(`CREATE TEMP TRIGGER poison_first_line BEFORE INSERT ON execution_log_projection
+      WHEN NEW.entry_json LIKE '%poisoned%' BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END`)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      appendLogEvent(ticket.id, 'info', 'CODING', 'poisoned', { timestamp: '2026-01-01T00:00:01.000Z' }, 'system', 'CODING')
+      appendLogEvent(ticket.id, 'info', 'CODING', 'kept', { timestamp: '2026-01-01T00:00:02.000Z' }, 'system', 'CODING')
+      await Promise.resolve()
+    } finally {
+      projectSqlite.exec('DROP TRIGGER poison_first_line')
+      warn.mockRestore()
+    }
+
+    // Canceling with "delete logs" removes the files and leaves the projection to the next read,
+    // which resets a channel whose cursor is past the end of its file. A row past the cursor
+    // would survive that.
+    rmSync(paths.executionLogPath)
+    const page = await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
+    expect(page?.entries).toEqual([])
   })
 
   it('rejects a cursor reused for another occurrence instead of replaying its native session set', async () => {

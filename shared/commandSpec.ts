@@ -198,7 +198,7 @@ export function repairCommandSpecShape(
 
 export function normalizeCommandSpec(
   rawValue: unknown,
-  host: HostContext,
+  host: HostContext | (() => HostContext),
   options: CommandSpecRepairOptions = {},
 ): NormalizedCommandSpec {
   const { value, warnings } = repairCommandSpecShape(rawValue, options)
@@ -209,16 +209,18 @@ export function normalizeCommandSpec(
       : { command: parsed.data, repaired: false }
   }
   if (typeof value === 'string' && value.trim()) {
+    // Only legacy text needs the host, and detecting it probes the filesystem, so callers may pass a getter.
+    const resolvedHost = typeof host === 'function' ? host() : host
     return {
       command: {
         mode: 'shell',
-        shell: host.preferredShell,
+        shell: resolvedHost.preferredShell,
         script: value,
         cwd: '.',
         env: {},
       },
       repaired: true,
-      warning: `Legacy command text was preserved and assigned to the current host's ${host.preferredShell} shell.`,
+      warning: `Legacy command text was preserved and assigned to the current host's ${resolvedHost.preferredShell} shell.`,
     }
   }
   throw parsed.error

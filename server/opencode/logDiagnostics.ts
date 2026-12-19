@@ -159,6 +159,8 @@ function extractBalancedJsonAfter(line: string, marker: string): string | undefi
 }
 
 function parseLogLineError(line: string, sessionId: string): ModelErrorInfo | undefined {
+  // Both readField matches below need these literal substrings; skipping their regex scan keeps large logs cheap.
+  if (!line.includes('service=llm') || !line.includes(sessionId)) return undefined
   if (readField(line, 'service') !== 'llm' || readField(line, 'session.id') !== sessionId) return undefined
 
   const errorJson = extractBalancedJsonAfter(line, ' error=')

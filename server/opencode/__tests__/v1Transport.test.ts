@@ -389,6 +389,34 @@ describe('OpenCode v1 transport direct behavior', () => {
     await expect(sdk.interruptSession('unavailable')).resolves.toBe(false)
   })
 
+  it('caches a copy of each meaningful part update and keeps it through duplicate updates', () => {
+    const sdk = transport({})
+    const state = eventState()
+    const normalize = (part: Record<string, unknown>) => sdk.normalizeStreamEvent(
+      { type: 'message.part.updated', properties: { part } }, 'session-1', state.parts, state.finalized, state.roles,
+    )
+    const toolPart = (command: string) => ({
+      id: 'tool-1', sessionID: 'session-1', messageID: 'assistant-1', type: 'tool', callID: 'call-1', tool: 'bash',
+      state: { status: 'running', input: { command } },
+    })
+
+    const first = toolPart('pwd')
+    expect(normalize(first)).toMatchObject({ type: 'tool', input: { command: 'pwd' } })
+    const cached = state.parts.get('tool-1')
+    expect(cached).toEqual(first)
+    expect(cached).not.toBe(first)
+    first.state.input.command = 'mutated after the event'
+    expect(cached).toEqual(toolPart('pwd'))
+
+    expect(normalize(toolPart('pwd'))).toBeNull()
+    expect(state.parts.get('tool-1')).toBe(cached)
+
+    const changed = toolPart('ls')
+    expect(normalize(changed)).toMatchObject({ type: 'tool', input: { command: 'ls' } })
+    expect(state.parts.get('tool-1')).toEqual(changed)
+    expect(state.parts.get('tool-1')).not.toBe(changed)
+  })
+
   it('normalizes text parts and session events while suppressing duplicate or foreign updates', () => {
     const sdk = transport({})
     const state = eventState()

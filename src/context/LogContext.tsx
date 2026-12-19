@@ -425,13 +425,27 @@ export function LogProvider({
   // reader wants to recompute when the rows change, and only then. The loaders below are
   // the opposite — identity-stable, so an effect can ask for a page without asking again
   // for every line the page then streams.
-  const getLogsForPhase = useCallback(
-    (phase: string, options?: { phaseAttempt?: number }) => (logsByPhase[phase] ?? [])
-      .filter((entry) => entryMatchesPhaseAttempt(entry, options?.phaseAttempt))
-      .slice()
-      .sort((a, b) => compareTimestamps(a.timestamp, b.timestamp)),
-    [logsByPhase],
-  )
+  // Several panels read the same scope on every streamed line, so each scope is sorted
+  // once per snapshot and the readers share that array. None of them mutate it.
+  const getLogsForPhase = useMemo(() => {
+    const sortedByPhase = new Map<string, Map<number | undefined, LogEntry[]>>()
+    return (phase: string, options?: { phaseAttempt?: number }): LogEntry[] => {
+      const phaseAttempt = options?.phaseAttempt
+      let byAttempt = sortedByPhase.get(phase)
+      if (!byAttempt) {
+        byAttempt = new Map()
+        sortedByPhase.set(phase, byAttempt)
+      }
+      let rows = byAttempt.get(phaseAttempt)
+      if (!rows) {
+        rows = (logsByPhase[phase] ?? [])
+          .filter((entry) => entryMatchesPhaseAttempt(entry, phaseAttempt))
+          .sort((a, b) => compareTimestamps(a.timestamp, b.timestamp))
+        byAttempt.set(phaseAttempt, rows)
+      }
+      return rows
+    }
+  }, [logsByPhase])
 
   const getAllLogs = useCallback(() => {
     return Object.values(logsByPhase)

@@ -840,35 +840,15 @@ function LiveCodingBeadContext({ ticket }: { ticket: Ticket }) {
   );
 }
 
-export function ErrorView({
+// The only log reader in the view: subscribing here keeps a streamed line from re-rendering the whole error card.
+function ErrorPhaseLogSection({
   ticket,
-  occurrence,
-  readOnly = false,
-}: ErrorViewProps) {
-  const { mutate: performAction, isPending } = useTicketAction();
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [retryNoteDialogOpen, setRetryNoteDialogOpen] = useState(false);
-  const [retryNote, setRetryNote] = useState("");
-  const [retryNoteError, setRetryNoteError] = useState<string | null>(null);
-  const [retryNoteSubmitting, setRetryNoteSubmitting] = useState(false);
-  const [editSetupPlanDialogOpen, setEditSetupPlanDialogOpen] = useState(false);
-  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  visibleOccurrence,
+}: {
+  ticket: Ticket;
+  visibleOccurrence: TicketErrorOccurrence | null;
+}) {
   const logCtx = useLogs();
-  const activeOccurrence = getActiveErrorOccurrence(ticket);
-  const visibleOccurrence = occurrence ?? activeOccurrence;
-  // Synthetic occurrence timestamps follow polling updates, not new failures.
-  const technicalDetailsOccurrenceId =
-    !ticket.errorOccurrences?.length &&
-    visibleOccurrence?.id === activeOccurrence?.id
-      ? [visibleOccurrence?.blockedFromStatus, visibleOccurrence?.errorMessage]
-      : visibleOccurrence?.id;
-  const retryActionLabel =
-    visibleOccurrence?.blockedFromStatus === "CODING" &&
-    visibleOccurrence.errorCodes.includes(BEAD_RETRY_BUDGET_EXHAUSTED) &&
-    typeof ticket.runtime.maxIterationsPerBead === "number" &&
-    ticket.runtime.maxIterationsPerBead > 0
-      ? `Try again ${ticket.runtime.maxIterationsPerBead} ${ticket.runtime.maxIterationsPerBead === 1 ? "retry" : "retries"}`
-      : "Retry";
   const errorLogs = (() => {
     if (!visibleOccurrence) {
       return logCtx?.getLogsForPhase("BLOCKED_ERROR") ?? [];
@@ -909,6 +889,46 @@ export function ErrorView({
     );
     return merged;
   })();
+
+  return (
+    <CollapsiblePhaseLogSection
+      phase={visibleOccurrence?.blockedFromStatus ?? "BLOCKED_ERROR"}
+      logs={errorLogs}
+      ticket={ticket}
+      defaultExpanded={false}
+      className="px-4 pb-4"
+    />
+  );
+}
+
+export function ErrorView({
+  ticket,
+  occurrence,
+  readOnly = false,
+}: ErrorViewProps) {
+  const { mutate: performAction, isPending } = useTicketAction();
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [retryNoteDialogOpen, setRetryNoteDialogOpen] = useState(false);
+  const [retryNote, setRetryNote] = useState("");
+  const [retryNoteError, setRetryNoteError] = useState<string | null>(null);
+  const [retryNoteSubmitting, setRetryNoteSubmitting] = useState(false);
+  const [editSetupPlanDialogOpen, setEditSetupPlanDialogOpen] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const activeOccurrence = getActiveErrorOccurrence(ticket);
+  const visibleOccurrence = occurrence ?? activeOccurrence;
+  // Synthetic occurrence timestamps follow polling updates, not new failures.
+  const technicalDetailsOccurrenceId =
+    !ticket.errorOccurrences?.length &&
+    visibleOccurrence?.id === activeOccurrence?.id
+      ? [visibleOccurrence?.blockedFromStatus, visibleOccurrence?.errorMessage]
+      : visibleOccurrence?.id;
+  const retryActionLabel =
+    visibleOccurrence?.blockedFromStatus === "CODING" &&
+    visibleOccurrence.errorCodes.includes(BEAD_RETRY_BUDGET_EXHAUSTED) &&
+    typeof ticket.runtime.maxIterationsPerBead === "number" &&
+    ticket.runtime.maxIterationsPerBead > 0
+      ? `Try again ${ticket.runtime.maxIterationsPerBead} ${ticket.runtime.maxIterationsPerBead === 1 ? "retry" : "retries"}`
+      : "Retry";
 
   const isLiveError =
     !readOnly &&
@@ -1234,12 +1254,9 @@ export function ErrorView({
         </Card>
       </div>
 
-      <CollapsiblePhaseLogSection
-        phase={visibleOccurrence?.blockedFromStatus ?? "BLOCKED_ERROR"}
-        logs={errorLogs}
+      <ErrorPhaseLogSection
         ticket={ticket}
-        defaultExpanded={false}
-        className="px-4 pb-4"
+        visibleOccurrence={visibleOccurrence}
       />
 
       <Dialog

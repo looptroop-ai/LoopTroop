@@ -4,7 +4,7 @@ import { listOpenCodeSessionsForTicket } from '../../opencode/sessionManager'
 import { logSafe, logSafeError } from '../../lib/logSafe'
 import { getOpenCodeAdapter } from '../../opencode/factory'
 import { broadcaster } from '../../sse/broadcaster'
-import { appendLogEvent, createLogEvent, shouldSkipLogEmission } from '../../log/executionLog'
+import { appendLogEvent, createLogEvent, shouldSkipLogEvent } from '../../log/executionLog'
 import {
   getTicketContext,
   listNonTerminalTicketRefs,
@@ -76,10 +76,7 @@ function emitOpenCodeQuestionLog(
     timestamp,
     ...(typeof data.phaseAttempt === 'number' && Number.isFinite(data.phaseAttempt) ? { phaseAttempt: data.phaseAttempt } : {}),
   }
-  if (shouldSkipLogEmission(ticketId, logType, phase, content, emissionData, source, phase, structuredExtra)) {
-    return
-  }
-
+  // Built once, and its attempt handed to the append: each build could otherwise look the attempt up in the database.
   const event = createLogEvent(
     ticketId,
     logType,
@@ -90,6 +87,10 @@ function emitOpenCodeQuestionLog(
     phase,
     structuredExtra,
   )
+  if (shouldSkipLogEvent(ticketId, phase, event)) {
+    return
+  }
+
   broadcaster.broadcast(ticketId, 'log', { ...event })
   appendLogEvent(
     ticketId,
@@ -99,7 +100,7 @@ function emitOpenCodeQuestionLog(
     emissionData,
     source,
     phase,
-    structuredExtra,
+    { ...structuredExtra, phaseAttempt: event.phaseAttempt },
   )
 }
 

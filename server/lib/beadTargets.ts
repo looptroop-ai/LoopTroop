@@ -2,13 +2,25 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, relative, sep } from 'node:path'
 import { isBeadTargetFile, isExternalTargetFile } from '../../shared/beadTargets'
 
-/** Resolve existing parents too: a new file can be beneath an external symlink. */
-export function getExternalTargetFiles(targetFiles: unknown, worktreePath: string): string[] {
+function cachedRealpath(path: string, realpaths: Map<string, string>): string {
+  let resolved = realpaths.get(path)
+  if (resolved === undefined) {
+    resolved = realpathSync(path)
+    realpaths.set(path, resolved)
+  }
+  return resolved
+}
+
+/**
+ * Resolve existing parents too: a new file can be beneath an external symlink.
+ * `realpaths` keeps successful resolutions; share one map per read, never across reads.
+ */
+export function getExternalTargetFiles(targetFiles: unknown, worktreePath: string, realpaths: Map<string, string> = new Map()): string[] {
   if (!Array.isArray(targetFiles)) return []
   const validTargets = targetFiles.filter(isBeadTargetFile)
   let root: string
   try {
-    root = realpathSync(worktreePath)
+    root = cachedRealpath(worktreePath, realpaths)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return validTargets.filter(isExternalTargetFile)
@@ -30,7 +42,7 @@ export function getExternalTargetFiles(targetFiles: unknown, worktreePath: strin
       }
       const next = `${candidate}${candidate.endsWith(sep) ? '' : sep}${part}`
       try {
-        candidate = realpathSync(next)
+        candidate = cachedRealpath(next, realpaths)
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (!['ENOENT', 'ENOTDIR'].includes(code ?? '')) return true

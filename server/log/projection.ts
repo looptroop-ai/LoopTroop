@@ -5,7 +5,8 @@ import type { SQLInputValue } from 'node:sqlite'
 import type { Database, Statement } from '../db/sqliteShim'
 import { getProjectDatabase } from '../db/project'
 import { logSafe } from '../lib/logSafe'
-import { getTicketContext, getTicketStorageContext } from '../storage/tickets'
+import { getTicketStorageContext } from '../storage/tickets'
+import { getTicketIdContext } from '../storage/ticketQueries'
 import { getTicketAiLogPath, getTicketDebugLogPath, getTicketExecutionLogPath } from '../storage/paths'
 import { extractLogFingerprint } from '@shared/logIdentity'
 import { getLogModelId, isAiLogEntry } from '@shared/logClassification'
@@ -45,7 +46,7 @@ interface ProjectionStatements {
 }
 
 interface ProjectionStorage {
-  context: NonNullable<ReturnType<typeof getTicketContext>>
+  context: NonNullable<ReturnType<typeof getTicketIdContext>>
   sqlite: Database
   statements: ProjectionStatements
 }
@@ -100,7 +101,7 @@ function prepareProjectionStatements(sqlite: Database): ProjectionStatements {
 }
 
 function ensureProjectionSchema(ticketId: string): ProjectionStorage | null {
-  const context = getTicketContext(ticketId)
+  const context = getTicketIdContext(ticketId)
   if (!context) return null
   const sqlite = getProjectDatabase(context.projectRoot).sqlite
   if (!initializedProjectionDatabases.has(sqlite)) sqlite.exec(`
@@ -393,10 +394,10 @@ function yieldToEventLoop(): Promise<void> {
 async function readTailCooperatively(
   ticketId: string,
   channel: PersistedLogChannel,
+  filePath: string | null,
   start: number,
   storage: ProjectionStorage,
 ): Promise<number> {
-  const filePath = logPath(ticketId, channel)
   if (!filePath) return 0
   let size: number
   try { size = (await stat(filePath)).size } catch { return 0 }
@@ -464,7 +465,8 @@ async function performLogProjectionCatchUp(ticketId: string) {
       statements.deleteChannel.run(context.localTicketId, channel)
       statements.setCursor.run(context.localTicketId, channel, 0)
     }
-    const indexedOffset = await readTailCooperatively(ticketId, channel, start > size ? 0 : start, storage)
+    // Resolved above with no await in between, so a second resolution would see the same state.
+    const indexedOffset = await readTailCooperatively(ticketId, channel, path, start > size ? 0 : start, storage)
     statements.advanceCursor.run(context.localTicketId, channel, indexedOffset)
   }
 }

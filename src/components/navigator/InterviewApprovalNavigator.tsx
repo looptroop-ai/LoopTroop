@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { useInterviewQuestions } from '@/hooks/useTickets'
 import {
@@ -106,7 +107,10 @@ function InterviewOutline({ ticketId, document }: { ticketId: string; document: 
 
 export function InterviewApprovalNavigator({ ticketId }: { ticketId: string }) {
   const { data, isLoading, isError, error, refetch } = useInterviewQuestions(ticketId)
-  const document = normalizeInterviewDocumentLike(data?.document) ?? parseInterviewDocument(data?.raw)
+  const document = useMemo(
+    () => normalizeInterviewDocumentLike(data?.document) ?? parseInterviewDocument(data?.raw),
+    [data?.document, data?.raw],
+  )
 
   return (
     <ApprovalOutlineShell

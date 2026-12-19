@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useEffect, useCallback } from 'react'
+import { memo, useMemo, useState, useRef, useEffect, useCallback } from 'react'
 import { useLogs } from '@/context/useLogContext'
 import { getLogEntryIdentity, mergeEntriesBatch, type LogEntry } from '@/context/logUtils'
 import { useQuery } from '@tanstack/react-query'
@@ -20,7 +20,7 @@ import { useSelectedPhaseAttempt } from './useSelectedPhaseAttempt'
 import { BeadDiffViewer } from './BeadDiffViewer'
 import { renderCommandSpec, type CommandSpec } from '@shared/commandSpec'
 import { LogEntryRow } from './LogLine'
-import { filterBeadLogEntries, formatLogLine } from './logFormat'
+import { filterBeadLogEntries, formatLocaleDateTime, formatLogLine } from './logFormat'
 import { LogColorLegend } from './LogColorLegend'
 import { VerificationSummaryPanel } from './VerificationSummaryPanel'
 import { formatElapsedDuration } from './currentActivity'
@@ -139,17 +139,19 @@ function normalizeNoteEntries(input: unknown, stripAnsi = true): BeadNoteEntry[]
   })
 }
 
+const BEAD_TIMESTAMP_FORMAT: Intl.DateTimeFormatOptions = {
+  year: 'numeric', month: 'short', day: 'numeric',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+}
+
 function formatTimestamp(iso: string): React.ReactNode {
   if (!iso) return '-'
   try {
     const d = new Date(iso)
     if (isNaN(d.getTime())) return iso
-    
-    const timeString = d.toLocaleString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
-    })
-    
+
+    const timeString = formatLocaleDateTime(d, BEAD_TIMESTAMP_FORMAT)
+
     const ms = d.getMilliseconds().toString().padStart(3, '0')
     
     return (
@@ -1020,7 +1022,7 @@ function BeadRawAttemptPanel({
   )
 }
 
-function BeadGrid({
+const BeadGrid = memo(function BeadGrid({
   beads,
   viewingBeadId,
   onSelect,
@@ -1099,7 +1101,7 @@ function BeadGrid({
       ))}
     </div>
   )
-}
+})
 
 export function CodingView({ ticket, readOnly }: CodingViewProps) {
   const [rawViewingBeadId, setViewingBeadId] = useState<string | null>(null)
@@ -1285,12 +1287,16 @@ export function CodingView({ ticket, readOnly }: CodingViewProps) {
     setShowAllBeadLogs(false)
   }, [viewedBead?.id])
 
+  // Kept apart from the log-derived attempts so a streamed line does not re-parse the artifact.
+  const persistedRawAttempts = useMemo(
+    () => (viewedBead ? parseBeadExecutionAttempts(codingPhaseArtifacts, viewedBead.id) : []),
+    [codingPhaseArtifacts, viewedBead],
+  )
   const beadRawAttempts = useMemo(() => {
     if (!viewedBead) return []
-    const persisted = parseBeadExecutionAttempts(codingPhaseArtifacts, viewedBead.id)
     const logDerived = buildLogDerivedRawAttempts(beadLogEntries, viewedBead.iteration > 0 ? viewedBead.iteration : 1)
-    return mergeRawAttempts(persisted, logDerived)
-  }, [beadLogEntries, codingPhaseArtifacts, viewedBead])
+    return mergeRawAttempts(persistedRawAttempts, logDerived)
+  }, [beadLogEntries, persistedRawAttempts, viewedBead])
 
   const defaultRawAttemptKey = useMemo(
     () => selectDefaultRawAttemptKey(beadRawAttempts, viewedBead),

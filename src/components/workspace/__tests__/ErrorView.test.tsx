@@ -1,7 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactElement } from "react";
-import type { LogContextValue, LogEntry } from "@/context/logUtils";
+import { useState, type ReactElement, type ReactNode } from "react";
+import type {
+  LogActionsValue,
+  LogContextValue,
+  LogEntry,
+  LogStateValue,
+} from "@/context/logUtils";
+import { LogActionsContext, LogStateContext } from "@/context/logContextDef";
 import { renderWithProviders, withLogContext } from "@/test/renderHelpers";
 import { makeTicket } from "@/test/factories";
 import type { TicketErrorOccurrence } from "@/lib/errorOccurrences";
@@ -2371,5 +2377,91 @@ describe("ErrorView log window for a historical occurrence", () => {
     expect(logs?.logs?.map((entry) => entry.line)).toEqual([
       "between the two failures",
     ]);
+  });
+});
+
+describe("ErrorView log subscription", () => {
+  function blockedLine(line: string, timestamp: string): LogEntry {
+    return {
+      id: line,
+      entryId: line,
+      line,
+      source: "system",
+      status: "BLOCKED_ERROR",
+      timestamp,
+      audience: "all",
+      kind: "milestone",
+      streaming: false,
+      op: "append",
+    } as unknown as LogEntry;
+  }
+
+  function logState(lines: LogEntry[]): LogStateValue {
+    return {
+      logsByPhase: { BLOCKED_ERROR: lines },
+      activePhase: null,
+      isLoadingLogs: false,
+      getLogsForPhase: (phase) => (phase === "BLOCKED_ERROR" ? lines : []),
+      getAllLogs: () => lines,
+    };
+  }
+
+  it("re-renders only the log section when a line arrives, and the section keeps its state", () => {
+    const first = blockedLine("first", "2026-01-01T00:01:00.000Z");
+    const second = blockedLine("second", "2026-01-01T00:02:00.000Z");
+    const actions = {
+      addLog: vi.fn(),
+      addLogRecord: vi.fn(),
+      setActivePhase: vi.fn(),
+      clearLogs: vi.fn(),
+    } satisfies LogActionsValue;
+    const harness: { setLogState?: (value: LogStateValue) => void } = {};
+    function LogStateHarness({ children }: { children: ReactNode }) {
+      const [value, setValue] = useState(() => logState([first]));
+      harness.setLogState = setValue;
+      return (
+        <LogStateContext.Provider value={value}>{children}</LogStateContext.Provider>
+      );
+    }
+    // Stateful, so a remount of the section would show up as lost state.
+    logSectionMock.mockImplementation(((props: { logs?: LogEntry[] }) => {
+      const [expanded, setExpanded] = useState(false);
+      return (
+        <div data-testid="phase-log-section">
+          <button type="button" onClick={() => setExpanded(true)}>
+            Expand logs
+          </button>
+          {expanded ? <span>Logs expanded</span> : null}
+          <span data-testid="phase-log-lines">
+            {props.logs?.map((entry) => entry.line).join(",")}
+          </span>
+        </div>
+      );
+    }) as unknown as () => ReactElement);
+
+    try {
+      renderWithProviders(
+        <LogActionsContext.Provider value={actions}>
+          <LogStateHarness>
+            <ErrorView ticket={makeLiveErrorTicket()} />
+          </LogStateHarness>
+        </LogActionsContext.Provider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Expand logs" }));
+      // `useTicketAction` runs once per ErrorView render.
+      const errorViewRenders = mockUseTicketAction.mock.calls.length;
+
+      act(() => harness.setLogState?.(logState([first, second])));
+
+      expect(screen.getByTestId("phase-log-lines")).toHaveTextContent(
+        "first,second",
+      );
+      expect(screen.getByText("Logs expanded")).toBeInTheDocument();
+      expect(mockUseTicketAction).toHaveBeenCalledTimes(errorViewRenders);
+    } finally {
+      logSectionMock.mockImplementation(() => (
+        <div data-testid="phase-log-section" />
+      ));
+    }
   });
 });

@@ -8,7 +8,7 @@ import { attachProject } from '../../storage/projects'
 import { createTicket } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
 import { broadcaster } from '../../sse/broadcaster'
-import { MAX_SSE_CONNECTIONS_PER_TICKET, MAX_SSE_CONNECTIONS_TOTAL, streamRouter } from '../stream'
+import { MAX_SSE_CONNECTIONS_PER_TICKET, MAX_SSE_CONNECTIONS_TOTAL, MAX_SSE_UNSENT_CHARS_PER_CLIENT, streamRouter } from '../stream'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-stream-route-',
@@ -389,6 +389,88 @@ describe('streamRouter', () => {
       broadcaster.clearTicket(ticket.id)
       vi.restoreAllMocks()
       vi.useRealTimers()
+    }
+  })
+
+  it('disconnects a client that stops reading instead of queueing past the cap', async () => {
+    const ticket = createStreamRouteTicket()
+    const response = await app.request(`/api/stream?ticketId=${encodeURIComponent(ticket.id)}`)
+    const reader = response.body!.getReader()
+    const chunk = 'x'.repeat(1024 * 1024)
+    try {
+      await reader.read()
+      expect(broadcaster.getClientCount(ticket.id)).toBe(1)
+      // Nothing reads from here on, so every write stays queued.
+      const events = Math.ceil(MAX_SSE_UNSENT_CHARS_PER_CLIENT / chunk.length) + 2
+      for (let index = 0; index < events; index += 1) {
+        broadcaster.broadcast(ticket.id, 'progress', { content: chunk })
+      }
+      expect(broadcaster.getClientCount(ticket.id)).toBe(0)
+      let done = false
+      for (let reads = 0; reads < events + 2 && !done; reads += 1) done = (await reader.read()).done
+      expect(done).toBe(true)
+    } finally {
+      await reader.cancel()
+      broadcaster.clearTicket(ticket.id)
+    }
+  })
+
+  it('does not queue the event that would take a stalled client past the cap', async () => {
+    const ticket = createStreamRouteTicket()
+    const response = await app.request(`/api/stream?ticketId=${encodeURIComponent(ticket.id)}`)
+    const reader = response.body!.getReader()
+    try {
+      await reader.read()
+      // Nothing reads from here on: the small event stays unsent, and the next one would pass the cap.
+      broadcaster.broadcast(ticket.id, 'progress', { content: 'small' })
+      expect(broadcaster.getClientCount(ticket.id)).toBe(1)
+      broadcaster.broadcast(ticket.id, 'progress', { content: 'z'.repeat(MAX_SSE_UNSENT_CHARS_PER_CLIENT) })
+      expect(broadcaster.getClientCount(ticket.id)).toBe(0)
+    } finally {
+      await reader.cancel()
+      broadcaster.clearTicket(ticket.id)
+    }
+  })
+
+  it('still sends one event larger than the cap to a client that has read everything', async () => {
+    const ticket = createStreamRouteTicket()
+    const response = await app.request(`/api/stream?ticketId=${encodeURIComponent(ticket.id)}`)
+    const reader = response.body!.getReader()
+    try {
+      await reader.read()
+      broadcaster.broadcast(ticket.id, 'progress', { content: 'w'.repeat(MAX_SSE_UNSENT_CHARS_PER_CLIENT + 1) })
+      expect(broadcaster.getClientCount(ticket.id)).toBe(1)
+      let received = ''
+      while (!received.endsWith('\n\n')) received += new TextDecoder().decode((await reader.read()).value)
+      expect(received).toContain('event: progress\n')
+      expect(received.length).toBeGreaterThan(MAX_SSE_UNSENT_CHARS_PER_CLIENT)
+      expect(broadcaster.getClientCount(ticket.id)).toBe(1)
+    } finally {
+      await reader.cancel()
+      broadcaster.clearTicket(ticket.id)
+    }
+  })
+
+  it('keeps a client that reads, however much it receives over time', async () => {
+    const ticket = createStreamRouteTicket()
+    const response = await app.request(`/api/stream?ticketId=${encodeURIComponent(ticket.id)}`)
+    const reader = response.body!.getReader()
+    const chunk = 'y'.repeat(1024 * 1024)
+    const perRound = Math.floor(MAX_SSE_UNSENT_CHARS_PER_CLIENT / chunk.length / 2)
+    try {
+      await reader.read()
+      for (let round = 0; round < 3; round += 1) {
+        for (let index = 0; index < perRound; index += 1) {
+          broadcaster.broadcast(ticket.id, 'progress', { content: chunk })
+        }
+        for (let index = 0; index < perRound; index += 1) {
+          expect(new TextDecoder().decode((await reader.read()).value)).toContain('event: progress\n')
+        }
+      }
+      expect(broadcaster.getClientCount(ticket.id)).toBe(1)
+    } finally {
+      await reader.cancel()
+      broadcaster.clearTicket(ticket.id)
     }
   })
 

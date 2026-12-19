@@ -37,11 +37,16 @@ export function collectStructuredCandidates(
   const stripped = stripTranscriptPrefixes(raw)
   const candidates: string[] = []
   const seen = new Set<string>()
+  const gluedHintPatterns = (options?.topLevelHints ?? [])
+    .map((hint) => hint.trim())
+    .filter(Boolean)
+    .map((hint) => new RegExp(`(^|[^A-Za-z0-9_-])(${escapeRegExp(hint)}\\s*:)`, 'gi'))
 
   addCandidate(candidates, seen, raw)
   addCandidate(candidates, seen, stripped)
 
-  for (const source of [raw, stripped]) {
+  // Rescanning identical text could only find candidates `seen` already holds.
+  for (const source of stripped === raw ? [raw] : [raw, stripped]) {
     for (const match of source.matchAll(/```(?:yaml|yml|jsonl|json)?\s*([\s\S]*?)\s*```/gi)) {
       addCandidate(candidates, seen, stripTranscriptPrefixes(match[1] ?? ''))
       addCandidate(candidates, seen, match[1] ?? '')
@@ -65,7 +70,7 @@ export function collectStructuredCandidates(
         addCandidate(candidates, seen, lines.slice(index).join('\n'))
       }
 
-      for (const candidate of collectGluedTopLevelHintCandidates(lines, options.topLevelHints)) {
+      for (const candidate of collectGluedTopLevelHintCandidates(lines, gluedHintPatterns)) {
         addCandidate(candidates, seen, candidate)
       }
     }
@@ -74,12 +79,14 @@ export function collectStructuredCandidates(
   return candidates
 }
 
-function collectGluedTopLevelHintCandidates(lines: string[], topLevelHints: string[]): string[] {
+function collectGluedTopLevelHintCandidates(lines: string[], hintPatterns: RegExp[]): string[] {
   const candidates: string[] = []
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex] ?? ''
-    for (const startIndex of findGluedTopLevelHintStarts(line, topLevelHints)) {
+    // Every hint pattern ends in a literal ':'.
+    if (!line.includes(':')) continue
+    for (const startIndex of findGluedTopLevelHintStarts(line, hintPatterns)) {
       const candidateLines = lines.slice(lineIndex)
       candidateLines[0] = line.slice(startIndex)
       candidates.push(candidateLines.join('\n'))
@@ -89,14 +96,11 @@ function collectGluedTopLevelHintCandidates(lines: string[], topLevelHints: stri
   return candidates
 }
 
-function findGluedTopLevelHintStarts(line: string, topLevelHints: string[]): number[] {
+/** `hintPatterns` are global regexes used only through `matchAll`, which never moves their `lastIndex`. */
+function findGluedTopLevelHintStarts(line: string, hintPatterns: RegExp[]): number[] {
   const starts: number[] = []
 
-  for (const hint of topLevelHints) {
-    const trimmedHint = hint.trim()
-    if (!trimmedHint) continue
-
-    const pattern = new RegExp(`(^|[^A-Za-z0-9_-])(${escapeRegExp(trimmedHint)}\\s*:)`, 'gi')
+  for (const pattern of hintPatterns) {
     for (const match of line.matchAll(pattern)) {
       const boundary = match[1] ?? ''
       const start = (match.index ?? 0) + boundary.length
@@ -638,7 +642,7 @@ function applyInlineRepairPipeline(candidate: string, options?: ParseYamlOrJsonC
 // The test suite hashes the complete yamlRepair/yamlUtils sources after
 // normalising this literal. Keeping only the resulting marker at runtime
 // makes cache invalidation work in bundled builds without reading source files.
-export const REPAIR_PIPELINE_VERSION = 'e6c902062057bd1b8d87a1e352b278db16e281aeee75233ff9ea334b0f59a5a7'
+export const REPAIR_PIPELINE_VERSION = '52028b1a600133a3ed1521274c9cac6c9278fadf3e7693e83da1ccbfb8b9b728'
 
 /** Parse or reuse a candidate while preserving per-call repairs and mutable result ownership. */
 export function parseYamlOrJsonCandidate(
@@ -811,11 +815,12 @@ function parseYamlOrJsonCandidateUncached(
         } catch { /* fall through to the original input and later repairs */ }
       }
 
+      const candidateInlineRepairs = applyInlineRepairPipeline(candidate, options)
       const {
         inlineSequence: inlineSequencePreRepaired,
         inlineKeys: inlineKeyPreRepaired,
         yaml: mappingKeyColonSpacePreRepaired,
-      } = applyInlineRepairPipeline(candidate, options)
+      } = candidateInlineRepairs
       const wrappedPlainListScalarPreRepaired = repairYamlWrappedPlainListScalars(mappingKeyColonSpacePreRepaired)
       const plainScalarColonPreRepaired = repairYamlPlainScalarColons(wrappedPlainListScalarPreRepaired)
       const sequenceItemPrimaryKeyPreRepaired = repairYamlSequenceItemPrimaryKeys(
@@ -900,284 +905,282 @@ function parseYamlOrJsonCandidateUncached(
         } catch { /* fall through to the original input and later repairs */ }
       }
 
-      try {
-        return jsYaml.load(candidate)
-      } catch {
-        // First repair: strip markdown code fences if present
-        const defenced = stripCodeFences(candidate)
-        const effectiveBase = defenced !== candidate ? defenced.trim() : candidate
+      // Not retried: reaching here means jsYaml.load(candidate) already threw above.
 
-        if (effectiveBase !== candidate) {
-          try {
-            return finalizeParsedCandidate(
-              tryParseCandidate(effectiveBase, allowTrailingNoiseVariants),
-              { markdownCodeFence: true },
-            )
-          } catch { /* fall through to further repairs */ }
-        }
+      // First repair: strip markdown code fences if present
+      const defenced = stripCodeFences(candidate)
+      const effectiveBase = defenced !== candidate ? defenced.trim() : candidate
 
-        // Earliest repair: split inline sequence parents and keys onto separate lines (prerequisite for all other repairs)
-        const {
-          inlineKeys: inlineRepaired,
-          yaml: mappingKeyColonSpaceRepaired,
-        } = applyInlineRepairPipeline(effectiveBase, options)
-        const sequenceItemPrimaryKeyInlineRepaired = repairYamlSequenceItemPrimaryKeys(
-          mappingKeyColonSpaceRepaired,
-          options?.sequenceItemPrimaryKeys,
-        )
-        if (sequenceItemPrimaryKeyInlineRepaired.yaml !== effectiveBase) {
-          const nestedInlineRepaired = applyNestedMappingRepair(sequenceItemPrimaryKeyInlineRepaired.yaml)
-          if (nestedInlineRepaired !== sequenceItemPrimaryKeyInlineRepaired.yaml) {
-            try {
-              return finalizeParsedCandidate(jsYaml.load(nestedInlineRepaired), {
-                nestedMappingChildren: true,
-                inlineYaml: inlineRepaired !== effectiveBase,
-                mappingKeyColonSpace: mappingKeyColonSpaceRepaired !== inlineRepaired,
-                sequenceItemPrimaryKey: sequenceItemPrimaryKeyInlineRepaired.repairs,
-              })
-            } catch { /* fall through — later repairs may still be needed */ }
-          }
+      if (effectiveBase !== candidate) {
+        try {
+          return finalizeParsedCandidate(
+            tryParseCandidate(effectiveBase, allowTrailingNoiseVariants),
+            { markdownCodeFence: true },
+          )
+        } catch { /* fall through to further repairs */ }
+      }
+
+      // Earliest repair: split inline sequence parents and keys onto separate lines (prerequisite for all other repairs)
+      const {
+        inlineKeys: inlineRepaired,
+        yaml: mappingKeyColonSpaceRepaired,
+      } = effectiveBase === candidate ? candidateInlineRepairs : applyInlineRepairPipeline(effectiveBase, options)
+      const sequenceItemPrimaryKeyInlineRepaired = repairYamlSequenceItemPrimaryKeys(
+        mappingKeyColonSpaceRepaired,
+        options?.sequenceItemPrimaryKeys,
+      )
+      if (sequenceItemPrimaryKeyInlineRepaired.yaml !== effectiveBase) {
+        const nestedInlineRepaired = applyNestedMappingRepair(sequenceItemPrimaryKeyInlineRepaired.yaml)
+        if (nestedInlineRepaired !== sequenceItemPrimaryKeyInlineRepaired.yaml) {
           try {
-            return finalizeParsedCandidate(jsYaml.load(sequenceItemPrimaryKeyInlineRepaired.yaml), {
+            return finalizeParsedCandidate(jsYaml.load(nestedInlineRepaired), {
+              nestedMappingChildren: true,
               inlineYaml: inlineRepaired !== effectiveBase,
               mappingKeyColonSpace: mappingKeyColonSpaceRepaired !== inlineRepaired,
               sequenceItemPrimaryKey: sequenceItemPrimaryKeyInlineRepaired.repairs,
             })
-          } catch { /* fall through — lines split but further repairs may be needed */ }
+          } catch { /* fall through — later repairs may still be needed */ }
         }
-        const afterInline = sequenceItemPrimaryKeyInlineRepaired.yaml !== effectiveBase
-          ? sequenceItemPrimaryKeyInlineRepaired.yaml
-          : effectiveBase
+        try {
+          return finalizeParsedCandidate(jsYaml.load(sequenceItemPrimaryKeyInlineRepaired.yaml), {
+            inlineYaml: inlineRepaired !== effectiveBase,
+            mappingKeyColonSpace: mappingKeyColonSpaceRepaired !== inlineRepaired,
+            sequenceItemPrimaryKey: sequenceItemPrimaryKeyInlineRepaired.repairs,
+          })
+        } catch { /* fall through — lines split but further repairs may be needed */ }
+      }
+      const afterInline = sequenceItemPrimaryKeyInlineRepaired.yaml !== effectiveBase
+        ? sequenceItemPrimaryKeyInlineRepaired.yaml
+        : effectiveBase
 
-        // Pre-processing: strip XML tags, quote fragile free_text values, remove duplicate keys, fix missing list-dash space
-        const xmlStripped = stripSpuriousXmlTags(afterInline)
-        const xmlTags = xmlStripped !== afterInline ? collectSpuriousXmlTags(afterInline) : []
-        const wrappedPlainListScalarRepaired = repairYamlWrappedPlainListScalars(xmlStripped)
-        const freeTextQuoted = repairYamlFreeTextScalars(wrappedPlainListScalarRepaired)
-        const dashFixed = repairYamlListDashSpace(freeTextQuoted)
-        const deduped = repairYamlDuplicateKeys(dashFixed)
-        const base = applyNestedMappingRepair(deduped)
-        const appliedPreParseRepairs = {
-          sequenceItemPrimaryKey: sequenceItemPrimaryKeyInlineRepaired.repairs,
-          wrappedPlainListScalar: wrappedPlainListScalarRepaired !== xmlStripped,
-          freeTextScalar: freeTextQuoted !== wrappedPlainListScalarRepaired,
-          // These two were applied but never recorded, so a payload rescued by
-          // them reported no repair at all.
-          listDashSpace: dashFixed !== freeTextQuoted,
-          duplicateKeys: deduped !== dashFixed,
-          xmlStyleTags: xmlTags,
-        }
+      // Pre-processing: strip XML tags, quote fragile free_text values, remove duplicate keys, fix missing list-dash space
+      const xmlStripped = stripSpuriousXmlTags(afterInline)
+      const xmlTags = xmlStripped !== afterInline ? collectSpuriousXmlTags(afterInline) : []
+      const wrappedPlainListScalarRepaired = repairYamlWrappedPlainListScalars(xmlStripped)
+      const freeTextQuoted = repairYamlFreeTextScalars(wrappedPlainListScalarRepaired)
+      const dashFixed = repairYamlListDashSpace(freeTextQuoted)
+      const deduped = repairYamlDuplicateKeys(dashFixed)
+      const base = applyNestedMappingRepair(deduped)
+      const appliedPreParseRepairs = {
+        sequenceItemPrimaryKey: sequenceItemPrimaryKeyInlineRepaired.repairs,
+        wrappedPlainListScalar: wrappedPlainListScalarRepaired !== xmlStripped,
+        freeTextScalar: freeTextQuoted !== wrappedPlainListScalarRepaired,
+        // These two were applied but never recorded, so a payload rescued by
+        // them reported no repair at all.
+        listDashSpace: dashFixed !== freeTextQuoted,
+        duplicateKeys: deduped !== dashFixed,
+        xmlStyleTags: xmlTags,
+      }
 
-        // Pre-processing alone might fix it (e.g. duplicate keys or missing dash space were the only issue)
-        if (base !== afterInline) {
-          try {
-            return finalizeParsedCandidate(jsYaml.load(base), appliedPreParseRepairs)
-          } catch { /* fall through to targeted repairs */ }
-        }
+      // Pre-processing alone might fix it (e.g. duplicate keys or missing dash space were the only issue)
+      if (base !== afterInline) {
+        try {
+          return finalizeParsedCandidate(jsYaml.load(base), appliedPreParseRepairs)
+        } catch { /* fall through to targeted repairs */ }
+      }
 
-        const doubleQuotedEscapeRepaired = repairYamlDoubleQuotedInvalidEscapes(base)
-        const doubleQuotedEscapeBase = doubleQuotedEscapeRepaired !== base ? doubleQuotedEscapeRepaired : base
-        const appendDoubleQuotedEscapeRepairWarning = () => {
-          if (doubleQuotedEscapeRepaired !== base) {
-            appendRepairWarningOnce(options?.repairWarnings, DOUBLE_QUOTED_ESCAPE_WARNING)
-          }
-        }
-
+      const doubleQuotedEscapeRepaired = repairYamlDoubleQuotedInvalidEscapes(base)
+      const doubleQuotedEscapeBase = doubleQuotedEscapeRepaired !== base ? doubleQuotedEscapeRepaired : base
+      const appendDoubleQuotedEscapeRepairWarning = () => {
         if (doubleQuotedEscapeRepaired !== base) {
+          appendRepairWarningOnce(options?.repairWarnings, DOUBLE_QUOTED_ESCAPE_WARNING)
+        }
+      }
+
+      if (doubleQuotedEscapeRepaired !== base) {
+        try {
+          const parsed = jsYaml.load(doubleQuotedEscapeRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
           try {
-            const parsed = jsYaml.load(doubleQuotedEscapeRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(doubleQuotedEscapeRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(doubleQuotedEscapeRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through to later repairs */ }
-          }
+          } catch { /* fall through to later repairs */ }
         }
+      }
 
-        const doubleQuotedInnerQuoteRepaired = repairYamlDoubleQuotedScalarInnerQuotes(doubleQuotedEscapeBase)
-        const doubleQuotedScalarBase = doubleQuotedInnerQuoteRepaired !== doubleQuotedEscapeBase
-          ? doubleQuotedInnerQuoteRepaired
-          : doubleQuotedEscapeBase
-        const appendDoubleQuotedInnerQuoteRepairWarning = () => {
-          if (doubleQuotedInnerQuoteRepaired !== doubleQuotedEscapeBase) {
-            appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
-          }
-        }
-
+      const doubleQuotedInnerQuoteRepaired = repairYamlDoubleQuotedScalarInnerQuotes(doubleQuotedEscapeBase)
+      const doubleQuotedScalarBase = doubleQuotedInnerQuoteRepaired !== doubleQuotedEscapeBase
+        ? doubleQuotedInnerQuoteRepaired
+        : doubleQuotedEscapeBase
+      const appendDoubleQuotedInnerQuoteRepairWarning = () => {
         if (doubleQuotedInnerQuoteRepaired !== doubleQuotedEscapeBase) {
+          appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
+        }
+      }
+
+      if (doubleQuotedInnerQuoteRepaired !== doubleQuotedEscapeBase) {
+        try {
+          const parsed = jsYaml.load(doubleQuotedInnerQuoteRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          appendDoubleQuotedInnerQuoteRepairWarning()
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
           try {
-            const parsed = jsYaml.load(doubleQuotedInnerQuoteRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(doubleQuotedInnerQuoteRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(doubleQuotedInnerQuoteRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              appendDoubleQuotedInnerQuoteRepairWarning()
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through to later repairs */ }
-          }
+          } catch { /* fall through to later repairs */ }
         }
+      }
 
-        // Try unclosed-quote repair
-        const quoteRepaired = repairYamlUnclosedQuotes(doubleQuotedScalarBase)
-        const appendUnbalancedQuoteRepairWarning = () => {
-          if (quoteRepaired !== doubleQuotedScalarBase) {
-            appendRepairWarningOnce(options?.repairWarnings, UNBALANCED_QUOTE_WARNING)
-          }
-        }
+      // Try unclosed-quote repair
+      const quoteRepaired = repairYamlUnclosedQuotes(doubleQuotedScalarBase)
+      const appendUnbalancedQuoteRepairWarning = () => {
         if (quoteRepaired !== doubleQuotedScalarBase) {
+          appendRepairWarningOnce(options?.repairWarnings, UNBALANCED_QUOTE_WARNING)
+        }
+      }
+      if (quoteRepaired !== doubleQuotedScalarBase) {
+        try {
+          const parsed = jsYaml.load(quoteRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          appendDoubleQuotedInnerQuoteRepairWarning()
+          appendUnbalancedQuoteRepairWarning()
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
+          // Try combined: unclosed-quote + indentation repair
           try {
-            const parsed = jsYaml.load(quoteRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(quoteRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
             appendUnbalancedQuoteRepairWarning()
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            // Try combined: unclosed-quote + indentation repair
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(quoteRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              appendDoubleQuotedInnerQuoteRepairWarning()
-              appendUnbalancedQuoteRepairWarning()
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through */ }
-          }
+          } catch { /* fall through */ }
         }
+      }
 
-        const quotedScalarRepaired = repairYamlQuotedScalarFragments(doubleQuotedScalarBase)
-        if (quotedScalarRepaired !== doubleQuotedScalarBase) {
+      const quotedScalarRepaired = repairYamlQuotedScalarFragments(doubleQuotedScalarBase)
+      if (quotedScalarRepaired !== doubleQuotedScalarBase) {
+        try {
+          const parsed = jsYaml.load(quotedScalarRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          appendDoubleQuotedInnerQuoteRepairWarning()
+          appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
           try {
-            const parsed = jsYaml.load(quotedScalarRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(quotedScalarRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
             appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(quotedScalarRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              appendDoubleQuotedInnerQuoteRepairWarning()
-              appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through */ }
-          }
+          } catch { /* fall through */ }
         }
+      }
 
-        const postQuotedScalarBase = quotedScalarRepaired !== doubleQuotedScalarBase ? quotedScalarRepaired : doubleQuotedScalarBase
-        const appendQuotedScalarRepairWarning = () => {
-          if (postQuotedScalarBase !== doubleQuotedScalarBase) {
-            appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
-          }
+      const postQuotedScalarBase = quotedScalarRepaired !== doubleQuotedScalarBase ? quotedScalarRepaired : doubleQuotedScalarBase
+      const appendQuotedScalarRepairWarning = () => {
+        if (postQuotedScalarBase !== doubleQuotedScalarBase) {
+          appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
         }
+      }
 
-        const unionRepaired = repairYamlTypeUnionScalars(postQuotedScalarBase)
-        if (unionRepaired !== postQuotedScalarBase) {
+      const unionRepaired = repairYamlTypeUnionScalars(postQuotedScalarBase)
+      if (unionRepaired !== postQuotedScalarBase) {
+        try {
+          const parsed = jsYaml.load(unionRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          appendDoubleQuotedInnerQuoteRepairWarning()
+          appendQuotedScalarRepairWarning()
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
           try {
-            const parsed = jsYaml.load(unionRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(unionRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
             appendQuotedScalarRepairWarning()
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(unionRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              appendDoubleQuotedInnerQuoteRepairWarning()
-              appendQuotedScalarRepairWarning()
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through */ }
-          }
+          } catch { /* fall through */ }
         }
+      }
 
-        // Try colon-in-scalar repair (most targeted fix)
-        const colonRepaired = repairYamlPlainScalarColons(postQuotedScalarBase)
-        const appendPlainScalarColonRepairWarning = () => {
-          if (colonRepaired !== postQuotedScalarBase) {
-            appendRepairWarningOnce(options?.repairWarnings, PLAIN_SCALAR_COLON_WARNING)
-          }
-        }
+      // Try colon-in-scalar repair (most targeted fix)
+      const colonRepaired = repairYamlPlainScalarColons(postQuotedScalarBase)
+      const appendPlainScalarColonRepairWarning = () => {
         if (colonRepaired !== postQuotedScalarBase) {
+          appendRepairWarningOnce(options?.repairWarnings, PLAIN_SCALAR_COLON_WARNING)
+        }
+      }
+      if (colonRepaired !== postQuotedScalarBase) {
+        try {
+          const parsed = jsYaml.load(colonRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          appendDoubleQuotedInnerQuoteRepairWarning()
+          appendQuotedScalarRepairWarning()
+          appendPlainScalarColonRepairWarning()
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
+          // Try combined: colon repair + indentation repair
           try {
-            const parsed = jsYaml.load(colonRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(colonRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
             appendQuotedScalarRepairWarning()
             appendPlainScalarColonRepairWarning()
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            // Try combined: colon repair + indentation repair
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(colonRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              appendDoubleQuotedInnerQuoteRepairWarning()
-              appendQuotedScalarRepairWarning()
-              appendPlainScalarColonRepairWarning()
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through */ }
-          }
+          } catch { /* fall through */ }
         }
+      }
 
-        const reservedIndicatorBase = colonRepaired !== postQuotedScalarBase ? colonRepaired : postQuotedScalarBase
-        const reservedIndicatorRepaired = repairYamlReservedIndicatorScalars(reservedIndicatorBase)
-        if (reservedIndicatorRepaired !== reservedIndicatorBase) {
+      const reservedIndicatorBase = colonRepaired !== postQuotedScalarBase ? colonRepaired : postQuotedScalarBase
+      const reservedIndicatorRepaired = repairYamlReservedIndicatorScalars(reservedIndicatorBase)
+      if (reservedIndicatorRepaired !== reservedIndicatorBase) {
+        try {
+          const parsed = jsYaml.load(reservedIndicatorRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          appendDoubleQuotedInnerQuoteRepairWarning()
+          appendQuotedScalarRepairWarning()
+          appendPlainScalarColonRepairWarning()
+          appendRepairWarningOnce(options?.repairWarnings, RESERVED_INDICATOR_SCALAR_WARNING)
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
           try {
-            const parsed = jsYaml.load(reservedIndicatorRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(reservedIndicatorRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
             appendQuotedScalarRepairWarning()
             appendPlainScalarColonRepairWarning()
             appendRepairWarningOnce(options?.repairWarnings, RESERVED_INDICATOR_SCALAR_WARNING)
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(reservedIndicatorRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              appendDoubleQuotedInnerQuoteRepairWarning()
-              appendQuotedScalarRepairWarning()
-              appendPlainScalarColonRepairWarning()
-              appendRepairWarningOnce(options?.repairWarnings, RESERVED_INDICATOR_SCALAR_WARNING)
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through */ }
-          }
+          } catch { /* fall through */ }
         }
+      }
 
-        // Try sequence-entry indent repair (fixes dashes drifted after block scalars)
-        const seqRepaired = repairYamlSequenceEntryIndent(postQuotedScalarBase)
-        if (seqRepaired !== postQuotedScalarBase) {
+      // Try sequence-entry indent repair (fixes dashes drifted after block scalars)
+      const seqRepaired = repairYamlSequenceEntryIndent(postQuotedScalarBase)
+      if (seqRepaired !== postQuotedScalarBase) {
+        try {
+          const parsed = jsYaml.load(seqRepaired)
+          appendDoubleQuotedEscapeRepairWarning()
+          appendDoubleQuotedInnerQuoteRepairWarning()
+          appendQuotedScalarRepairWarning()
+          return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
+        } catch {
+          // Try combined: sequence entry + property indentation repair
           try {
-            const parsed = jsYaml.load(seqRepaired)
+            const parsed = jsYaml.load(repairYamlIndentation(seqRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
             appendQuotedScalarRepairWarning()
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-          } catch {
-            // Try combined: sequence entry + property indentation repair
-            try {
-              const parsed = jsYaml.load(repairYamlIndentation(seqRepaired))
-              appendDoubleQuotedEscapeRepairWarning()
-              appendDoubleQuotedInnerQuoteRepairWarning()
-              appendQuotedScalarRepairWarning()
-              return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
-            } catch { /* fall through */ }
-          }
+          } catch { /* fall through */ }
         }
-
-        const finalQuoteRepaired = repairYamlUnclosedQuotes(postQuotedScalarBase)
-        const repaired = repairYamlIndentation(finalQuoteRepaired)
-        const parsed = jsYaml.load(repaired)
-        appendDoubleQuotedEscapeRepairWarning()
-        appendDoubleQuotedInnerQuoteRepairWarning()
-        appendQuotedScalarRepairWarning()
-        if (finalQuoteRepaired !== postQuotedScalarBase) {
-          appendRepairWarningOnce(options?.repairWarnings, UNBALANCED_QUOTE_WARNING)
-        }
-        return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
       }
+
+      const finalQuoteRepaired = repairYamlUnclosedQuotes(postQuotedScalarBase)
+      const repaired = repairYamlIndentation(finalQuoteRepaired)
+      const parsed = jsYaml.load(repaired)
+      appendDoubleQuotedEscapeRepairWarning()
+      appendDoubleQuotedInnerQuoteRepairWarning()
+      appendQuotedScalarRepairWarning()
+      if (finalQuoteRepaired !== postQuotedScalarBase) {
+        appendRepairWarningOnce(options?.repairWarnings, UNBALANCED_QUOTE_WARNING)
+      }
+      return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
     }
   }
 

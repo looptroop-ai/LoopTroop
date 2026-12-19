@@ -308,6 +308,20 @@ function showsStreamingUi(entry: LogEntry): boolean {
   return entry.streaming && (entry.kind === 'text' || entry.kind === 'reasoning')
 }
 
+function haveSameFields<T extends object>(a: T, b: T, isSame = (key: keyof T) => Object.is(a[key], b[key])): boolean {
+  if (Object.is(a, b)) return true
+  const keys = Object.keys(a) as Array<keyof T>
+  return keys.length === Object.keys(b).length
+    && keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && isSame(key))
+}
+
+// React's default check, except entries compare by field: merges re-create unchanged ones and the row reads only fields.
+function areLogEntryRowPropsEqual(previous: LogEntryRowProps, next: LogEntryRowProps): boolean {
+  return haveSameFields(previous, next, key => key === 'entry'
+    ? haveSameFields(previous.entry, next.entry)
+    : Object.is(previous[key], next[key]))
+}
+
 export const LogEntryRow = memo(function LogEntryRow({ entry, index, showModelName }: LogEntryRowProps) {
   const [isExpanded, setIsExpanded] = useState(false)
   const [isOverflowing, setIsOverflowing] = useState(false)
@@ -426,4 +440,4 @@ export const LogEntryRow = memo(function LogEntryRow({ entry, index, showModelNa
       </div>
     </div>
   )
-})
+}, areLogEntryRowPropsEqual)

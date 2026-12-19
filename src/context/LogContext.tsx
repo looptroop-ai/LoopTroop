@@ -130,7 +130,6 @@ export function LogProvider({
   const loadedScopeKeysRef = useRef<Set<string>>(new Set())
   const loadingScopeKeysRef = useRef<Set<string>>(new Set())
   const failedScopeKeysRef = useRef<Set<string>>(new Set())
-  const logsByPhaseRef = useRef<Record<string, LogEntry[]>>({})
   const activePhaseRef = useRef(activePhase)
   const requestedScopesRef = useRef(new Map<string, ServerLogScope>())
   const requestedTicketIdRef = useRef<string | undefined>(undefined)
@@ -158,7 +157,6 @@ export function LogProvider({
     loadedScopeKeysRef.current = new Set()
     loadingScopeKeysRef.current = new Set()
     failedScopeKeysRef.current = new Set()
-    logsByPhaseRef.current = {}
 
     // `serverLogCache` is module scope, so it outlives this provider. Nothing forces a refetch of
     // a scope it already holds, so leaving the departing ticket's entries behind means coming back
@@ -175,18 +173,21 @@ export function LogProvider({
     }
   }, [ticketId])
 
+  // An updater, not a snapshot: fetched history lands in a transition, and an absolute value
+  // computed before that transition renders would replace the history when React rebases.
   const mergeLiveEntry = useCallback((entry: LogEntry) => {
-    const { logsByPhase: merged, hasChanges } = mergeLogBuckets(logsByPhaseRef.current, {
-      [entry.status]: [entry],
-    })
-    if (!hasChanges) return
+    setLogsByPhase(prev => {
+      const { logsByPhase: merged, hasChanges } = mergeLogBuckets(prev, {
+        [entry.status]: [entry],
+      })
+      if (!hasChanges) return prev
 
-    const bucket = merged[entry.status]
-    if (bucket && bucket.length > MAX_LIVE_ROWS_PER_PHASE) {
-      merged[entry.status] = bucket.slice(-MAX_LIVE_ROWS_PER_PHASE)
-    }
-    logsByPhaseRef.current = merged
-    setLogsByPhase(merged)
+      const bucket = merged[entry.status]
+      if (bucket && bucket.length > MAX_LIVE_ROWS_PER_PHASE) {
+        merged[entry.status] = bucket.slice(-MAX_LIVE_ROWS_PER_PHASE)
+      }
+      return merged
+    })
   }, [])
 
   const setScopeLoading = useCallback((scopeKey: string, isLoading: boolean) => {
@@ -280,9 +281,7 @@ export function LogProvider({
           }
         }
 
-        if (!hasChanges) return prev
-        logsByPhaseRef.current = merged
-        return merged
+        return hasChanges ? merged : prev
       })
     })
   }, [ticketId])
@@ -425,13 +424,27 @@ export function LogProvider({
   // reader wants to recompute when the rows change, and only then. The loaders below are
   // the opposite — identity-stable, so an effect can ask for a page without asking again
   // for every line the page then streams.
-  const getLogsForPhase = useCallback(
-    (phase: string, options?: { phaseAttempt?: number }) => (logsByPhase[phase] ?? [])
-      .filter((entry) => entryMatchesPhaseAttempt(entry, options?.phaseAttempt))
-      .slice()
-      .sort((a, b) => compareTimestamps(a.timestamp, b.timestamp)),
-    [logsByPhase],
-  )
+  // Several panels read the same scope on every streamed line, so each scope is sorted
+  // once per snapshot and the readers share that array. None of them mutate it.
+  const getLogsForPhase = useMemo(() => {
+    const sortedByPhase = new Map<string, Map<number | undefined, LogEntry[]>>()
+    return (phase: string, options?: { phaseAttempt?: number }): LogEntry[] => {
+      const phaseAttempt = options?.phaseAttempt
+      let byAttempt = sortedByPhase.get(phase)
+      if (!byAttempt) {
+        byAttempt = new Map()
+        sortedByPhase.set(phase, byAttempt)
+      }
+      let rows = byAttempt.get(phaseAttempt)
+      if (!rows) {
+        rows = (logsByPhase[phase] ?? [])
+          .filter((entry) => entryMatchesPhaseAttempt(entry, phaseAttempt))
+          .sort((a, b) => compareTimestamps(a.timestamp, b.timestamp))
+        byAttempt.set(phaseAttempt, rows)
+      }
+      return rows
+    }
+  }, [logsByPhase])
 
   const getAllLogs = useCallback(() => {
     return Object.values(logsByPhase)
@@ -475,7 +488,6 @@ export function LogProvider({
     failedScopeKeysRef.current.clear()
     setLoadedScopeKeys(new Set())
     setFailedScopeKeys(new Set())
-    logsByPhaseRef.current = {}
     setLoadingScopeKeys(new Set())
 
     startTransition(() => {

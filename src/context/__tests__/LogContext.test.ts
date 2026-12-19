@@ -1,7 +1,7 @@
 import { createElement, useEffect } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { compareLogEntriesByTimestamp, formatLogLine, getServerLogCacheKey, mergeEntriesBatch, mergeEntry, normalizeLogRecord, normalizeStoredEntry, serverLogCache, SERVER_LOG_REFRESH_EVENT } from '@/context/logUtils'
+import { compareLogEntriesByTimestamp, compareTimestamps, formatLogLine, getServerLogCacheKey, mergeEntriesBatch, mergeEntry, normalizeLogRecord, normalizeStoredEntry, serverLogCache, SERVER_LOG_REFRESH_EVENT } from '@/context/logUtils'
 import { LogProvider } from '@/context/LogContext'
 import { useLogActions, useLogs, useLogState } from '@/context/useLogContext'
 import { createJsonResponse } from '@/test/renderHelpers'
@@ -221,6 +221,23 @@ describe('mergeEntriesBatch', () => {
       'live-before-page', 'server-first', 'server-second',
     ])
     expect(compareLogEntriesByTimestamp(live, historical[0]!)).toBeLessThan(0)
+  })
+})
+
+describe('compareTimestamps', () => {
+  it('orders parsed timestamps and sends undated or unparsable ones last, on every repeat', () => {
+    const early = '2026-03-13T10:00:01.000Z'
+    const late = '2026-03-13T10:00:02.000Z'
+    // Twice over: the second pass answers from the parse cache and must agree with the first.
+    for (let pass = 0; pass < 2; pass += 1) {
+      expect(compareTimestamps(early, late)).toBe(-1000)
+      expect(compareTimestamps(late, early)).toBe(1000)
+      expect(compareTimestamps(early, early)).toBe(0)
+      expect(compareTimestamps(undefined, early)).toBe(1)
+      expect(compareTimestamps('', early)).toBe(1)
+      expect(compareTimestamps(early, 'not a date')).toBe(-1)
+      expect(compareTimestamps('not a date', undefined)).toBe(0)
+    }
   })
 })
 
@@ -619,6 +636,53 @@ describe('LogProvider', () => {
     ])
   })
 
+  it('shares one sorted array per scope within a snapshot and builds a new one when rows change', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => createJsonResponse([]))
+
+    render(createElement(
+      LogProvider,
+      { ticketId: '1:T-shared-read', currentStatus: 'PREPARING_EXECUTION_ENV', children: createElement(PassiveLogHarness) },
+    ))
+    await flushMicrotasks()
+
+    const row = (entryId: string, phaseAttempt: number, timestamp: string) => ({
+      type: 'info',
+      phase: 'PREPARING_EXECUTION_ENV',
+      status: 'PREPARING_EXECUTION_ENV',
+      source: 'system',
+      audience: 'all',
+      kind: 'milestone',
+      content: `${entryId} row.`,
+      entryId,
+      phaseAttempt,
+      timestamp,
+    })
+    await act(async () => {
+      // Arrives out of timestamp order, so the reader has to sort it.
+      latestLogApi?.addLogRecord('PREPARING_EXECUTION_ENV', row('second', 1, '2026-03-13T10:00:02.000Z'))
+      latestLogApi?.addLogRecord('PREPARING_EXECUTION_ENV', row('first', 1, '2026-03-13T10:00:01.000Z'))
+      latestLogApi?.addLogRecord('PREPARING_EXECUTION_ENV', row('other-attempt', 2, '2026-03-13T10:00:00.000Z'))
+    })
+
+    const read = (phaseAttempt?: number) => latestLogApi?.getLogsForPhase(
+      'PREPARING_EXECUTION_ENV',
+      phaseAttempt === undefined ? undefined : { phaseAttempt },
+    ) ?? []
+    const attemptOne = read(1)
+    expect(attemptOne.map((entry) => entry.entryId)).toEqual(['first', 'second'])
+    expect(read(1)).toBe(attemptOne)
+    expect(read().map((entry) => entry.entryId)).toEqual(['other-attempt', 'first', 'second'])
+    expect(read(2).map((entry) => entry.entryId)).toEqual(['other-attempt'])
+
+    await act(async () => {
+      latestLogApi?.addLogRecord('PREPARING_EXECUTION_ENV', row('third', 1, '2026-03-13T10:00:03.000Z'))
+    })
+    const updated = read(1)
+    expect(updated).not.toBe(attemptOne)
+    expect(updated.map((entry) => entry.entryId)).toEqual(['first', 'second', 'third'])
+    expect(attemptOne.map((entry) => entry.entryId)).toEqual(['first', 'second'])
+  })
+
   it('loads persisted phase logs with phaseAttempt in the URL and scope key', async () => {
     vi.spyOn(globalThis, 'fetch')
       .mockImplementationOnce(() => createJsonResponse([]))
@@ -887,6 +951,46 @@ describe('LogProvider', () => {
     expect(getCodingLogs()).toHaveLength(1_000)
     expect(getCodingLogs()[0]?.entryId).toBe('row-5')
     expect(localStorage.length).toBe(0)
+  })
+
+  it('keeps fetched history when a live row lands before the history transition renders', async () => {
+    // The fetch queues its rows as a transition; an SSE row arriving before React renders that
+    // transition used to be written as an absolute snapshot, which replaced the history on rebase.
+    let releaseFetch: (() => void) | null = null
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise((resolve) => {
+      releaseFetch = () => resolve(new Response(JSON.stringify([{
+        type: 'info', phase: 'CODING', status: 'CODING', source: 'system',
+        content: 'history row', entryId: 'history-1', timestamp: '2026-03-13T10:00:00.000Z',
+      }]), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    }))
+    render(createElement(LogProvider, {
+      ticketId: '1:T-live-race', currentStatus: 'CODING', children: createElement(LogHarness),
+    }))
+    await flushMicrotasks()
+    expect(releaseFetch).not.toBeNull()
+
+    await act(async () => {
+      releaseFetch?.()
+      // React work stays queued until this callback returns, so the live row is dispatched
+      // after the history transition is queued but before it renders.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      latestLogApi?.addLogRecord('CODING', {
+        type: 'info', phase: 'CODING', status: 'CODING', source: 'system',
+        content: 'live row', entryId: 'live-1', timestamp: '2026-03-13T10:00:01.000Z',
+      })
+    })
+
+    expect(getCodingLogs().map((entry) => entry.entryId)).toEqual(['history-1', 'live-1'])
+
+    // Later live rows build on the same snapshot instead of a stale copy that lacks the first one.
+    await act(async () => {
+      latestLogApi?.addLogRecord('CODING', {
+        type: 'info', phase: 'CODING', status: 'CODING', source: 'system',
+        content: 'live row 2', entryId: 'live-2', timestamp: '2026-03-13T10:00:02.000Z',
+      })
+    })
+    expect(getCodingLogs().map((entry) => entry.entryId)).toEqual(['history-1', 'live-1', 'live-2'])
   })
 
   it('dedupes SSE-delivered logs against the initial server fetch', async () => {

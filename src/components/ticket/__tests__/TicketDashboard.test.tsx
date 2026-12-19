@@ -30,6 +30,8 @@ const mockTicketQuery = vi.hoisted(() => ({
 }))
 const useRecoveryAutoReloadMock = vi.hoisted(() => vi.fn())
 const saveUiStateMutate = vi.hoisted(() => vi.fn())
+const navigatorRenders = vi.hoisted(() => vi.fn())
+const resizeHandleProps = vi.hoisted(() => ({ current: null as null | { onResize: (width: number) => void } }))
 let latestSSEOptions: {
   ticketId: string | null
   onEvent?: (event: { type: string; data: Record<string, unknown> }) => void
@@ -88,7 +90,10 @@ vi.mock('../DashboardHeader', () => ({
 }))
 
 vi.mock('../ResizeHandle', () => ({
-  ResizeHandle: () => <div data-testid="resize-handle" />,
+  ResizeHandle: (props: { onResize: (width: number) => void }) => {
+    resizeHandleProps.current = props
+    return <div data-testid="resize-handle" />
+  },
 }))
 
 vi.mock('../ActiveWorkspace', () => ({
@@ -142,22 +147,25 @@ vi.mock('../NavigatorPanel', () => ({
     onSelectErrorOccurrence: (occurrenceId: string | null) => void
     onOpenFullLog?: () => void
     contextPhase: string
-  }) => (
-    <div>
-      <div data-testid="navigator-current">{currentStatus}</div>
-      <div data-testid="navigator-selected">{selectedPhase}</div>
-      <div data-testid="navigator-error">{selectedErrorOccurrenceId ?? ''}</div>
-      <div data-testid="navigator-full-log">{fullLogOpen ? 'open' : 'closed'}</div>
-      <div data-testid="navigator-context">{contextPhase}</div>
-      <button onClick={() => onSelectPhase('DRAFT')}>Select backlog</button>
-      <button onClick={() => onSelectPhase('DRAFTING_PRD')}>Select drafting</button>
-      <button onClick={() => onSelectErrorOccurrence('error-1')}>Select error</button>
-      <button onClick={onOpenFullLog}>Open full log</button>
-      {(selectedPhase !== currentStatus || Boolean(selectedErrorOccurrenceId) || fullLogOpen) && (
-        <button onClick={() => onSelectPhase(null)}>Back to live</button>
-      )}
-    </div>
-  ),
+  }) => {
+    navigatorRenders()
+    return (
+      <div>
+        <div data-testid="navigator-current">{currentStatus}</div>
+        <div data-testid="navigator-selected">{selectedPhase}</div>
+        <div data-testid="navigator-error">{selectedErrorOccurrenceId ?? ''}</div>
+        <div data-testid="navigator-full-log">{fullLogOpen ? 'open' : 'closed'}</div>
+        <div data-testid="navigator-context">{contextPhase}</div>
+        <button onClick={() => onSelectPhase('DRAFT')}>Select backlog</button>
+        <button onClick={() => onSelectPhase('DRAFTING_PRD')}>Select drafting</button>
+        <button onClick={() => onSelectErrorOccurrence('error-1')}>Select error</button>
+        <button onClick={onOpenFullLog}>Open full log</button>
+        {(selectedPhase !== currentStatus || Boolean(selectedErrorOccurrenceId) || fullLogOpen) && (
+          <button onClick={() => onSelectPhase(null)}>Back to live</button>
+        )}
+      </div>
+    )
+  },
 }))
 
 import { TicketDashboard } from '../TicketDashboard'
@@ -538,6 +546,36 @@ describe('TicketDashboard', () => {
     await waitFor(() => {
       expect(screen.getByTestId('ticket-navigator-pane')).toHaveStyle({ width: '420px' })
     })
+  })
+
+  it('does not re-render the desktop navigator while the divider is dragged', async () => {
+    const ticket = makeTicket({ status: 'CODING', id: selectedTicketId })
+    queryClient.setQueryData(['ticket', selectedTicketId], ticket)
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input)
+      if (url.startsWith(`/api/files/${encodeURIComponent(selectedTicketId)}/logs`)) return createJsonResponse([])
+      if (url.endsWith(`/api/tickets/${encodeURIComponent(selectedTicketId)}/artifacts`)) return createJsonResponse([])
+      if (url.endsWith(`/api/tickets/${encodeURIComponent(selectedTicketId)}`)) return createJsonResponse(ticket)
+      throw new Error(`Unhandled fetch: ${url}`)
+    })
+
+    renderDashboard()
+    await waitFor(() => {
+      expect(screen.getByTestId('navigator-current')).toHaveTextContent('CODING')
+    })
+    const rendersBeforeDrag = navigatorRenders.mock.calls.length
+
+    act(() => {
+      resizeHandleProps.current?.onResize(360)
+      resizeHandleProps.current?.onResize(380)
+    })
+
+    expect(screen.getByTestId('ticket-navigator-pane')).toHaveStyle({ width: '380px' })
+    expect(navigatorRenders).toHaveBeenCalledTimes(rendersBeforeDrag)
+
+    // A prop that did change still reaches it.
+    fireEvent.click(screen.getByText('Open full log'))
+    expect(screen.getByTestId('navigator-full-log')).toHaveTextContent('open')
   })
 
   /**

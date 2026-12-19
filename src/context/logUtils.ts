@@ -414,9 +414,28 @@ export function normalizeStoredEntry(entry: Partial<LogEntry>, fallbackStatus: s
   }
 }
 
+const PARSED_TIMESTAMP_CACHE_LIMIT = 20_000
+// shortcut: emptied wholesale at the cap rather than LRU; upgrade if a session ever holds more distinct timestamps.
+const parsedTimestamps = new Map<string, number>()
+
+/**
+ * `Date.parse`, once per distinct string. Log sorts compare O(n log n) times on every
+ * streamed line, and the same few thousand timestamps were being re-parsed each time.
+ */
+function parseLogTimestamp(value?: string): number {
+  if (!value) return Number.NaN
+  let parsed = parsedTimestamps.get(value)
+  if (parsed === undefined) {
+    parsed = Date.parse(value)
+    if (parsedTimestamps.size >= PARSED_TIMESTAMP_CACHE_LIMIT) parsedTimestamps.clear()
+    parsedTimestamps.set(value, parsed)
+  }
+  return parsed
+}
+
 export function compareTimestamps(a?: string, b?: string): number {
-  const at = a ? Date.parse(a) : Number.NaN
-  const bt = b ? Date.parse(b) : Number.NaN
+  const at = parseLogTimestamp(a)
+  const bt = parseLogTimestamp(b)
   if (Number.isNaN(at) && Number.isNaN(bt)) return 0
   if (Number.isNaN(at)) return 1
   if (Number.isNaN(bt)) return -1
@@ -430,8 +449,8 @@ export function compareLogEntriesByTimestamp(a: LogEntry, b: LogEntry): number {
 }
 
 function timestampDistanceMs(a?: string, b?: string): number | null {
-  const at = a ? Date.parse(a) : Number.NaN
-  const bt = b ? Date.parse(b) : Number.NaN
+  const at = parseLogTimestamp(a)
+  const bt = parseLogTimestamp(b)
   if (Number.isNaN(at) || Number.isNaN(bt)) return null
   return Math.abs(at - bt)
 }

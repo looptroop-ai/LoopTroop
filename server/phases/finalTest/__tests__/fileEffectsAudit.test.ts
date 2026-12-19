@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { writeFileSync, mkdirSync } from 'node:fs'
+import { writeFileSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { runGitSync, type RunCommandResult } from '../../../git/runCommand'
+import { withCommandLogging } from '../../../log/commandLogger'
 import { makeTempDir, pinGitLineEndings, removeTempDir } from '../../../test/tempDir'
 import {
   buildFinalTestFileEffectsAudit,
@@ -9,6 +11,11 @@ import {
   restoreTrackedFinalTestLocalFiles,
   type FinalTestDirtyFile,
 } from '../fileEffectsAudit'
+
+vi.mock('../../../git/runCommand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../git/runCommand')>()
+  return { ...actual, runGitSync: vi.fn(actual.runGitSync) }
+})
 
 function dirtyFile(path: string, overrides: Partial<FinalTestDirtyFile> = {}): FinalTestDirtyFile {
   return {
@@ -262,5 +269,129 @@ describe('buildFinalTestFileEffectsAudit', () => {
     expect(audit.status).toBe('passed')
     expect(audit.producedByFinalTesting).toEqual([])
     expect(audit.resolvedEffects).toEqual([])
+  })
+})
+
+describe('captureFinalTestDirtyFiles content signatures', () => {
+  function initRepo(prefix: string): string {
+    const repo = makeTempDir(prefix)
+    spawnSync('git', ['init', '-q', repo])
+    pinGitLineEndings(repo)
+    spawnSync('git', ['-C', repo, 'config', 'user.name', 'Test'])
+    spawnSync('git', ['-C', repo, 'config', 'user.email', 'test@example.com'])
+    return repo
+  }
+
+  /** The per-file contract: what one `git hash-object --no-filters -- <path>` reports. */
+  function perFileSignature(worktreePath: string, path: string): string | null {
+    const result = spawnSync('git', ['hash-object', '--no-filters', '--', path], { cwd: worktreePath, encoding: 'utf8' })
+    return result.status === 0 ? result.stdout.trim() || null : null
+  }
+
+  function hashObjectCalls(): string[][] {
+    return vi.mocked(runGitSync).mock.calls.map(([, args]) => args).filter((args) => args[0] === 'hash-object')
+  }
+
+  function captureInCommandLogScope(worktreePath: string): { files: FinalTestDirtyFile[]; logged: string[] } {
+    const logged: string[] = []
+    const files = withCommandLogging(
+      '1:T-1',
+      'T-1',
+      'RUNNING_FINAL_TEST',
+      () => captureFinalTestDirtyFiles(worktreePath),
+      (_phase, _type, content) => { logged.push(content) },
+    )
+    return { files, logged }
+  }
+
+  it('hashes regular files in one process and gets the per-file signatures', () => {
+    const repo = initRepo('final-test-signatures-')
+    try {
+      writeFileSync(join(repo, '.gitattributes'), '*.txt text eol=crlf\n')
+      writeFileSync(join(repo, 'tracked.txt'), 'committed\n')
+      writeFileSync(join(repo, 'deleted.txt'), 'removed later\n')
+      spawnSync('git', ['-C', repo, 'add', '.'])
+      spawnSync('git', ['-C', repo, 'commit', '-qm', 'fixture'])
+      writeFileSync(join(repo, 'tracked.txt'), 'changed\r\nwith CRLF\r\n')
+      rmSync(join(repo, 'deleted.txt'))
+      mkdirSync(join(repo, 'dir'))
+      writeFileSync(join(repo, 'dir', 'nested file.txt'), 'nested\n')
+      const perFilePaths = ['deleted.txt']
+      if (process.platform !== 'win32') {
+        symlinkSync('tracked.txt', join(repo, 'link'))
+        symlinkSync('missing-target', join(repo, 'dangling'))
+        writeFileSync(join(repo, '"quoted.txt'), 'quoted\n')
+        writeFileSync(join(repo, 'line\nbreak.txt'), 'newline\n')
+        perFilePaths.push('dangling', 'line\nbreak.txt')
+      }
+
+      vi.mocked(runGitSync).mockClear()
+      const batched = captureFinalTestDirtyFiles(repo)
+      const batchedCalls = hashObjectCalls()
+      vi.mocked(runGitSync).mockClear()
+      const { files: perFile, logged } = captureInCommandLogScope(repo)
+
+      expect(batched).toEqual(perFile)
+      for (const file of batched) expect(file.contentSignature).toBe(perFileSignature(repo, file.path))
+      expect(batched.find((file) => file.path === 'deleted.txt')?.contentSignature).toBeNull()
+      expect(batched.find((file) => file.path === 'tracked.txt')?.contentSignature).toMatch(/^[0-9a-f]{40,64}$/)
+      expect(batchedCalls[0]).toEqual(['hash-object', '--no-filters', '--stdin-paths'])
+      expect(batchedCalls.slice(1).map((args) => args.at(-1)).sort()).toEqual(perFilePaths.sort())
+      // Inside a command-log scope every file keeps its own call and its own [CMD] line.
+      expect(hashObjectCalls()).toEqual(perFile.map((file) => ['hash-object', '--no-filters', '--', file.path]))
+      expect(logged.filter((line) => line.includes('hash-object'))).toHaveLength(perFile.length)
+    } finally {
+      removeTempDir(repo)
+    }
+  })
+
+  it('opens the file a per-file call opens when the worktree path is a subdirectory', () => {
+    const repo = initRepo('final-test-signature-subdir-')
+    try {
+      mkdirSync(join(repo, 'sub', 'sub'), { recursive: true })
+      writeFileSync(join(repo, 'sub', 'x.txt'), 'outer\n')
+      writeFileSync(join(repo, 'sub', 'sub', 'x.txt'), 'inner\n')
+      const worktreePath = join(repo, 'sub')
+
+      vi.mocked(runGitSync).mockClear()
+      const batched = captureFinalTestDirtyFiles(worktreePath)
+
+      expect(hashObjectCalls()).toContainEqual(['hash-object', '--no-filters', '--stdin-paths'])
+      // Status names `sub/x.txt` from the top level, but a file argument resolves from the cwd.
+      expect(batched.find((file) => file.path === 'sub/x.txt')?.contentSignature)
+        .toBe(perFileSignature(worktreePath, 'sub/x.txt'))
+      expect(batched).toEqual(captureInCommandLogScope(worktreePath).files)
+    } finally {
+      removeTempDir(repo)
+    }
+  })
+
+  it.each([
+    ['fails', (result: RunCommandResult) => ({ ...result, ok: false, status: 128, stdout: '', errorDetail: 'fatal' })],
+    ['is a line short', (result: RunCommandResult) => ({ ...result, stdout: result.stdout.split('\n').slice(1).join('\n') })],
+    ['is not one object id per line', (result: RunCommandResult) => ({ ...result, stdout: result.stdout.replaceAll('\n', '\r\n') })],
+  ])('hashes every file on its own when the batch %s', async (_outcome, tamper) => {
+    const actual = await vi.importActual<typeof import('../../../git/runCommand')>('../../../git/runCommand')
+    const repo = initRepo('final-test-signature-fallback-')
+    vi.mocked(runGitSync).mockImplementation((path, args, options) => {
+      const result = actual.runGitSync(path, args, options)
+      return args.includes('--stdin-paths') ? tamper(result) : result
+    })
+    try {
+      const names = ['a.txt', 'b.txt', 'c.txt']
+      for (const name of names) writeFileSync(join(repo, name), `${name}\n`)
+
+      vi.mocked(runGitSync).mockClear()
+      const files = captureFinalTestDirtyFiles(repo)
+
+      expect(files.map((file) => file.contentSignature)).toEqual(names.map((name) => perFileSignature(repo, name)))
+      expect(hashObjectCalls()).toEqual([
+        ['hash-object', '--no-filters', '--stdin-paths'],
+        ...names.map((name) => ['hash-object', '--no-filters', '--', name]),
+      ])
+    } finally {
+      vi.mocked(runGitSync).mockImplementation(actual.runGitSync)
+      removeTempDir(repo)
+    }
   })
 })

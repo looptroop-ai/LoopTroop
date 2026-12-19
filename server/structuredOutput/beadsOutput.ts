@@ -518,6 +518,7 @@ export function normalizeBeadRefinementOutput(
   const usedBeforeIds = new Set<string>()
   const usedAfterIds = new Set<string>()
   const validatedChanges: RefinementChange[] = []
+  const losingBeadsByDraftIndex = new Map<number, BeadSubset[] | null>()
 
   // Step 4: Canonicalize, validate, and filter changes
   for (const [index, change] of rawChanges.entries()) {
@@ -579,7 +580,7 @@ export function normalizeBeadRefinementOutput(
         repairWarnings.push(`Cleared out-of-range beads refinement inspiration at index ${index} because alternative draft ${draftNumber} does not exist.`)
       } else {
         // Hydrate with losing draft memberId and optionally enrich item
-        const enrichedItem = enrichInspirationFromLosingDraft(inspiration, losingDraft)
+        const enrichedItem = enrichInspirationFromLosingDraft(inspiration, losingDraft, losingBeadsByDraftIndex)
         inspiration = {
           ...inspiration,
           memberId: losingDraft.memberId,
@@ -637,13 +638,19 @@ export function normalizeBeadRefinementOutput(
 function enrichInspirationFromLosingDraft(
   inspiration: NonNullable<RefinementChange['inspiration']>,
   losingDraft: { memberId: string; content?: string },
+  losingBeadsByDraftIndex: Map<number, BeadSubset[] | null>,
 ): RefinementChangeItem | null {
   if (!losingDraft.content || !inspiration.item) return null
 
-  const losingResult = normalizeBeadSubsetYamlOutput(losingDraft.content)
-  if (!losingResult.ok) return null
+  // One parse per draft is enough: the beads are only read below, never changed.
+  let losingBeads = losingBeadsByDraftIndex.get(inspiration.draftIndex)
+  if (losingBeads === undefined) {
+    const losingResult = normalizeBeadSubsetYamlOutput(losingDraft.content)
+    losingBeads = losingResult.ok ? losingResult.value : null
+    losingBeadsByDraftIndex.set(inspiration.draftIndex, losingBeads)
+  }
+  if (!losingBeads) return null
 
-  const losingBeads: BeadSubset[] = losingResult.value
   const inspirationId = inspiration.item.id
   const inspirationLabel = inspiration.item.label?.toLowerCase().trim()
 

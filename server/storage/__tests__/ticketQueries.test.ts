@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { createInitializedTestTicket, createTestRepoManager, resetTestDb } from '../../test/integration'
 import { writeJsonl } from '../../io/jsonl'
 import { createTicket, ensureActivePhaseAttempt, upsertLatestPhaseArtifact, getTicketByRef, getTicketContext, getTicketPaths, listNonTerminalTicketRefs, listTicketRefs, listTickets, listWaitingPullRequestTicketRefs, readTicketFile, resolveTicketContainedPath } from '../tickets'
-import { DISPLAY_ONLY_MOCK_BRANCH_NAME, parseTicketRef, resolveReviewCutoffStatus } from '../ticketQueries'
+import { DISPLAY_ONLY_MOCK_BRANCH_NAME, getTicketIdContext, parseTicketRef, resolveReviewCutoffStatus } from '../ticketQueries'
 import { opencodeSessions, phaseArtifacts, questionWaits, ticketErrorOccurrences, ticketStatusHistory, tickets } from '../../db/schema'
 import { canRetryWithExtraNote } from '../../workflow/retryNotes'
 import { recoverTicketRuntimeArtifacts } from '../../startup'
@@ -473,6 +473,59 @@ describe('runtime Manual QA bead origin projection', () => {
       expect(warning).toHaveBeenCalledWith(expect.stringContaining(broken.ticket.externalId))
     } finally {
       warning.mockRestore()
+    }
+  })
+
+  it('classifies each runtime bead target on every read and sees a link swapped in between', async () => {
+    const setup = await createInitializedTestTicket(runtimeRepoManager, { title: 'Runtime bead targets' })
+    const outside = join(setup.paths.projectRoot, 'outside-targets')
+    mkdirSync(outside, { recursive: true })
+    mkdirSync(join(setup.paths.worktreePath, 'swapped'), { recursive: true })
+    symlinkSync(outside, join(setup.paths.worktreePath, 'linked'), 'junction')
+    writeJsonl(setup.paths.beadsPath, [
+      { id: 'first', status: 'pending', targetFiles: ['linked/a.ts', 'src/a.ts', 'swapped/a.ts'] },
+      { id: 'second', status: 'pending', targetFiles: ['src/b.ts', 'linked/nested/b.ts', '/outside/b.ts'] },
+    ])
+    const externalTargets = () => getTicketByRef(setup.ticket.id)?.runtime.beads.map((bead) => bead.externalTargetFiles)
+
+    expect(externalTargets()).toEqual([['linked/a.ts'], ['linked/nested/b.ts', '/outside/b.ts']])
+    rmSync(join(setup.paths.worktreePath, 'swapped'), { recursive: true })
+    symlinkSync(outside, join(setup.paths.worktreePath, 'swapped'), 'junction')
+    expect(externalTargets()).toEqual([['linked/a.ts', 'swapped/a.ts'], ['linked/nested/b.ts', '/outside/b.ts']])
+  })
+
+  it('reads the previous status and the iteration cap from the same workflow snapshot', async () => {
+    const setup = await createInitializedTestTicket(runtimeRepoManager, { title: 'Snapshot fields' })
+    const context = getTicketContext(setup.ticket.id)!
+    const setSnapshot = (xstateSnapshot: string) => context.projectDb.update(tickets)
+      .set({ status: 'BLOCKED_ERROR', xstateSnapshot })
+      .where(eq(tickets.id, context.localTicketId))
+      .run()
+
+    setSnapshot('{not json')
+    const fallback = getTicketByRef(setup.ticket.id)!
+    expect(fallback.previousStatus).toBeNull()
+    const maxIterations = fallback.runtime.maxIterations! + 4
+    setSnapshot(JSON.stringify({ context: { previousStatus: 'CODING', maxIterations } }))
+    expect(getTicketByRef(setup.ticket.id)).toMatchObject({
+      previousStatus: 'CODING',
+      runtime: { maxIterations, maxIterationsPerBead: maxIterations },
+    })
+  })
+
+  it('finds a ticket by id lookup exactly when the full ticket context finds it', async () => {
+    const setup = await createInitializedTestTicket(runtimeRepoManager, { title: 'Narrow lookup' })
+    const full = getTicketContext(setup.ticket.id)!
+    expect(getTicketIdContext(setup.ticket.id)).toStrictEqual({
+      ticketRef: full.ticketRef,
+      projectRoot: full.projectRoot,
+      localTicketId: full.localTicketId,
+      projectDb: full.projectDb,
+    })
+    const { projectId, externalId } = parseTicketRef(setup.ticket.id)!
+    for (const ref of ['not-a-ref', `0:${externalId}`, `${projectId + 1000}:${externalId}`, `${projectId}:MISSING-1`]) {
+      expect(getTicketContext(ref), ref).toBeUndefined()
+      expect(getTicketIdContext(ref), ref).toBeUndefined()
     }
   })
 

@@ -164,6 +164,47 @@ describe('bead refinement cross-validation', () => {
     expect(result.repairWarnings.join('\n')).toContain('Synthesized omitted beads refinement removed change')
   })
 
+  it('enriches every inspired change that shares a losing draft, parsed or not', () => {
+    const modified = (id: string, title: string, inspiration: unknown) => ({
+      type: 'modified',
+      item_type: 'bead',
+      before: { id, title },
+      after: { id, title },
+      inspiration,
+    })
+    const winner = document([
+      bead('first', 'First work', 'First original.'),
+      bead('second', 'Second work', 'Second original.'),
+      bead('third', 'Third work', 'Third original.'),
+      bead('fourth', 'Fourth work', 'Fourth original.'),
+    ])
+    const refined = document([
+      bead('first', 'First work', 'First revised.'),
+      bead('second', 'Second work', 'Second revised.'),
+      bead('third', 'Third work', 'Third revised.'),
+      bead('fourth', 'Fourth work', 'Fourth revised.'),
+    ], [
+      modified('first', 'First work', { alternative_draft: 1, item: { id: 'source-a', title: 'Renamed by the model' } }),
+      modified('second', 'Second work', { alternative_draft: 1, item: { id: 'unknown', title: 'Source B' } }),
+      modified('third', 'Third work', { alternative_draft: 2, item: { id: 'kept', title: 'Kept as written' } }),
+      modified('fourth', 'Fourth work', { alternative_draft: 2, item: { id: 'also-kept', title: 'Also kept' } }),
+    ])
+
+    const result = normalizeBeadRefinementOutput(refined, winner, [
+      { memberId: TEST.councilMembers[0], content: document([bead('source-a', 'Source A', 'A detail.'), bead('source-b', 'Source B', 'B detail.')]) },
+      { memberId: TEST.councilMembers[1], content: '{}' },
+    ])
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.changes.map(({ inspiration }) => inspiration)).toEqual([
+      { draftIndex: 0, memberId: TEST.councilMembers[0], item: { id: 'source-a', label: 'Source A', detail: 'A detail.' } },
+      { draftIndex: 0, memberId: TEST.councilMembers[0], item: { id: 'source-b', label: 'Source B', detail: 'B detail.' } },
+      { draftIndex: 1, memberId: TEST.councilMembers[1], item: { id: 'kept', label: 'Kept as written' } },
+      { draftIndex: 1, memberId: TEST.councilMembers[1], item: { id: 'also-kept', label: 'Also kept' } },
+    ])
+  })
+
   it('rejects malformed refined output and an unparseable winner before publishing changes', () => {
     const valid = document([bead('current', 'Current work', 'Current detail.')])
 

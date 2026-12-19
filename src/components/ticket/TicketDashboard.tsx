@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { memo, useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useSaveTicketUIState, useTicket } from '@/hooks/useTickets'
 import { useSSE, type SSEConnectionState } from '@/hooks/useSSE'
 import { useUI } from '@/context/useUI'
@@ -31,6 +31,9 @@ import { useRecoveryAutoReload } from '@/hooks/useRecoveryAutoReload'
 import { isEscapeClaimedByNestedOverlay } from '@/lib/overlays'
 import { useAttentionAck } from '@/hooks/useAttentionAck'
 import { useDialogFocus } from '@/hooks/useDialogFocus'
+
+// Its desktop props are primitives, the memoised ticket and stable callbacks, and nothing under it reads the clock, so a divider drag or an unchanged poll skips it.
+const MemoizedNavigatorPanel = memo(NavigatorPanel)
 
 function toDebugJson(data: Record<string, unknown>) {
   if (import.meta.env.PROD) return '[debug]'
@@ -744,7 +747,7 @@ export function TicketDashboard() {
               style={{ width: navWidth }}
               data-testid="ticket-navigator-pane"
             >
-              <NavigatorPanel
+              <MemoizedNavigatorPanel
                 ticketId={renderTicket.id}
                 ticket={renderTicket}
                 currentStatus={currentStatus}

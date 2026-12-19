@@ -5,7 +5,8 @@ import type { SQLInputValue } from 'node:sqlite'
 import type { Database, Statement } from '../db/sqliteShim'
 import { getProjectDatabase } from '../db/project'
 import { logSafe } from '../lib/logSafe'
-import { getTicketContext, getTicketStorageContext } from '../storage/tickets'
+import { getTicketStorageContext } from '../storage/tickets'
+import { getTicketIdContext } from '../storage/ticketQueries'
 import { getTicketAiLogPath, getTicketDebugLogPath, getTicketExecutionLogPath } from '../storage/paths'
 import { extractLogFingerprint } from '@shared/logIdentity'
 import { getLogModelId, isAiLogEntry } from '@shared/logClassification'
@@ -26,6 +27,7 @@ interface ProjectionRow {
   ordinal: number
   entry_json: string
   mirror_occurrence: number
+  byte_offset: number
 }
 
 interface ProjectionCursor {
@@ -45,7 +47,7 @@ interface ProjectionStatements {
 }
 
 interface ProjectionStorage {
-  context: NonNullable<ReturnType<typeof getTicketContext>>
+  context: NonNullable<ReturnType<typeof getTicketIdContext>>
   sqlite: Database
   statements: ProjectionStatements
 }
@@ -61,7 +63,7 @@ function prepareProjectionStatements(sqlite: Database): ProjectionStatements {
   const cached = projectionStatements.get(sqlite)
   if (cached) return cached
   const statements: ProjectionStatements = {
-    selectEntry: sqlite.prepare(`SELECT identity, ordinal, entry_json, mirror_occurrence FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND identity = ?`),
+    selectEntry: sqlite.prepare(`SELECT identity, ordinal, entry_json, mirror_occurrence, byte_offset FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND identity = ?`),
     countMirrors: sqlite.prepare(`SELECT COUNT(*) AS count FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND mirror_key = ?`),
     upsertEntry: sqlite.prepare(`
       INSERT INTO execution_log_projection (
@@ -100,7 +102,7 @@ function prepareProjectionStatements(sqlite: Database): ProjectionStatements {
 }
 
 function ensureProjectionSchema(ticketId: string): ProjectionStorage | null {
-  const context = getTicketContext(ticketId)
+  const context = getTicketIdContext(ticketId)
   if (!context) return null
   const sqlite = getProjectDatabase(context.projectRoot).sqlite
   if (!initializedProjectionDatabases.has(sqlite)) sqlite.exec(`
@@ -308,7 +310,7 @@ function storedEntryColumns(entry: Record<string, unknown>, channel: PersistedLo
   ] as const
 }
 
-function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown, offset: number, length: number, existingStorage?: ProjectionStorage) {
+function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown, offset: number, length: number, existingStorage?: ProjectionStorage, catchUp = false) {
   const storage = existingStorage ?? ensureProjectionSchema(ticketId)
   if (!storage) return
   const entry = normalizePersistedLogEntry(raw)
@@ -316,6 +318,9 @@ function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown
   const { context, statements } = storage
   const identity = identityFor(entry, offset)
   const existing = statements.selectEntry.get(context.localTicketId, channel, identity) as ProjectionRow | undefined
+  // A catch-up can read a line again that a live append already indexed. Merging an older line
+  // over a row that already holds a later one would roll that row back, so the later line stands.
+  if (catchUp && existing && existing.byte_offset > offset) return
   // Merge readable forms: merging stored ones could keep a stale `content` that the
   // newer line left out because it equaled its `message`.
   const canonical = existing ? mergeCanonical(readStoredEntry(existing.entry_json), entry) : entry
@@ -393,10 +398,10 @@ function yieldToEventLoop(): Promise<void> {
 async function readTailCooperatively(
   ticketId: string,
   channel: PersistedLogChannel,
+  filePath: string | null,
   start: number,
   storage: ProjectionStorage,
 ): Promise<number> {
-  const filePath = logPath(ticketId, channel)
   if (!filePath) return 0
   let size: number
   try { size = (await stat(filePath)).size } catch { return 0 }
@@ -408,7 +413,7 @@ async function readTailCooperatively(
   let batch: Array<{ raw: unknown; offset: number; length: number }> = []
   const indexBatch = storage.sqlite.transaction((entries: typeof batch) => {
     for (const entry of entries) {
-      indexEntry(ticketId, channel, entry.raw, entry.offset, entry.length, storage)
+      indexEntry(ticketId, channel, entry.raw, entry.offset, entry.length, storage, true)
     }
   })
   const flushBatch = () => {
@@ -464,7 +469,8 @@ async function performLogProjectionCatchUp(ticketId: string) {
       statements.deleteChannel.run(context.localTicketId, channel)
       statements.setCursor.run(context.localTicketId, channel, 0)
     }
-    const indexedOffset = await readTailCooperatively(ticketId, channel, start > size ? 0 : start, storage)
+    // Resolved above with no await in between, so a second resolution would see the same state.
+    const indexedOffset = await readTailCooperatively(ticketId, channel, path, start > size ? 0 : start, storage)
     statements.advanceCursor.run(context.localTicketId, channel, indexedOffset)
   }
 }

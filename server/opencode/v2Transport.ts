@@ -192,10 +192,13 @@ function observeNativeToolInput(
   const key = nativeToolCallKey(sessionId, messageId, callId);
   const context = state.toolCalls.get(key) ?? { inputComplete: false };
 
+  // The streamed text is only a fallback until the input is known: dropped once consumed, so a
+  // subscription does not keep every call's input twice, and reset when an input restarts.
   if (type === "session.tool.input.started") {
     context.toolName = stringValue(data.name) ?? context.toolName;
     context.input = undefined;
     context.inputComplete = false;
+    state.toolInputText.delete(key);
   } else if (type === "session.tool.input.delta") {
     const delta = stringValue(data.delta);
     if (delta !== undefined) {
@@ -208,6 +211,7 @@ function observeNativeToolInput(
     if (input) {
       context.input = input;
       context.inputComplete = true;
+      state.toolInputText.delete(key);
     }
   } else if (type === "session.tool.called") {
     const input = parseNativeToolInput(data.input) ??
@@ -217,6 +221,7 @@ function observeNativeToolInput(
       context.inputComplete = true;
     }
     context.toolName = stringValue(data.name) ?? context.toolName;
+    state.toolInputText.delete(key);
   }
 
   state.toolCalls.set(key, context);

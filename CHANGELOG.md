@@ -17,12 +17,14 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The weekly install check reports a version still waiting in Chocolatey's moderation queue as not run instead of failing.
 - Release and install-check failure issues close themselves once the failure is fixed: after a successful "Re-run failed jobs", or when a newer release passes every channel.
 - Live log views and artifact panels do less work per streamed line, so the ticket workspace stays responsive while models write.
+- Database queries are faster: compiled statements are reused instead of being rebuilt on every query.
 
 ### Performance
 
 - Each log scope is now filtered and sorted once per update and shared by every panel that reads it, instead of once per panel on every streamed line.
 - Log timestamps are parsed once per distinct value; log sorts used to re-parse the same timestamps on every comparison.
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
+- Database queries reuse compiled SQLite statements (up to 256 per connection) instead of compiling every query again, roughly a third of the cost per query on board refreshes, ticket polls and log writes.
 
 ### Changed
 

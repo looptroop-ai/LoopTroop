@@ -60,6 +60,48 @@ describe.concurrent('collectStructuredCandidates', () => {
       topLevelHints: ['answer'],
     })).toContain('answer: 4\nnext: true')
   })
+
+  it('orders fenced, tagged, top-level, and glued candidates the same on every call', () => {
+    const content = [
+      'Intro without a colon',
+      'Here is the payload answer: 1 and status: ok',
+      '```yaml',
+      'answer: 2',
+      '```',
+      '<result>answer: 3</result>',
+      'status: done',
+    ].join('\n')
+    const options = { tags: ['result'], topLevelHints: ['answer', ' status ', ''] }
+    const expected = [
+      content,
+      'answer: 2',
+      'answer: 3',
+      'answer: 2\n```\n<result>answer: 3</result>\nstatus: done',
+      'answer: 1 and status: ok\n```yaml\nanswer: 2\n```\n<result>answer: 3</result>\nstatus: done',
+      'status: ok\n```yaml\nanswer: 2\n```\n<result>answer: 3</result>\nstatus: done',
+    ]
+
+    expect(collectStructuredCandidates(content, options)).toEqual(expected)
+    expect(collectStructuredCandidates(content, options)).toEqual(expected)
+  })
+
+  it('adds candidates found only after transcript prefixes are stripped', () => {
+    const content = [
+      '[assistant] Summary first: answer: 1',
+      '[assistant][tool] answer: 2',
+      'no colon here',
+      'note -- answer: 3',
+    ].join('\n')
+
+    expect(collectStructuredCandidates(content, { topLevelHints: ['answer'] })).toEqual([
+      content,
+      'Summary first: answer: 1\nanswer: 2\nno colon here\nnote -- answer: 3',
+      'answer: 1\n[assistant][tool] answer: 2\nno colon here\nnote -- answer: 3',
+      'answer: 2\nno colon here\nnote -- answer: 3',
+      'answer: 3',
+      'answer: 1\nanswer: 2\nno colon here\nnote -- answer: 3',
+    ])
+  })
 })
 
 describe.concurrent('structured output normalization helpers', () => {
@@ -197,6 +239,16 @@ describe.concurrent('parseYamlOrJsonCandidate', () => {
     ],
   ] as const)('recovers %s without changing the visible field values', (_caseName, content, expected) => {
     expect(parseYamlOrJsonCandidate(content)).toEqual(expected)
+  })
+
+  it('rejects an unrepairable fenced candidate with the error its unfenced body gets', () => {
+    const body = 'key: [unclosed\nother: value'
+    const error = 'deficient indentation (2:1)\n\n 1 | key: [unclosed\n 2 | other: value\n-----^'
+    const repairWarnings: string[] = []
+
+    expect(() => parseYamlOrJsonCandidate(body)).toThrow(error)
+    expect(() => parseYamlOrJsonCandidate(`\`\`\`yaml\n${body}\n\`\`\``, { repairWarnings })).toThrow(error)
+    expect(repairWarnings).toEqual([])
   })
 
   it.each([

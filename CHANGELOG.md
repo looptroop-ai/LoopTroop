@@ -19,6 +19,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Live log views and artifact panels do less work per streamed line, so the ticket workspace stays responsive while models write.
 - Database queries are faster: compiled statements are reused, ticket status history and question waits are indexed, and per-log-line lookups no longer load whole ticket rows.
 - Commands that print a lot, like `npm install` or a test run, no longer stall the server while their output is collected.
+- Checking PRDs and execution setup plans no longer probes the host shell for every story and command, which took seconds on WSL.
 
 ### Performance
 
@@ -36,6 +37,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Final-test and Manual QA workspace checks hash dirty files with one `git hash-object` process instead of one per file whenever no command log is being written (300 untracked files took about 3 s on WSL). Inside a logged command scope every file keeps its own call and `[CMD]` line.
 - Command output collection keeps a running byte count instead of measuring everything collected so far on every chunk. A megabyte of output in 200-byte chunks used to block the server for about 2.6 s; it now takes about 12 ms.
 - Command logs normalize each output stream once instead of two or three times (a 5 MB `git status` entry: 39 ms to 15 ms), and git and gh runs copy the process environment once per spawn instead of two to five times.
+- PRD and execution-setup validation detects the host shell only for legacy command text, at most once per call, instead of once per user story and setup command (a 20-story PRD on WSL: about 2 s to 10 ms).
+- Structured-output parsing scans each candidate source once, builds its hint patterns once per call, skips lines without a colon in glued-hint and inline-key repairs, no longer re-parses YAML that has already failed, and parses each losing bead draft once per refinement instead of once per inspired change.
 
 ### Changed
 

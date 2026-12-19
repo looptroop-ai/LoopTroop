@@ -21,6 +21,7 @@ import { takeRefinementChanges } from './refinementChanges'
 import { buildStructuredOutputFailure, createStructuredCandidateFailureTracker } from './failure'
 import { z } from 'zod'
 import { normalizeCommandSpec, type CommandSpec, type CommandSpecRepairOptions } from '@shared/commandSpec'
+import type { HostContext } from '@shared/hostContext'
 import { detectHostContext } from '../lib/hostContext'
 
 const PRD_NESTED_MAPPING_CHILDREN = {
@@ -72,13 +73,14 @@ function normalizeVerification(
   const verification = getNestedRecord(record, ['verification'])
   const rawCommands = getValueByAliases(verification, ['required_commands', 'requiredcommands', 'commands'])
   const commands = Array.isArray(rawCommands) ? rawCommands : []
-  const host = detectHostContext()
+  let host: HostContext | undefined
+  const getHost = () => (host ??= detectHostContext())
   return {
     required_commands: commands.map((value, index) => {
       const field = `${location} verification.required_commands[${index}]`
       let normalized: ReturnType<typeof normalizeCommandSpec>
       try {
-        normalized = normalizeCommandSpec(value, host, commandOptions)
+        normalized = normalizeCommandSpec(value, getHost, commandOptions)
       } catch (error) {
         // A bare Zod path ("shell") does not tell a retrying model which command to fix.
         if (error instanceof z.ZodError) throw new Error(`${field} is not a valid command:\n${z.prettifyError(error)}`, { cause: error })

@@ -27,6 +27,7 @@ interface ProjectionRow {
   ordinal: number
   entry_json: string
   mirror_occurrence: number
+  byte_offset: number
 }
 
 interface ProjectionCursor {
@@ -62,7 +63,7 @@ function prepareProjectionStatements(sqlite: Database): ProjectionStatements {
   const cached = projectionStatements.get(sqlite)
   if (cached) return cached
   const statements: ProjectionStatements = {
-    selectEntry: sqlite.prepare(`SELECT identity, ordinal, entry_json, mirror_occurrence FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND identity = ?`),
+    selectEntry: sqlite.prepare(`SELECT identity, ordinal, entry_json, mirror_occurrence, byte_offset FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND identity = ?`),
     countMirrors: sqlite.prepare(`SELECT COUNT(*) AS count FROM execution_log_projection WHERE ticket_id = ? AND channel = ? AND mirror_key = ?`),
     upsertEntry: sqlite.prepare(`
       INSERT INTO execution_log_projection (
@@ -309,7 +310,7 @@ function storedEntryColumns(entry: Record<string, unknown>, channel: PersistedLo
   ] as const
 }
 
-function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown, offset: number, length: number, existingStorage?: ProjectionStorage) {
+function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown, offset: number, length: number, existingStorage?: ProjectionStorage, catchUp = false) {
   const storage = existingStorage ?? ensureProjectionSchema(ticketId)
   if (!storage) return
   const entry = normalizePersistedLogEntry(raw)
@@ -317,6 +318,9 @@ function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown
   const { context, statements } = storage
   const identity = identityFor(entry, offset)
   const existing = statements.selectEntry.get(context.localTicketId, channel, identity) as ProjectionRow | undefined
+  // A catch-up can read a line again that a live append already indexed. Merging an older line
+  // over a row that already holds a later one would roll that row back, so the later line stands.
+  if (catchUp && existing && existing.byte_offset > offset) return
   // Merge readable forms: merging stored ones could keep a stale `content` that the
   // newer line left out because it equaled its `message`.
   const canonical = existing ? mergeCanonical(readStoredEntry(existing.entry_json), entry) : entry
@@ -349,9 +353,15 @@ function indexEntry(ticketId: string, channel: PersistedLogChannel, raw: unknown
   )
 }
 
-function indexedOffsetOf(storage: ProjectionStorage, channel: PersistedLogChannel): number {
-  const row = storage.statements.selectCursor.get(storage.context.localTicketId, channel) as ProjectionCursor | undefined
-  return row?.indexed_offset ?? 0
+// Live appends whose indexing failed. The next append that succeeds moves the cursor past them
+// (MAX), so a catch-up would never read them again: each read indexes them from the file instead.
+// shortcut: kept in memory, so a restart before the next read still loses them, as it always
+// did; persist them if that window ever matters.
+const failedProjectionAppends = new Map<string, Map<number, number>>()
+const MAX_FAILED_APPENDS_PER_CHANNEL = 10_000
+
+function failedAppendsKey(ticketId: string, channel: PersistedLogChannel): string {
+  return `${ticketId}\0${channel}`
 }
 
 /** Index an append after disk persistence. This is deliberately best-effort: reads catch up any queued tail. */
@@ -361,14 +371,17 @@ export function queueProjectionAppend(ticketId: string, channel: PersistedLogCha
       // One ticket lookup per append: indexEntry takes the storage it would otherwise resolve again.
       const storage = ensureProjectionSchema(ticketId)
       if (!storage) return
-      // Only a line that continues the indexed prefix. One after a line that failed to index, or
-      // one written while a catch-up is still behind it, waits for a catch-up to read it. The
-      // cursor then never steps over a missing line, and no row sits past it, so a log file
-      // deleted or cut below the cursor still resets its channel.
-      if (offset > indexedOffsetOf(storage, channel)) return
-      indexEntry(ticketId, channel, raw, offset, length, storage)
-      storage.statements.advanceCursor.run(storage.context.localTicketId, channel, offset + length)
+      // One transaction: a row never lands without the cursor move that covers it, so a log file
+      // deleted below the cursor always resets its channel.
+      storage.sqlite.transaction(() => {
+        indexEntry(ticketId, channel, raw, offset, length, storage)
+        storage.statements.advanceCursor.run(storage.context.localTicketId, channel, offset + length)
+      })()
     } catch (error) {
+      const key = failedAppendsKey(ticketId, channel)
+      const failed = failedProjectionAppends.get(key) ?? new Map<number, number>()
+      if (failed.size < MAX_FAILED_APPENDS_PER_CHANNEL) failed.set(offset, length)
+      failedProjectionAppends.set(key, failed)
       console.warn(`[logs] projection append deferred for ${logSafe(ticketId)}: ${logSafe(getErrorMessage(error))}`)
     }
   })
@@ -411,17 +424,15 @@ async function readTailCooperatively(
   if (!filePath) return 0
   let size: number
   try { size = (await stat(filePath)).size } catch { return 0 }
-  // Live appends can index lines while the stat runs. Start after them: reading one again could
-  // merge it over a later line of the same entry.
-  let indexedOffset = Math.max(start, indexedOffsetOf(storage, channel))
-  if (indexedOffset >= size) return size
+  if (start >= size) return size
 
   const file = await open(filePath, 'r')
+  let indexedOffset = start
   let carry = Buffer.alloc(0)
   let batch: Array<{ raw: unknown; offset: number; length: number }> = []
   const indexBatch = storage.sqlite.transaction((entries: typeof batch) => {
     for (const entry of entries) {
-      indexEntry(ticketId, channel, entry.raw, entry.offset, entry.length, storage)
+      indexEntry(ticketId, channel, entry.raw, entry.offset, entry.length, storage, true)
     }
   })
   const flushBatch = () => {
@@ -456,19 +467,46 @@ async function readTailCooperatively(
       carry = combined.subarray(cursor)
       storage.statements.advanceCursor.run(storage.context.localTicketId, channel, indexedOffset)
       await yieldToEventLoop()
-      if (indexedOffset + carry.length < size) continue
-      // Lines appended during the read waited for it, since the cursor was behind them. Read them
-      // too, from wherever live appends have taken the cursor since, so live indexing resumes.
-      size = (await file.stat()).size
-      const live = indexedOffsetOf(storage, channel)
-      if (live > indexedOffset) {
-        indexedOffset = live
-        carry = Buffer.alloc(0)
-      }
     }
     return indexedOffset
   } finally {
     await file.close()
+  }
+}
+
+/** Index again the lines whose live indexing failed. One that fails again waits for the next read. */
+async function reindexFailedAppends(ticketId: string, channel: PersistedLogChannel, filePath: string | null, storage: ProjectionStorage) {
+  const key = failedAppendsKey(ticketId, channel)
+  const failed = failedProjectionAppends.get(key)
+  if (!failed) return
+  const file = filePath ? await open(filePath, 'r').catch(() => null) : null
+  if (!file) {
+    // The file is gone, and those lines with it.
+    failedProjectionAppends.delete(key)
+    return
+  }
+  try {
+    for (const [offset, length] of failed) {
+      const buffer = Buffer.alloc(length)
+      const { bytesRead } = await file.read(buffer, 0, length, offset)
+      let raw: unknown
+      try {
+        raw = JSON.parse(buffer.subarray(0, bytesRead).toString('utf8'))
+      } catch {
+        // The file no longer holds that line where it was written: there is nothing to index.
+        failed.delete(offset)
+        continue
+      }
+      try {
+        indexEntry(ticketId, channel, raw, offset, length, storage, true)
+        failed.delete(offset)
+      } catch (error) {
+        console.warn(`[logs] projection re-index deferred for ${logSafe(ticketId)}: ${logSafe(getErrorMessage(error))}`)
+      }
+    }
+  } finally {
+    await file.close()
+    if (failed.size === 0) failedProjectionAppends.delete(key)
   }
 }
 
@@ -485,10 +523,13 @@ async function performLogProjectionCatchUp(ticketId: string) {
     if (start > size) {
       statements.deleteChannel.run(context.localTicketId, channel)
       statements.setCursor.run(context.localTicketId, channel, 0)
+      // Offsets into the old file: the rebuild reads the new one from its start.
+      failedProjectionAppends.delete(failedAppendsKey(ticketId, channel))
     }
     // Resolved above with no await in between, so a second resolution would see the same state.
     const indexedOffset = await readTailCooperatively(ticketId, channel, path, start > size ? 0 : start, storage)
     statements.advanceCursor.run(context.localTicketId, channel, indexedOffset)
+    await reindexFailedAppends(ticketId, channel, path, storage)
   }
 }
 

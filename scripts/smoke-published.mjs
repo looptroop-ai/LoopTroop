@@ -1848,8 +1848,13 @@ async function runChannel(recipe, options) {
       const assetResponse = await fetch(`${baseUrl}${asset}`)
       // Read to the end: an unread body leaves the daemon mid-response, and a
       // daemon before the bounded close waited on that connection forever (#415).
-      await assetResponse.arrayBuffer()
-      check('a referenced asset is served', assetResponse.ok, `${asset} -> ${assetResponse.status}`)
+      // A failed read is this check's failure, not a throw that skips cleanup.
+      const unread = await assetResponse.arrayBuffer().then(() => null, (error) => error)
+      check(
+        'a referenced asset is served',
+        assetResponse.ok && unread === null,
+        unread ? `${asset} -> body: ${unread.message}` : `${asset} -> ${assetResponse.status}`,
+      )
     } else {
       fail('a referenced asset is served', 'no /assets/ reference in the served HTML')
     }

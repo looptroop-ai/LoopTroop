@@ -84,11 +84,23 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
   // so two concurrent start() calls both saw null and both ran the startup
   // sequence, each allocating its own timers.
   let starting: Promise<RuntimeAddress> | null = null
+  // Handlers that have not produced their response yet. Cutting a connection
+  // does not stop its handler, so close() waits for these before its final
+  // command drain, which must still catch any child one of them starts.
+  const pendingHandlers = new Set<Promise<Response>>()
+  const fetch: typeof app.fetch = (request, env, executionCtx) => {
+    const response = app.fetch(request, env, executionCtx)
+    if (!(response instanceof Promise)) return response
+    pendingHandlers.add(response)
+    const settle = (): void => { pendingHandlers.delete(response) }
+    response.then(settle, settle)
+    return response
+  }
 
   function listen(port: number, hostname: string): Promise<RuntimeAddress> {
     return new Promise<RuntimeAddress>((resolveAddress, rejectAddress) => {
       try {
-        const server = serve({ fetch: app.fetch, port, hostname }, (info: AddressInfo) => {
+        const server = serve({ fetch, port, hostname }, (info: AddressInfo) => {
           resolveAddress({ port: info.port, hostname })
         })
         handle = server
@@ -253,6 +265,8 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
       } finally {
         clearTimeout(cutConnections)
       }
+      // No connection is left to admit a request, so this set is final.
+      await Promise.allSettled(pendingHandlers)
       // A request already admitted before the listener closed may start one
       // last child while its handler unwinds; drain that generation only after
       // the listener and poller have both stopped admitting work.

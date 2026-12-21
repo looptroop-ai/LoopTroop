@@ -1845,10 +1845,11 @@ async function runChannel(recipe, options) {
     const html = root.ok ? await root.text() : ''
     const asset = html.match(/(?:src|href)="(\/assets\/[^"]+)"/)?.[1]
     if (asset) {
-      const assetResponse = await fetch(`${baseUrl}${asset}`)
+      const assetResponse = await fetch(`${baseUrl}${asset}`, { signal: AbortSignal.timeout(30_000) })
       // Read to the end: an unread body leaves the daemon mid-response, and a
       // daemon before the bounded close waited on that connection forever (#415).
-      // A failed read is this check's failure, not a throw that skips cleanup.
+      // A failed or stalled read is this check's failure, not a throw or a hang
+      // that skips cleanup.
       const unread = await assetResponse.arrayBuffer().then(() => null, (error) => error)
       check(
         'a referenced asset is served',

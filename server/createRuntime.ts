@@ -13,6 +13,9 @@ import { resetOpenCodeAdapter } from './opencode/factory'
 import { startMergePoller } from './workflow/mergePoller'
 import { stopActiveCommands } from './git/runCommand'
 
+/** How long `close()` lets in-flight responses finish before cutting their connections. */
+export const SERVER_CLOSE_GRACE_MS = 3_000
+
 export interface RuntimeConfig extends CreateAppOptions {
   /** Overrides the resolved settings. Use 0 to let the OS assign a free port. */
   port?: number
@@ -81,11 +84,23 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
   // so two concurrent start() calls both saw null and both ran the startup
   // sequence, each allocating its own timers.
   let starting: Promise<RuntimeAddress> | null = null
+  // Handlers that have not produced their response yet. Cutting a connection
+  // does not stop its handler, so close() waits for these before its final
+  // command drain, which must still catch any child one of them starts.
+  const pendingHandlers = new Set<Promise<Response>>()
+  const fetch: typeof app.fetch = (request, env, executionCtx) => {
+    const response = app.fetch(request, env, executionCtx)
+    if (!(response instanceof Promise)) return response
+    pendingHandlers.add(response)
+    const settle = (): void => { pendingHandlers.delete(response) }
+    response.then(settle, settle)
+    return response
+  }
 
   function listen(port: number, hostname: string): Promise<RuntimeAddress> {
     return new Promise<RuntimeAddress>((resolveAddress, rejectAddress) => {
       try {
-        const server = serve({ fetch: app.fetch, port, hostname }, (info: AddressInfo) => {
+        const server = serve({ fetch, port, hostname }, (info: AddressInfo) => {
           resolveAddress({ port: info.port, hostname })
         })
         handle = server
@@ -207,9 +222,9 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
     if (closing) return closing
     const shutdown = (async () => {
       if (starting) await starting.catch(() => undefined)
+      const currentHandle = handle
       let serverClosed: Promise<void> | undefined
-      if (handle && typeof handle.close === 'function') {
-        const currentHandle = handle
+      if (currentHandle && typeof currentHandle.close === 'function') {
         serverClosed = new Promise<void>((resolveClose) => {
           try {
             currentHandle.close(() => resolveClose())
@@ -238,7 +253,20 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
         stopError = error
       }
       await pollerStopped
-      await serverClosed
+      // `server.close()` waits for every open connection, and a client that
+      // stopped reading a streamed file holds one open forever (#415). The work
+      // this runtime owns has drained by now, so in-flight responses get a
+      // grace period and whatever is still open after it is cut.
+      const cutConnections = setTimeout(() => {
+        if (currentHandle && 'closeAllConnections' in currentHandle) currentHandle.closeAllConnections()
+      }, SERVER_CLOSE_GRACE_MS)
+      try {
+        await serverClosed
+      } finally {
+        clearTimeout(cutConnections)
+      }
+      // No connection is left to admit a request, so this set is final.
+      await Promise.allSettled(pendingHandlers)
       // A request already admitted before the listener closed may start one
       // last child while its handler unwinds; drain that generation only after
       // the listener and poller have both stopped admitting work.

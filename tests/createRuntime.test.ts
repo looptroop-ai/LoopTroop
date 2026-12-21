@@ -180,6 +180,81 @@ describe('createRuntime side-effect freedom', () => {
     }
   })
 
+  it('cuts a response that never finishes once the close grace period ends', async () => {
+    const { createRuntime, SERVER_CLOSE_GRACE_MS } = await import('../server/createRuntime')
+    const runtime = createRuntime({
+      apiToken: 'runtime-test-token',
+      skipStartupSequence: true,
+      port: 0,
+      hostname: '127.0.0.1',
+    })
+    // A body that never ends looks to `server.close()` exactly like a streamed
+    // file whose client stopped reading it: the response is never finished.
+    runtime.app.get('/api/runtime-stalled-test', (c) => c.body(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('first chunk')) },
+    })))
+    const { hostname, port } = await runtime.start()
+    const response = await fetch(`http://${hostname}:${port}/api/runtime-stalled-test`, {
+      headers: { Authorization: 'Bearer runtime-test-token' },
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let closed = false
+      const closing = runtime.close().then(() => { closed = true })
+      await vi.advanceTimersByTimeAsync(SERVER_CLOSE_GRACE_MS - 1)
+      expect(closed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await closing
+      expect(runtime.address).toBeNull()
+      await expect(response.arrayBuffer()).rejects.toThrow()
+    } finally {
+      vi.useRealTimers()
+      await response.body?.cancel().catch(() => undefined)
+      await runtime.close().catch(() => undefined)
+    }
+  })
+
+  it('waits for a handler whose connection was cut before finishing the close', async () => {
+    const { createRuntime, SERVER_CLOSE_GRACE_MS } = await import('../server/createRuntime')
+    const runtime = createRuntime({
+      apiToken: 'runtime-test-token',
+      skipStartupSequence: true,
+      port: 0,
+      hostname: '127.0.0.1',
+    })
+    let arrived!: () => void
+    const handlerArrived = new Promise<void>((resolve) => { arrived = resolve })
+    let release!: () => void
+    const handlerReleased = new Promise<void>((resolve) => { release = resolve })
+    const order: string[] = []
+    runtime.app.get('/api/runtime-slow-handler-test', async (c) => {
+      arrived()
+      await handlerReleased
+      order.push('handler finished')
+      return c.text('late')
+    })
+    const { hostname, port } = await runtime.start()
+    const request = fetch(`http://${hostname}:${port}/api/runtime-slow-handler-test`, {
+      headers: { Authorization: 'Bearer runtime-test-token' },
+    }).catch((error: unknown) => error)
+    await handlerArrived
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const closing = runtime.close().then(() => { order.push('close resolved') })
+      await vi.advanceTimersByTimeAsync(SERVER_CLOSE_GRACE_MS)
+      // The connection is cut at the grace period; the handler is still running.
+      expect(await request).toBeInstanceOf(Error)
+      expect(order).toEqual([])
+      release()
+      await closing
+      expect(order).toEqual(['handler finished', 'close resolved'])
+    } finally {
+      vi.useRealTimers()
+      release()
+      await runtime.close().catch(() => undefined)
+    }
+  })
+
   it.skipIf(process.platform === 'win32')('retries a failed close without reusing an already-closed server blocker', async () => {
     const configDir = makeConfigDir()
     const marker = join(configDir, 'descendant.pid')

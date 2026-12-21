@@ -1846,6 +1846,9 @@ async function runChannel(recipe, options) {
     const asset = html.match(/(?:src|href)="(\/assets\/[^"]+)"/)?.[1]
     if (asset) {
       const assetResponse = await fetch(`${baseUrl}${asset}`)
+      // Read to the end: an unread body leaves the daemon mid-response, and a
+      // daemon before the bounded close waited on that connection forever (#415).
+      await assetResponse.arrayBuffer()
       check('a referenced asset is served', assetResponse.ok, `${asset} -> ${assetResponse.status}`)
     } else {
       fail('a referenced asset is served', 'no /assets/ reference in the served HTML')

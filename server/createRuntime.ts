@@ -13,6 +13,9 @@ import { resetOpenCodeAdapter } from './opencode/factory'
 import { startMergePoller } from './workflow/mergePoller'
 import { stopActiveCommands } from './git/runCommand'
 
+/** How long `close()` lets in-flight responses finish before cutting their connections. */
+export const SERVER_CLOSE_GRACE_MS = 3_000
+
 export interface RuntimeConfig extends CreateAppOptions {
   /** Overrides the resolved settings. Use 0 to let the OS assign a free port. */
   port?: number
@@ -207,9 +210,9 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
     if (closing) return closing
     const shutdown = (async () => {
       if (starting) await starting.catch(() => undefined)
+      const currentHandle = handle
       let serverClosed: Promise<void> | undefined
-      if (handle && typeof handle.close === 'function') {
-        const currentHandle = handle
+      if (currentHandle && typeof currentHandle.close === 'function') {
         serverClosed = new Promise<void>((resolveClose) => {
           try {
             currentHandle.close(() => resolveClose())
@@ -238,7 +241,18 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
         stopError = error
       }
       await pollerStopped
-      await serverClosed
+      // `server.close()` waits for every open connection, and a client that
+      // stopped reading a streamed file holds one open forever (#415). The work
+      // this runtime owns has drained by now, so in-flight responses get a
+      // grace period and whatever is still open after it is cut.
+      const cutConnections = setTimeout(() => {
+        if (currentHandle && 'closeAllConnections' in currentHandle) currentHandle.closeAllConnections()
+      }, SERVER_CLOSE_GRACE_MS)
+      try {
+        await serverClosed
+      } finally {
+        clearTimeout(cutConnections)
+      }
       // A request already admitted before the listener closed may start one
       // last child while its handler unwinds; drain that generation only after
       // the listener and poller have both stopped admitting work.

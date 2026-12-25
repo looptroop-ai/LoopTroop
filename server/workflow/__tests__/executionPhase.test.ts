@@ -1487,6 +1487,45 @@ describe("handleCoding", () => {
 
   // --- Git error recovery ---
 
+  it("captures the bead diff before marking the bead done", async () => {
+    let statusAtCapture: string | undefined;
+    captureBeadDiffMock.mockImplementation((worktreePath: string) => {
+      statusAtCapture = readFileSync(
+        getTicketPaths(currentTicketId)!.beadsPath,
+        "utf8",
+      ).match(/"status":"(\w+)"/)?.[1];
+      expect(worktreePath).toBeTruthy();
+      return { ok: true, diff: "diff" };
+    });
+    let currentTicketId = "";
+    commitBeadChangesMock.mockImplementation(() => ({
+      committed: true,
+      pushed: false,
+    }));
+    const { ticket, context } = createExecutionTestTicket(repoManager, {
+      title: "Diff before done",
+    });
+    currentTicketId = ticket.id;
+    writeTicketBeads(ticket.id, [makePendingBead("bead-1", 1)]);
+    executeBeadMock.mockResolvedValue({
+      beadId: "bead-1",
+      success: true,
+      iteration: 1,
+      output: "ok",
+      errors: [],
+    });
+
+    await handleCoding(
+      ticket.id,
+      context,
+      vi.fn(),
+      new AbortController().signal,
+    );
+
+    expect(statusAtCapture).toBe("in_progress");
+    expect(readTicketBeads(ticket.id)[0]?.status).toBe("done");
+  });
+
   it("keeps the bead retryable and blocks progress when finalization throws", async () => {
     commitBeadChangesMock.mockImplementation(() => {
       throw new Error("\u001b[31mgit commit failed\u001b[0m");

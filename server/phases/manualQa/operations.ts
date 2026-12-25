@@ -47,6 +47,7 @@ import {
   type ManualQaResults,
   type ManualQaSummary,
 } from './types'
+import { filterDeliveryRelevantDirtyFiles } from './checkpoint'
 import {
   appendManualQaEvent,
   getManualQaChecklistHash,
@@ -147,9 +148,18 @@ export function detectManualQaWorkspaceDrift(ticketId: string, version: number):
   const baselinePath = getManualQaStoragePaths(paths.ticketDir, version).baselinePath
   const baselineText = readManualQaText(paths.ticketDir, baselinePath)
   if (baselineText === null) throw new Error('Manual QA workspace baseline is missing.')
-  const baseline = JSON.parse(baselineText) as { head: string; trackedSignatures?: Record<string, string> }
+  const baseline = JSON.parse(baselineText) as {
+    head: string
+    localOnlyPaths?: string[]
+    trackedSignatures?: Record<string, string>
+  }
   const currentHead = runGitHead(paths.worktreePath)
-  const dirtyFiles = captureFinalTestDirtyFiles(paths.worktreePath)
+  // The same filter the include and discard decisions audit with. Reporting a
+  // file they refuse blocks submit and skip with nothing left to resolve it.
+  const allDirtyFiles = captureFinalTestDirtyFiles(paths.worktreePath)
+  const dirtyFiles = filterDeliveryRelevantDirtyFiles(paths.worktreePath, allDirtyFiles, baseline.localOnlyPaths)
+  const dirtyPaths = new Set(dirtyFiles.map((entry) => entry.path))
+  const localPaths = new Set(allDirtyFiles.map((entry) => entry.path).filter((path) => !dirtyPaths.has(path)))
   const currentSignatures: Record<string, string> = {}
   for (const entry of parseGitPathListZ(runGitText(paths.worktreePath, ['ls-files', '-s', '-z']))) {
     const match = entry.match(/^\d+ ([0-9a-f]+) \d+\t([\s\S]+)$/)
@@ -161,7 +171,7 @@ export function detectManualQaWorkspaceDrift(ticketId: string, version: number):
   ])
   const committedPaths = new Set<string>()
   for (const path of signaturePaths) {
-    if ((baseline.trackedSignatures ?? {})[path] !== currentSignatures[path]) committedPaths.add(path)
+    if (!localPaths.has(path) && (baseline.trackedSignatures ?? {})[path] !== currentSignatures[path]) committedPaths.add(path)
   }
   if (baseline.head !== currentHead) {
     const fields = parseGitPathListZ(runGitText(paths.worktreePath, [
@@ -178,7 +188,6 @@ export function detectManualQaWorkspaceDrift(ticketId: string, version: number):
       if (path) committedPaths.add(path)
     }
   }
-  const dirtyPaths = new Set(dirtyFiles.map((entry) => entry.path))
   const files = [
     ...dirtyFiles,
     ...[...committedPaths].filter((path) => !dirtyPaths.has(path)).map((path) => ({
@@ -1155,7 +1164,7 @@ export async function submitManualQa(input: {
   const checklist = readManualQaChecklist(paths.ticketDir, input.version)
   if (!checklist) throw new Error('Manual QA checklist was not found.')
   const evidence = readManualQaEvidenceIndex(paths.ticketDir, input.version)
-  const draft = canonicalizeSubmissionEvidence(checklist, parsedDraft, evidence)
+  let draft = canonicalizeSubmissionEvidence(checklist, parsedDraft, evidence)
   validateSubmission(checklist, draft, evidence)
   emitManualQaOperationMilestone(
     input.ticketId,
@@ -1189,8 +1198,11 @@ export async function submitManualQa(input: {
   persistManualQaDatabaseOperation(input.ticketId, journal)
   const operationActionId = journal.actionId
 
-  snapshotManualQaDraft(paths.ticketDir, draft)
   const existingResults = readManualQaResults(paths.ticketDir, input.version)
+  // The client stamps a new `updatedAt` on every click, so a retry of the same
+  // answers keeps the time already recorded.
+  if (existingResults) draft = { ...draft, updatedAt: existingResults.updatedAt }
+  snapshotManualQaDraft(paths.ticketDir, draft)
   let results: ManualQaResults
   if (existingResults) {
     const { artifact: _existingArtifact, actionId, submittedAt: _submittedAt, ...existingDraft } = existingResults

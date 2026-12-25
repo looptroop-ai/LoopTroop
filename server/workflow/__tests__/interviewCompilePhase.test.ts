@@ -232,8 +232,13 @@ describe('interview workflow phases', () => {
       throw new Error('refinement stopped after callback delivery')
     })
 
-    await expect(handleInterviewCompile(ticket.id, context, sendEvent, new AbortController().signal))
-      .rejects.toThrow('refinement stopped after callback delivery')
+    await expect(handleInterviewCompile(
+      ticket.id,
+      { ...context, lockedCouncilMemberVariants: { [winnerId]: 'high' } },
+      sendEvent,
+      new AbortController().signal,
+    )).rejects.toThrow('refinement stopped after callback delivery')
+    expect(refineDraftMock.mock.calls[0]?.[17]).toBe('high')
 
     const logContents = readFileSync(paths.executionLogPath, 'utf8')
     expect(logContents).toContain('OpenCode refine:')

@@ -1816,6 +1816,7 @@ export async function handleInterviewCompile(
     undefined,
     PROM3.toolPolicy,
     resolveStructuredRetryRuntimeSettings(context).structuredRetryCount,
+    resolveCouncilMembers(context).members.find((member) => member.modelId === winnerDraft.memberId)?.variant,
   )
   const refinedContent = refinementRun.content
 

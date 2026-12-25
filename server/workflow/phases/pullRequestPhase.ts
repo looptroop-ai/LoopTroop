@@ -18,7 +18,7 @@ import { formatPromptText, runOpenCodePrompt, runOpenCodeSessionPrompt } from '.
 import { buildMinimalContext, type TicketState } from '../../opencode/contextBuilder'
 import { listOpenCodeSessionsForTicket, SessionManager } from '../../opencode/sessionManager'
 import { getPendingSessionContinuationForTicketPhase, shouldPreserveSessionForContinuation } from '../../opencode/sessionContinuation'
-import { rewriteCandidateCommitWithFiles } from '../../phases/integration/squash'
+import { recoverInterruptedRewrite, rewriteCandidateCommitWithFiles } from '../../phases/integration/squash'
 import {
   buildCandidateFileAuditPrompt,
   buildCandidateFileAuditReport,
@@ -1259,6 +1259,11 @@ export async function handleCreatePullRequest(
       }
 
       throwIfAborted(signal, ticketId)
+
+      if (await recoverInterruptedRewrite(worktreePath, 'filter')) {
+        emitPhaseLog(ticketId, context.externalId, 'CREATING_PULL_REQUEST', 'info',
+          'Restored the ticket branch after an interrupted candidate rewrite.', { source: 'system', audience: 'all' })
+      }
 
       const ticketHeadBranch = ticket.branchName?.trim() || context.externalId
       const baseBranch = paths.baseBranch

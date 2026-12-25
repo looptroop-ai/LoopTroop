@@ -3478,45 +3478,6 @@ async function runBeadsCoverageExtraFix(params: {
     params.effectivePrdContent,
   );
 
-  if (changed) {
-    insertPhaseArtifact(params.ticketId, {
-      phase: stateLabel,
-      artifactType: "beads_coverage_revision",
-      content: JSON.stringify({
-        winnerId: revisionArtifact.winnerId,
-        refinedContent: revisionArtifact.refinedContent,
-        candidateVersion: revisionArtifact.candidateVersion,
-        rawAttempts: revisionRun.rawAttempts,
-        source: "ai_fix_button",
-        extraFixNumber,
-      }),
-    });
-    persistUiArtifactCompanionArtifact(
-      params.ticketId,
-      stateLabel,
-      "beads_coverage_revision",
-      {
-        winnerId: revisionArtifact.winnerId,
-        candidateVersion: revisionArtifact.candidateVersion,
-        beforeContent: revisionArtifact.winnerDraftContent,
-        afterContent: revisionArtifact.refinedContent,
-        winnerDraftContent: revisionArtifact.winnerDraftContent,
-        refinedContent: revisionArtifact.refinedContent,
-        changes: revisionArtifact.changes,
-        gapResolutions: revisionArtifact.gapResolutions,
-        draftMetrics: revisionArtifact.draftMetrics,
-        structuredOutput: revisionArtifact.structuredOutput ?? null,
-        uiRefinementDiff: revisionArtifact.uiRefinementDiff,
-        coverageBaselineContent: revisionArtifact.winnerDraftContent,
-        coverageBaselineVersion: params.currentCandidateVersion,
-        coverageUiRefinementDiff: revisionArtifact.uiRefinementDiff,
-        rawAttempts: revisionRun.rawAttempts,
-        source: "ai_fix_button",
-        extraFixNumber,
-      },
-    );
-  }
-
   params.ticketState.prd = params.effectivePrdContent;
   params.ticketState.beads = revisionArtifact.refinedContent;
   clearContextCache(params.context.externalId);
@@ -3571,6 +3532,44 @@ async function runBeadsCoverageExtraFix(params: {
         params.context,
       ).structuredRetryCount,
     });
+    // Stored only once the beads on disk match it: the next fix starts from this
+    // revision, and one that reads as unchanged skips the expansion.
+    insertPhaseArtifact(params.ticketId, {
+      phase: stateLabel,
+      artifactType: "beads_coverage_revision",
+      content: JSON.stringify({
+        winnerId: revisionArtifact.winnerId,
+        refinedContent: revisionArtifact.refinedContent,
+        candidateVersion: revisionArtifact.candidateVersion,
+        rawAttempts: revisionRun.rawAttempts,
+        source: "ai_fix_button",
+        extraFixNumber,
+      }),
+    });
+    persistUiArtifactCompanionArtifact(
+      params.ticketId,
+      stateLabel,
+      "beads_coverage_revision",
+      {
+        winnerId: revisionArtifact.winnerId,
+        candidateVersion: revisionArtifact.candidateVersion,
+        beforeContent: revisionArtifact.winnerDraftContent,
+        afterContent: revisionArtifact.refinedContent,
+        winnerDraftContent: revisionArtifact.winnerDraftContent,
+        refinedContent: revisionArtifact.refinedContent,
+        changes: revisionArtifact.changes,
+        gapResolutions: revisionArtifact.gapResolutions,
+        draftMetrics: revisionArtifact.draftMetrics,
+        structuredOutput: revisionArtifact.structuredOutput ?? null,
+        uiRefinementDiff: revisionArtifact.uiRefinementDiff,
+        coverageBaselineContent: revisionArtifact.winnerDraftContent,
+        coverageBaselineVersion: params.currentCandidateVersion,
+        coverageUiRefinementDiff: revisionArtifact.uiRefinementDiff,
+        rawAttempts: revisionRun.rawAttempts,
+        source: "ai_fix_button",
+        extraFixNumber,
+      },
+    );
   }
 
   const hasRemainingGaps = auditResult.envelope.status === "gaps";
@@ -4671,6 +4670,7 @@ export async function handleCoverageVerification(
         signal,
         timeoutMs: councilSettings.draftTimeoutMs,
         model: winnerId,
+        variant: getCouncilMemberVariant(context, winnerId),
         erroredSessionPolicy: "discard_errored_session_output",
         toolPolicy: promptTemplate.toolPolicy,
         sessionOwnership: {
@@ -5818,6 +5818,7 @@ export async function handleFinalTest(
               planStructuredOutput,
               rawAttempts,
               runtimeEnvironment,
+              signal,
             });
           },
           generateRetryNote: async ({ attempt, report, generation }) => {
@@ -5918,7 +5919,9 @@ export async function handleFinalTest(
               streamState,
             );
           },
-          onFailedAttempt: ({ attempt, note, notes, canRetry }) => {
+          onFailedAttempt: ({ attempt, note, canRetry }) => {
+            // The executor counts only its own run; a restarted run must keep the earlier notes.
+            const notes = [...(ticketState.finalTestNotes ?? []), note];
             ticketState.finalTestNotes = notes;
             upsertLatestPhaseArtifact(
               ticketId,
@@ -6069,6 +6072,7 @@ export async function handleFinalTest(
               timeoutMs: aiResponseSettings.timeoutMs,
               timeoutKind: "ai_response",
               model: finalTestModelId,
+              variant: context.lockedMainImplementerVariant ?? undefined,
               erroredSessionPolicy: "discard_errored_session_output",
               toolPolicy: "disabled",
               onStreamEvent: (event) => {

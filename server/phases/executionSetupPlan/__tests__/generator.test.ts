@@ -76,6 +76,8 @@ describe('generateExecutionSetupPlan', () => {
       '/tmp/test',
       undefined,
       {
+        model: 'provider/model',
+        variant: 'high',
         onSessionCreated: (sessionId) => createdSessions.push(sessionId),
         onOpenCodeStreamEvent: (entry) => streamedEvents.push(entry),
         onPromptCompleted: ({ stage }) => completedStages.push(stage),
@@ -88,6 +90,7 @@ describe('generateExecutionSetupPlan', () => {
       expect.objectContaining({ sessionId: 'mock-session-1', event: expect.objectContaining({ type: 'text' }) }),
       expect.objectContaining({ sessionId: 'mock-session-1', event: expect.objectContaining({ type: 'done' }) }),
     ]))
+    expect(adapter.promptCalls.map((call) => call.options?.variant)).toEqual(['high', 'high'])
     expect(completedStages).toEqual(['execution_setup_plan_main', 'execution_setup_plan_structured_retry'])
     expect(result.structuredOutput.autoRetryCount).toBe(1)
     expect(result.rawAttempts).toEqual([

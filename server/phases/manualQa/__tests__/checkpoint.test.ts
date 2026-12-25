@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInitializedTestTicket, createTestRepoManager, resetTestDb } from '../../../test/integration'
 import { insertPhaseArtifact } from '../../../storage/tickets'
@@ -179,6 +179,160 @@ describe('Manual QA workspace checkpoints', () => {
 
     expect(included.resultingHead).toBe(git(worktreePath, 'rev-parse', 'HEAD'))
     expect(git(worktreePath, 'ls-tree', '--name-only', 'HEAD', 'README.md')).toBe('')
+  })
+
+  it.each([
+    ['a directory became a file, uncommitted', 'nested/sub/a.ts', 'nested', 'discard', false],
+    ['a directory became a file, committed', 'nested/sub/a.ts', 'nested', 'discard', true],
+    ['a directory became a file, uncommitted', 'nested/sub/a.ts', 'nested', 'include', false],
+    ['a file became a directory, uncommitted', 'nested', 'nested/sub/a.ts', 'discard', false],
+    ['a file became a directory, committed', 'nested', 'nested/sub/a.ts', 'discard', true],
+    ['a file became a directory, uncommitted', 'nested', 'nested/sub/a.ts', 'include', false],
+  ] as const)('resolves drift where %s (%s to %s, %s)', async (_label, before, after, decision, committed) => {
+    const setup = await prepareFixture()
+    const { worktreePath, ticketDir } = setup.paths
+    const commit = () => git(worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--no-verify', '-m', 'edit')
+    const write = (file: string, content: string) => {
+      mkdirSync(dirname(resolve(worktreePath, file)), { recursive: true })
+      writeFileSync(resolve(worktreePath, file), content)
+    }
+    write(before, 'original\n')
+    git(worktreePath, 'add', '--', before)
+    commit()
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    rmSync(resolve(worktreePath, 'nested'), { recursive: true })
+    write(after, 'replacement\n')
+    if (committed) {
+      git(worktreePath, 'add', '-A', '--', 'nested')
+      commit()
+    }
+
+    const resolveDrift = decision === 'include' ? includeManualQaWorkspaceDrift : discardManualQaWorkspaceDrift
+    await resolveDrift(setup.ticket.id, 1, [before, after], 'type-change')
+
+    const kept = decision === 'include' ? after : before
+    expect(git(worktreePath, 'ls-tree', '-r', '--name-only', 'HEAD', 'nested')).toBe(kept)
+    expect(git(worktreePath, 'status', '--porcelain', '--', 'nested')).toBe('')
+    if (decision === 'discard') {
+      expect(readFileSync(resolve(ticketDir, 'manual-qa/v1/quarantine', after), 'utf8')).toBe('replacement\n')
+    }
+  })
+
+  it.each(['include', 'discard'] as const)('resolves drift where a directory became a link (%s)', async (decision) => {
+    const setup = await prepareFixture()
+    const { worktreePath } = setup.paths
+    const commit = (message: string) => git(worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--no-verify', '-m', message)
+    for (const directory of ['nested', 'other']) {
+      mkdirSync(resolve(worktreePath, directory))
+      writeFileSync(resolve(worktreePath, directory, 'a.ts'), `${directory}\n`)
+    }
+    git(worktreePath, 'add', '--', 'nested', 'other')
+    commit('fixture')
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    rmSync(resolve(worktreePath, 'nested'), { recursive: true })
+    symlinkSync('other', resolve(worktreePath, 'nested'))
+
+    const resolveDrift = decision === 'include' ? includeManualQaWorkspaceDrift : discardManualQaWorkspaceDrift
+    await resolveDrift(setup.ticket.id, 1, ['nested', 'nested/a.ts'], 'link-swap')
+
+    expect(git(worktreePath, 'ls-tree', '-r', '--name-only', 'HEAD', 'nested', 'other').split('\n'))
+      .toEqual([decision === 'include' ? 'nested' : 'nested/a.ts', 'other/a.ts'])
+    expect(readFileSync(resolve(worktreePath, 'other/a.ts'), 'utf8')).toBe('other\n')
+    expect(git(worktreePath, 'status', '--porcelain', '--', 'nested', 'other')).toBe('')
+  })
+
+  it.each([true, false])('never commits ignored files below a directory that replaced a file (other changes: %s)', async (withOther) => {
+    const setup = await prepareFixture()
+    const { worktreePath } = setup.paths
+    writeFileSync(resolve(worktreePath, '.gitignore'), '*.secret\n')
+    writeFileSync(resolve(worktreePath, 'nested'), 'original\n')
+    git(worktreePath, 'add', '--', '.gitignore', 'nested')
+    git(worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--no-verify', '-m', 'fixture')
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    rmSync(resolve(worktreePath, 'nested'))
+    mkdirSync(resolve(worktreePath, 'nested'))
+    writeFileSync(resolve(worktreePath, 'nested/my.secret'), 'PASSWORD\n')
+    if (withOther) writeFileSync(resolve(worktreePath, 'nested/a.ts'), 'code\n')
+
+    await includeManualQaWorkspaceDrift(setup.ticket.id, 1, withOther ? ['nested', 'nested/a.ts'] : ['nested'], 'ignored-swap')
+
+    expect(git(worktreePath, 'ls-tree', '-r', '--name-only', 'HEAD', 'nested')).toBe(withOther ? 'nested/a.ts' : '')
+    expect(existsSync(resolve(worktreePath, 'nested/my.secret'))).toBe(true)
+  })
+
+  it('refuses to commit a deletion it cannot name while an unrelated file is staged', async () => {
+    const setup = await prepareFixture()
+    const { worktreePath } = setup.paths
+    writeFileSync(resolve(worktreePath, '.gitignore'), '*.secret\n')
+    git(worktreePath, 'add', '--', '.gitignore')
+    git(worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--no-verify', '-m', 'fixture')
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    const head = git(worktreePath, 'rev-parse', 'HEAD')
+    git(worktreePath, 'add', '-f', 'final-test.tmp')
+    rmSync(resolve(worktreePath, 'README.md'))
+    mkdirSync(resolve(worktreePath, 'README.md'))
+    writeFileSync(resolve(worktreePath, 'README.md/my.secret'), 'PASSWORD\n')
+
+    await expect(includeManualQaWorkspaceDrift(setup.ticket.id, 1, ['README.md'], 'mixed-index')).rejects.toThrow('while unrelated files are staged')
+    expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(head)
+    expect(git(worktreePath, 'diff', '--cached', '--name-only')).toBe('final-test.tmp')
+  })
+
+  it.each(['include', 'discard'] as const)('resolves more files than fit one command line (%s)', async (decision) => {
+    const setup = await prepareFixture()
+    const { worktreePath } = setup.paths
+    const names = Array.from({ length: 130 }, (_, index) => `many/[${index}] file.ts`)
+    mkdirSync(resolve(worktreePath, 'many'))
+    for (const name of names) writeFileSync(resolve(worktreePath, name), 'original\n')
+    git(worktreePath, 'add', '--', 'many')
+    git(worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--no-verify', '-m', 'fixture')
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    const added = names.map(name => name.replace('many/', 'more/'))
+    mkdirSync(resolve(worktreePath, 'more'))
+    for (const name of [...names, ...added]) writeFileSync(resolve(worktreePath, name), 'changed\n')
+
+    const resolveDrift = decision === 'include' ? includeManualQaWorkspaceDrift : discardManualQaWorkspaceDrift
+    await resolveDrift(setup.ticket.id, 1, [...names, ...added], 'many-files')
+
+    expect(git(worktreePath, 'status', '--porcelain', '--', 'many', 'more')).toBe('')
+    expect(readFileSync(resolve(worktreePath, names[129]!), 'utf8')).toBe(decision === 'include' ? 'changed\n' : 'original\n')
+    expect(existsSync(resolve(worktreePath, added[129]!))).toBe(decision === 'include')
+    expect(git(worktreePath, 'log', '-1', '--format=%s').includes('include audited')).toBe(decision === 'include')
+  })
+
+  it.each(['lost', 'staged', 'committed', 'unstaged'] as const)('tells a lost accepted file from a known deletion (%s)', async (kind) => {
+    const setup = await createInitializedTestTicket(repoManager, { title: 'Manual QA missing candidate' })
+    const { worktreePath } = setup.paths
+    const commit = (message: string) => git(worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--no-verify', '-m', message)
+    const path = 'accepted.ts'
+    if (kind !== 'lost') {
+      writeFileSync(resolve(worktreePath, path), 'ticket work\n')
+      git(worktreePath, 'add', '--', path)
+      commit('ticket work')
+    }
+    const baseline = captureFinalTestDirtyFiles(worktreePath)
+    writeFileSync(resolve(worktreePath, path), 'accepted\n')
+    insertPhaseArtifact(setup.ticket.id, {
+      phase: 'RUNNING_FINAL_TEST',
+      artifactType: 'final_test_file_effects_audit',
+      content: JSON.stringify(buildFinalTestFileEffectsAudit({
+        baselineDirtyFiles: baseline,
+        dirtyFilesAfterTesting: captureFinalTestDirtyFiles(worktreePath),
+        declaredEffects: [{ path, intent: 'candidate' }],
+      })),
+    })
+    rmSync(resolve(worktreePath, path))
+    if (kind === 'staged' || kind === 'committed') git(worktreePath, 'rm', '-q', '--cached', path)
+    if (kind === 'committed') commit('delete it')
+
+    const prepared = prepareManualQaCheckpoint(setup.ticket.id, 1)
+    if (kind === 'lost') {
+      await expect(prepared).rejects.toThrow('cannot find accepted final-test files that were never committed: accepted.ts')
+      return
+    }
+    await prepared
+    expect(git(worktreePath, 'ls-tree', '--name-only', 'HEAD', path)).toBe('')
+    expect(git(worktreePath, 'status', '--porcelain', '--', path)).toBe('')
   })
 
   it('commits both sides of a file the user renamed', async () => {

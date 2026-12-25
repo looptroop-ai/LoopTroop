@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 export interface ProcessIdentityDeps {
   platform: NodeJS.Platform
   readTextFile: (path: string) => string | null
-  runCommand: (file: string, args: string[]) => string | null
+  runCommand: (file: string, args: string[], env?: Record<string, string>) => string | null
 }
 
 /** Bounded so a wedged process lister cannot hang the command that asked. */
@@ -55,7 +55,7 @@ function createDefaultDeps(): ProcessIdentityDeps {
         return null
       }
     },
-    runCommand: (file, args) => {
+    runCommand: (file, args, env) => {
       // `ps` and `powershell.exe` decide whether a pid is the process that
       // claimed a lock, so which file answers is worth pinning. An unresolvable
       // one returns null, which every caller of this module already reads as
@@ -64,7 +64,7 @@ function createDefaultDeps(): ProcessIdentityDeps {
       if (program === null) return null
       try {
         return execFileSync(program, args, {
-          env: programChildEnvironment(program),
+          env: { ...programChildEnvironment(program), ...env },
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],
           timeout: process.platform === 'win32' ? WINDOWS_COMMAND_TIMEOUT_MS : COMMAND_TIMEOUT_MS,
@@ -112,8 +112,10 @@ function readLinuxIdentity(pid: number, deps: ProcessIdentityDeps): string | nul
 }
 
 function readDarwinIdentity(pid: number, deps: ProcessIdentityDeps): string | null {
-  // lstart is an absolute wall-clock start time, so it needs no boot anchor.
-  const started = deps.runCommand('ps', ['-o', 'lstart=', '-p', String(pid)])
+  // lstart is an absolute start time, so it needs no boot anchor. It is printed
+  // in the caller's locale and time zone, which are pinned so that two shells,
+  // or one laptop that travelled, describe the same process the same way.
+  const started = deps.runCommand('ps', ['-o', 'lstart=', '-p', String(pid)], { LC_ALL: 'C', TZ: 'UTC' })
   if (started === null || started === '') return null
   return `darwin:${pid}:${started.replace(/\s+/g, ' ')}`
 }

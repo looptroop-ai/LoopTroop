@@ -37,8 +37,12 @@ export function getCurrentBranch(projectPath: string): string | null {
   try {
     const branch = runGit(projectPath, ['rev-parse', '--abbrev-ref', 'HEAD'])
     if (!branch || branch === 'HEAD') return null
-    assertSafeRefName(branch, 'Current branch')
-    return branch
+    // Git answers `heads/<branch>` when a tag has the same name.
+    const name = /^(refs\/)?heads\//.test(branch)
+      ? runGit(projectPath, ['rev-parse', '--symbolic-full-name', 'HEAD']).replace(/^refs\/heads\//, '')
+      : branch
+    assertSafeRefName(name, 'Current branch')
+    return name
   } catch {
     return null
   }
@@ -89,10 +93,10 @@ export function resolveBaseBranchRef(projectPath: string, baseBranch: string): s
  * Asynchronous because it reaches the remote: an unreachable or slow origin
  * would otherwise hold the daemon thread for the whole timeout.
  */
-export function tryFetchOrigin(projectPath: string): Promise<boolean> {
+export async function tryFetchOrigin(projectPath: string): Promise<boolean> {
   return gitSucceeds(projectPath, ['fetch', '--no-progress', '--prune', 'origin'], {
     timeoutMs: GIT_FETCH_TIMEOUT_MS,
-    env: gitPushEnv(),
+    env: await gitPushEnv(),
   })
 }
 

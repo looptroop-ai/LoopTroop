@@ -99,6 +99,20 @@ describe('readProcessStartToken', () => {
     expect(readProcessStartToken(55, deps)).toMatch(/^[0-9a-f]{32}$/)
   })
 
+  it('pins the locale and time zone ps prints the Darwin start time in', () => {
+    let seen: Record<string, string> | undefined
+    readProcessStartToken(55, {
+      platform: 'darwin',
+      readTextFile: () => null,
+      runCommand: (_file, _args, env) => {
+        seen = env
+        return 'Tue Aug  4 10:00:00 2026'
+      },
+    })
+
+    expect(seen).toEqual({ LC_ALL: 'C', TZ: 'UTC' })
+  })
+
   it('reads the Windows identity from the PowerShell start time', () => {
     const deps: ProcessIdentityDeps = {
       platform: 'win32',

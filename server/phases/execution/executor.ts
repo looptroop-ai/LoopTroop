@@ -629,9 +629,11 @@ export async function executeBead(
                 workBudget: budget,
                 deadlineScope: 'workflow',
                 model: callbacks?.model,
+                variant: callbacks?.variant,
                 sessionOwnership: codingSessionOwnership,
                 opencodeRetryPolicy: callbacks?.opencodeRetryPolicy,
                 erroredSessionPolicy: 'discard_errored_session_output',
+                toolPolicy: PROM_CODING.toolPolicy,
                 onStreamEvent: (event) => {
                   rememberOpenCodeStreamDiagnostics(runResult.session.id, event)
                   callbacks?.onOpenCodeStreamEvent?.({

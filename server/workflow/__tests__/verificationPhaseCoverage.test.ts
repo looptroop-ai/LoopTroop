@@ -560,7 +560,14 @@ describe('interview coverage recovery', () => {
     })
     const sendEvent = vi.fn()
 
-    await handleCoverageVerification(ticket.id, context, sendEvent, 'interview', new AbortController().signal)
+    await handleCoverageVerification(
+      ticket.id,
+      { ...context, lockedCouncilMemberVariants: { [TEST.councilMembers[0]]: 'high' } },
+      sendEvent,
+      'interview',
+      new AbortController().signal,
+    )
+    expect(runOpenCodePromptMock.mock.calls[0]?.[0]?.variant).toBe('high')
 
     expect(readPhaseRetryNote(ticket.id, 'VERIFYING_INTERVIEW_COVERAGE')).toBeUndefined()
     expect(existsSync(interviewPath)).toBe(true)

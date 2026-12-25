@@ -1,5 +1,5 @@
 import type { StructuredOutputMetadata } from '../../structuredOutput/types'
-import type { RawAttempt } from '../../council/types'
+import { throwIfAborted, type RawAttempt } from '../../council/types'
 import type { FinalTestFileEffect } from './fileEffectsAudit'
 import { executeCommand, type CommandExecutionResult } from '../../lib/commandExecutor'
 import { detectHostContext } from '../../lib/hostContext'
@@ -96,6 +96,7 @@ export async function executeFinalTestCommands(input: {
   planStructuredOutput?: StructuredOutputMetadata
   rawAttempts?: RawAttempt[]
   runtimeEnvironment?: RuntimeEnvironment
+  signal?: AbortSignal
 }): Promise<FinalTestExecutionReport> {
   const commandResults: FinalTestCommandResult[] = []
   const errors: string[] = []
@@ -107,7 +108,9 @@ export async function executeFinalTestCommands(input: {
     const execution = await executeCommand(commandWithTimeout, {
       repoRoot: input.cwd,
       runtimeEnvironment: input.runtimeEnvironment,
+      signal: input.signal,
     })
+    throwIfAborted(input.signal)
     const result = toFinalTestCommandResult(execution)
     commandResults.push(result)
 

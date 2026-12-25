@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { mkdirSync } from 'node:fs'
+import { describe, expect, it, vi } from 'vitest'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { executeFinalTestCommands } from '../runner'
+import { CancelledError } from '../../../council/types'
 import { makeTempDir, removeTempDir } from '../../../test/tempDir'
 import type { CommandSpec } from '@shared/commandSpec'
 
@@ -28,6 +29,29 @@ describe('executeFinalTestCommands', () => {
     expect(report.commands[0]?.stdout.length).toBeLessThan(1_001_000)
     expect(report.commands[0]?.stdout).toContain('LoopTroop truncated command output')
   })
+
+  it('stops the running command and skips the rest when the ticket is canceled', async () => {
+    const worktree = makeTempDir('looptroop-final-test-cancel-')
+    try {
+      const controller = new AbortController()
+      const pending = executeFinalTestCommands({
+        commands: [
+          nodeCommand("require('node:fs').writeFileSync('first', ''); setInterval(() => {}, 1000)"),
+          nodeCommand("require('node:fs').writeFileSync('second', '')"),
+        ],
+        cwd: worktree,
+        plannedBy: 'test-vendor/test-model',
+        modelOutput: '',
+        signal: controller.signal,
+      })
+      await vi.waitFor(() => expect(existsSync(join(worktree, 'first'))).toBe(true), 10_000)
+      controller.abort()
+      await expect(pending).rejects.toBeInstanceOf(CancelledError)
+      expect(existsSync(join(worktree, 'second'))).toBe(false)
+    } finally {
+      removeTempDir(worktree)
+    }
+  }, 20_000)
 
   it('applies the phase timeout when a command has no explicit timeout', async () => {
     const report = await executeFinalTestCommands({

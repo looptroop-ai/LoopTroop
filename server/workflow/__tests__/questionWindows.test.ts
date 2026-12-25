@@ -120,6 +120,14 @@ describe('question windows', () => {
     expect(budget.suspended()).toBe(true)
   })
 
+  it('numbers its clocks above those of the process before it', () => {
+    const ticket = makeTicket()
+    ask(ticket.id)
+    // An open tab ignores a lower generation, so a restart must not begin again
+    // at 1. No earlier process can have armed a clock per millisecond.
+    expect(getTicketQuestionState(ticket.id).timer?.generation).toBeGreaterThan(Date.now() - 24 * 60 * 60_000)
+  })
+
   it('ignores a duplicate asked event rather than suspending twice', () => {
     const ticket = makeTicket()
     expect(ask(ticket.id)).toBe(true)

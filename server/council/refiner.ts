@@ -97,6 +97,7 @@ export async function refineDraft(
   }) => PromptPart[],
   toolPolicy: OpenCodeToolPolicy = 'default',
   maxStructuredRetries: number = 1,
+  modelVariant?: string,
 ): Promise<RefineDraftResult> {
   let sessionId = ''
   const refineParts = buildPrompt
@@ -132,6 +133,7 @@ export async function refineDraft(
         timeoutMs,
         timeoutKind: 'ai_response',
         model: winnerDraft.memberId,
+        variant: modelVariant,
         toolPolicy,
         ...(sessionOwnership
           ? {

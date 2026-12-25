@@ -10,6 +10,7 @@ import { captureProcessGroup, refreshProcessGroup, terminateProcessTreeWithEscal
 import { readProcessStartToken } from './processIdentity'
 import { escapesRoot, resolveContainedPath } from './containedPath'
 import { createChildEnvironment } from './childEnvironment'
+import { throwIfAborted } from '../council/types'
 
 // Guarded with Test-Path so an unset $LASTEXITCODE cannot turn a clean cmdlet
 // run into a strict-mode failure. Matches the launcher script in
@@ -58,6 +59,8 @@ export interface CommandExecutorOptions {
    */
   resolveProgram?: (program: string, context: ProgramResolutionContext) => TrustedExecutableResolution
   runtimeEnvironment?: RuntimeEnvironment
+  /** Aborting kills the command's whole process tree; the result then resolves once it is gone. */
+  signal?: AbortSignal
 }
 
 export function resolveCommandCwd(repoRoot: string, cwd: string): string {
@@ -235,6 +238,7 @@ export async function executeCommand(
   command: CommandSpec,
   input: CommandExecutorOptions & { repoRoot: string },
 ): Promise<CommandExecutionResult> {
+  throwIfAborted(input.signal)
   const startedAt = Date.now()
   const cwd = resolveCommandCwd(input.repoRoot, command.cwd)
   const invocation = buildCommandInvocation(command, input)
@@ -314,17 +318,22 @@ export async function executeCommand(
     }
   }
 
+  // Node escapes quotes as `\"`, which cmd.exe does not understand. `/s` makes
+  // it strip exactly this outer pair and read the script as written.
+  const isCmdScript = command.mode === 'shell' && command.shell === 'cmd' && !launch.windowsVerbatimArguments
+  const spawnArgs = isCmdScript ? [...launch.args.slice(0, -1), `"${command.script}"`] : launch.args
+
   return await new Promise<CommandExecutionResult>((resolveExecution) => {
-    const child = spawnProcess(launch.file, launch.args, {
+    const child = spawnProcess(launch.file, spawnArgs, {
       cwd,
       env: programChildEnvironment(launch.file, childEnvironment, launchPlatform),
-      windowsVerbatimArguments: launch.windowsVerbatimArguments,
+      windowsVerbatimArguments: isCmdScript || launch.windowsVerbatimArguments,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: platform !== 'windows',
     })
     // Capture identity at the spawn boundary only for commands that have a
-    // timeout. Ordinary commands never enter the termination path, so a
-    // synchronous platform lookup must not delay their first output or error.
+    // timeout or a signal. Ordinary commands never enter the termination path,
+    // so a synchronous platform lookup must not delay their first output or error.
     // The deadline and all handlers are installed before this bounded lookup;
     // if the leader exits before escalation, the captured group still proves
     // ownership of any surviving descendants.
@@ -346,6 +355,7 @@ export async function executeCommand(
       if (abandonHandle) clearTimeout(abandonHandle)
       if (groupRefreshHandle) clearInterval(groupRefreshHandle)
       if (groupRefreshStopHandle) clearTimeout(groupRefreshStopHandle)
+      input.signal?.removeEventListener('abort', stop)
       resolveExecution({
         command,
         cwd,
@@ -368,26 +378,35 @@ export async function executeCommand(
     })
     child.on('close', finish)
 
-    if (command.timeoutMs) {
-      timeoutHandle = setTimeout(() => {
-        timedOut = true
-        // Killing the tree is a request, not a guarantee, so the timeout has to
-        // be able to end without one. `close` fires only once every pipe is
-        // closed, and a grandchild that outlives `taskkill` keeps them open —
-        // which is how a 200 ms command sat unresolved until the caller's own
-        // deadline. Reported as the timeout it is, with whatever output arrived.
-        abandonHandle = setTimeout(() => {
-          child.unref()
-          finish(null, 'SIGKILL')
-        }, FORCE_KILL_DELAY_MS + PROCESS_ABANDON_GRACE_MS)
-        abandonHandle.unref?.()
-        if (capturedGroup !== null) capturedGroup = refreshProcessGroup(capturedGroup)
-        if (capturedGroup === null) {
-          terminateProcessTreeWithEscalation(child, platform, childStartToken)
-        } else {
-          terminateProcessTreeWithEscalation(child, platform, childStartToken, capturedGroup)
-        }
-      }, command.timeoutMs)
+    const stop = () => {
+      if (settled || abandonHandle) return
+      if (timeoutHandle) clearTimeout(timeoutHandle)
+      // Killing the tree is a request, not a guarantee, so stopping has to
+      // be able to end without one. `close` fires only once every pipe is
+      // closed, and a grandchild that outlives `taskkill` keeps them open —
+      // which is how a 200 ms command sat unresolved until the caller's own
+      // deadline. Reported as what stopped it, with whatever output arrived.
+      abandonHandle = setTimeout(() => {
+        child.unref()
+        finish(null, 'SIGKILL')
+      }, FORCE_KILL_DELAY_MS + PROCESS_ABANDON_GRACE_MS)
+      abandonHandle.unref?.()
+      if (capturedGroup !== null) capturedGroup = refreshProcessGroup(capturedGroup)
+      if (capturedGroup === null) {
+        terminateProcessTreeWithEscalation(child, platform, childStartToken)
+      } else {
+        terminateProcessTreeWithEscalation(child, platform, childStartToken, capturedGroup)
+      }
+    }
+
+    if (command.timeoutMs || input.signal) {
+      if (command.timeoutMs) {
+        timeoutHandle = setTimeout(() => {
+          timedOut = true
+          stop()
+        }, command.timeoutMs)
+      }
+      input.signal?.addEventListener('abort', stop, { once: true })
 
       if (child.pid !== undefined) {
         // An injected spawn seam carries invented pids in tests. Do not ask the

@@ -1,4 +1,4 @@
-import { chmodSync, chownSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { spawn } from 'node:child_process'
@@ -520,6 +520,26 @@ describe('executeCommand', () => {
     expect(result.stderr).toContain('would expand %X% in its arguments')
   })
 
+  it('hands cmd.exe a shell script unescaped, and reports it as written', async () => {
+    const script = 'node -e "process.exit(4)"'
+    let seen: { args: string[]; verbatim?: boolean } | undefined
+    const result = await executeCommand({ mode: 'shell', shell: 'cmd', script, cwd: '.', env: {} }, {
+      repoRoot: makeRepo(),
+      platform: 'windows',
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+      resolveProgram: (program) => ({ path: program }),
+      spawnProcess: ((_file: string, args: string[], options: { windowsVerbatimArguments?: boolean }) => {
+        seen = { args, verbatim: options.windowsVerbatimArguments }
+        const child = makeUnkillableChild()
+        setImmediate(() => child.emit('close', 0, null))
+        return child
+      }) as unknown as typeof spawn,
+    })
+
+    expect(seen).toEqual({ args: ['/d', '/s', '/c', `"${script}"`], verbatim: true })
+    expect(result.args).toEqual(['/d', '/s', '/c', script])
+  })
+
   it('spawns a resolved Windows program directly', async () => {
     let seen: { file: string; args: string[]; verbatim?: boolean } | undefined
     await executeCommand({
@@ -681,6 +701,67 @@ describe('executeCommand', () => {
   it('rejects traversal before starting a process', async () => {
     const repository = makeRepo()
     expect(() => resolveCommandCwd(repository, '../outside')).toThrow(/repository root/)
+  })
+
+  it('kills the whole command tree when aborted, without a timeout of its own', async () => {
+    const repository = makeRepo()
+    const pidFile = join(repository, 'grandchild.pid')
+    const controller = new AbortController()
+    const pending = executeCommand({
+      mode: 'process',
+      program: process.execPath,
+      args: ['-e', `
+        const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' })
+        require('node:fs').writeFileSync(process.argv[1], String(child.pid))
+        setInterval(() => {}, 1000)
+      `, pidFile],
+      cwd: '.',
+      env: {},
+    }, { repoRoot: repository, signal: controller.signal })
+    await vi.waitFor(() => expect(existsSync(pidFile) && readFileSync(pidFile, 'utf8')).toMatch(/^\d+$/), 10_000)
+
+    controller.abort()
+    const result = await pending
+    expect(result.timedOut).toBe(false)
+    expect(result.exitCode).not.toBe(0)
+    const grandchild = Number(readFileSync(pidFile, 'utf8'))
+    await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow(), 10_000)
+  }, 30_000)
+
+  it('does not start a command whose signal has already aborted', async () => {
+    const spawnProcess = vi.fn()
+    await expect(executeCommand({ mode: 'process', program: 'tool', args: [], cwd: '.', env: {} }, {
+      repoRoot: makeRepo(),
+      resolveProgram: () => ({ path: 'tool' }),
+      spawnProcess: spawnProcess as unknown as typeof spawn,
+      signal: AbortSignal.abort(),
+    })).rejects.toThrow()
+    expect(spawnProcess).not.toHaveBeenCalled()
+  })
+
+  it('settles an aborted command whose tree survives, and drops its abort listener', async () => {
+    const escalate = vi.spyOn(processTree, 'terminateProcessTreeWithEscalation').mockImplementation(() => undefined)
+    try {
+      vi.useFakeTimers()
+      const controller = new AbortController()
+      const removeListener = vi.spyOn(controller.signal, 'removeEventListener')
+      const pending = executeCommand({ mode: 'process', program: 'tool', args: [], cwd: '.', env: {}, timeoutMs: 1_000 }, {
+        repoRoot: makeRepo(),
+        platform: 'linux',
+        resolveProgram: () => ({ path: 'tool' }),
+        spawnProcess: (() => makeUnkillableChild()) as unknown as typeof spawn,
+        readProcessStartToken: () => null,
+        signal: controller.signal,
+      })
+      controller.abort()
+      // The command's own deadline passes in between and must not start a second kill.
+      await vi.advanceTimersByTimeAsync(FORCE_KILL_DELAY_MS + PROCESS_ABANDON_GRACE_MS)
+      expect(await pending).toMatchObject({ exitCode: null, timedOut: false })
+      expect(escalate).toHaveBeenCalledTimes(1)
+      expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+    } finally {
+      escalate.mockRestore()
+    }
   })
 
   it('passes a missing spawn token through as a non-destructive timeout', async () => {

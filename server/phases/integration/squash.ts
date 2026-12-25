@@ -7,8 +7,48 @@ import { parseGitPathListZ } from '../../git/statusPorcelain'
 import { runGit, runGitMutationOrThrow } from '../../git/runCommand'
 import { getErrorMessage } from '@shared/typeGuards'
 import { hasPendingOpencodeStepsRestore, isRootOpencodeConfigPath } from '../execution/opencodeStepsConfig'
-import { filterStageableFiles } from '../execution/gitOps'
+import { filterIndexedFiles, filterStageableFiles, stageFiles } from '../execution/gitOps'
 import { join } from 'node:path'
+
+/**
+ * Where a rewrite records the head it is about to leave.
+ *
+ * Both functions below move the branch to the merge base and commit on top of
+ * it. If the process ends in between, the ticket's work is reachable only
+ * through this ref. The name states which operation wrote it and the merge base
+ * it moved to, so a ref that does not describe the current state is never used.
+ * `refs/worktree/` belongs to one worktree and disappears with it.
+ */
+const PRE_REWRITE_REF_ROOT = 'refs/worktree/looptroop'
+type RewriteOperation = 'squash' | 'filter'
+
+function preRewriteRef(operation: RewriteOperation, mergeBase: string): string {
+  return `${PRE_REWRITE_REF_ROOT}/${operation}/${mergeBase}`
+}
+
+/**
+ * Puts the branch back where an interrupted rewrite found it, and drops every
+ * record that does not match.
+ *
+ * Call it before anything reads or changes the worktree: until then HEAD is the
+ * merge base and the ticket's work looks as if it never happened.
+ */
+export async function recoverInterruptedRewrite(worktreePath: string, operation: RewriteOperation): Promise<boolean> {
+  const runGit = (args: string[]) => runSquashGit(worktreePath, args)
+  const refs = (await runGit(['for-each-ref', '--format=%(refname)', `${PRE_REWRITE_REF_ROOT}/`])).split('\n').filter(Boolean)
+  if (refs.length === 0) return false
+
+  const current = preRewriteRef(operation, await runGit(['rev-parse', 'HEAD']))
+  const recovered = refs.includes(current)
+  if (recovered) {
+    // The squash never touched the files, so only the branch and index go back.
+    // The filter emptied them: `--keep` brings them back and refuses, changing
+    // nothing, if that would overwrite an edit made since.
+    await runGit(['reset', operation === 'squash' ? '--mixed' : '--keep', current])
+  }
+  for (const ref of refs) await runGit(['update-ref', '-d', ref])
+  return recovered
+}
 
 /**
  * The one runner for this file.
@@ -66,6 +106,25 @@ function excludePendingOpencodeConfig(worktreePath: string, files: readonly stri
   return files.filter((file) => !isRootOpencodeConfigPath(file, worktreePath))
 }
 
+/** A leftover record is harmless: it no longer matches HEAD, and the next run removes it. */
+async function forgetPreRewriteHead(worktreePath: string, ref: string): Promise<void> {
+  await runGit(worktreePath, ['update-ref', '-d', ref])
+}
+
+/** The given paths that the index, the merge base and every commit since it have never held. */
+export async function filterUnknownFiles(worktreePath: string, files: string[], mergeBase: string): Promise<string[]> {
+  const known = new Set(filterIndexedFiles(worktreePath, files))
+  for (let index = 0; index < files.length; index += GIT_ADD_BATCH_SIZE) {
+    const batch = files.slice(index, index + GIT_ADD_BATCH_SIZE).map(literalPathspec)
+    const touched = await runSquashGit(worktreePath, [
+      'log', '-m', '--format=', '--name-only', '--no-renames', '-z', `${mergeBase}..HEAD`, '--', ...batch,
+    ])
+    const inBase = await runSquashGit(worktreePath, ['ls-tree', '-r', '--name-only', '-z', mergeBase, '--', ...batch])
+    for (const file of [...parsePathList(touched), ...parsePathList(inBase)]) known.add(file)
+  }
+  return files.filter((file) => !known.has(file))
+}
+
 export async function prepareSquashCandidate(
   worktreePath: string,
   baseBranch: string,
@@ -75,9 +134,11 @@ export async function prepareSquashCandidate(
 ): Promise<SquashResult> {
   let preSquashHead: string | undefined
   let resetForSquash = false
+  let recordRef: string | undefined
   const runGit = (args: string[]) => runSquashGit(worktreePath, args)
 
   try {
+    await recoverInterruptedRewrite(worktreePath, 'squash')
     const baseBranchRef = resolveBaseBranchRef(worktreePath, baseBranch)
     preSquashHead = await runGit(['rev-parse', 'HEAD'])
     const mergeBase = await runGit(['merge-base', 'HEAD', baseBranchRef])
@@ -109,25 +170,34 @@ export async function prepareSquashCandidate(
       }
     }
 
-    await runGit(['reset', '--mixed', mergeBase])
-    resetForSquash = true
-
-    // A file the ticket added and later deleted without committing has no net
-    // change to stage. An explicit path that never existed must still fail.
+    // An explicit path that never existed must fail. One the ticket itself
+    // removed again has nothing left to stage; asked before the reset, while
+    // the index still knows about files that were only ever staged.
     const committed = new Set(committedCandidateFiles)
-    const stageable = new Set(filterStageableFiles(worktreePath, committedCandidateFiles))
-    const stageableFiles = candidateFiles.filter((file) => !committed.has(file) || stageable.has(file))
-    for (let index = 0; index < stageableFiles.length; index += GIT_ADD_BATCH_SIZE) {
-      const batch = stageableFiles.slice(index, index + GIT_ADD_BATCH_SIZE)
-      // Candidate paths are explicit, validated delivery decisions. `-f`
-      // lets an explicitly declared permanent artifact override a repository
-      // ignore rule without sweeping any other ignored/local files.
-      await runGit(['add', '-v', '-f', '-A', '--', ...batch.map(literalPathspec)])
+    const explicitOnly = candidateFiles.filter((file) => !committed.has(file))
+    const present = new Set(filterStageableFiles(worktreePath, explicitOnly))
+    const absent = explicitOnly.filter((file) => !present.has(file))
+    const unknown = await filterUnknownFiles(worktreePath, absent, mergeBase)
+    if (unknown.length > 0) throw new Error(`Selected files do not exist: ${unknown.join(', ')}`)
+
+    if (preSquashHead !== mergeBase) {
+      const ref = preRewriteRef('squash', mergeBase)
+      await runGit(['update-ref', ref, preSquashHead])
+      recordRef = ref
     }
+    // Set first: a reset that was stopped halfway has to be undone too.
+    resetForSquash = true
+    await runGit(['reset', '--mixed', mergeBase])
+
+    // Candidate paths are explicit, validated delivery decisions. `-f`
+    // lets an explicitly declared permanent artifact override a repository
+    // ignore rule without sweeping any other ignored/local files.
+    await stageFiles(worktreePath, candidateFiles, ['-v', '-f', '-A'])
 
     const stagedChanges = parsePathList(await runGit(['diff', '--cached', '--name-only', '-z', '--', ...REPO_SCOPE_PATHSPECS]))
     if (stagedChanges.length === 0) {
       await runGit(['reset', '--mixed', preSquashHead])
+      resetForSquash = false
       ensureNoTrackedWorktreeChanges(worktreePath, 'no-change integration')
       return {
         success: true,
@@ -163,6 +233,7 @@ export async function prepareSquashCandidate(
     if (resetForSquash && preSquashHead) {
       try {
         await runGit(['reset', '--mixed', preSquashHead])
+        resetForSquash = false
       } catch {
         // Preserve the original error; caller-level recovery records the failure context.
       }
@@ -171,6 +242,8 @@ export async function prepareSquashCandidate(
       success: false,
       message: getErrorMessage(error),
     }
+  } finally {
+    if (recordRef && !resetForSquash) await forgetPreRewriteHead(worktreePath, recordRef)
   }
 }
 
@@ -184,9 +257,11 @@ export async function rewriteCandidateCommitWithFiles(
 ): Promise<SquashResult> {
   let preRewriteHead: string | undefined
   let resetForRewrite = false
+  let recordRef: string | undefined
   const runGit = (args: string[]) => runSquashGit(worktreePath, args)
 
   try {
+    await recoverInterruptedRewrite(worktreePath, 'filter')
     preRewriteHead = await runGit(['rev-parse', 'HEAD'])
     const candidateFiles = excludePendingOpencodeConfig(worktreePath, uniqueCandidatePaths(worktreePath, includedFiles))
 
@@ -254,21 +329,29 @@ export async function rewriteCandidateCommitWithFiles(
     // rewrite is meant to write from local-only output standing in its way.
     ensureNoUntrackedPathsOverwrittenBy(worktreePath, presentFiles, 'the candidate rewrite')
 
-    await runGit(['reset', '--hard', mergeBase])
-    resetForRewrite = true
-
-    for (let index = 0; index < presentFiles.length; index += GIT_ADD_BATCH_SIZE) {
-      const batch = presentFiles.slice(index, index + GIT_ADD_BATCH_SIZE)
-      await runGit(['checkout', candidateCommitSha, '--', ...batch.map(literalPathspec)])
+    if (preRewriteHead !== mergeBase) {
+      const ref = preRewriteRef('filter', mergeBase)
+      await runGit(['update-ref', ref, preRewriteHead])
+      recordRef = ref
     }
+    // Set first: a reset that was stopped halfway has to be undone too.
+    resetForRewrite = true
+    await runGit(['reset', '--hard', mergeBase])
+
+    // Deletions first: a deleted file may stand where a directory has to go, or the reverse.
     for (let index = 0; index < deletedFiles.length; index += GIT_ADD_BATCH_SIZE) {
       const batch = deletedFiles.slice(index, index + GIT_ADD_BATCH_SIZE)
       await runGit(['rm', '-f', '--ignore-unmatch', '--', ...batch.map(literalPathspec)])
+    }
+    for (let index = 0; index < presentFiles.length; index += GIT_ADD_BATCH_SIZE) {
+      const batch = presentFiles.slice(index, index + GIT_ADD_BATCH_SIZE)
+      await runGit(['checkout', candidateCommitSha, '--', ...batch.map(literalPathspec)])
     }
 
     const stagedChanges = parsePathList(await runGit(['diff', '--cached', '--name-only', '-z', '--', ...REPO_SCOPE_PATHSPECS]))
     if (stagedChanges.length === 0) {
       await runGit(['reset', '--hard', preRewriteHead])
+      resetForRewrite = false
       return {
         success: false,
         message: 'No candidate changes were available after file audit filtering',
@@ -301,6 +384,7 @@ export async function rewriteCandidateCommitWithFiles(
     if (resetForRewrite && preRewriteHead) {
       try {
         await runGit(['reset', '--hard', preRewriteHead])
+        resetForRewrite = false
       } catch {
         // Preserve the original error; caller-level recovery records the failure context.
       }
@@ -311,5 +395,7 @@ export async function rewriteCandidateCommitWithFiles(
       mergeBase,
       preSquashHead: preRewriteHead,
     }
+  } finally {
+    if (recordRef && !resetForRewrite) await forgetPreRewriteHead(worktreePath, recordRef)
   }
 }

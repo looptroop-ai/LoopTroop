@@ -18,6 +18,7 @@ function runRefine(
   adapter: MockOpenCodeAdapter,
   validateResponse?: (content: string) => { normalizedContent?: string },
   maxStructuredRetries = 1,
+  modelVariant?: string,
 ) {
   return refineDraft(
     adapter,
@@ -37,6 +38,7 @@ function runRefine(
     undefined,
     'default',
     maxStructuredRetries,
+    modelVariant,
   )
 }
 
@@ -53,8 +55,9 @@ describe('refineDraft treats an empty response as a validation failure', () => {
     adapter.mockResponses.set('mock-session-1', '')
     adapter.mockResponses.set('mock-session-2', 'refined output')
 
-    const result = await runRefine(adapter, (content) => ({ normalizedContent: content }))
+    const result = await runRefine(adapter, (content) => ({ normalizedContent: content }), 1, 'high')
 
+    expect(adapter.promptCalls.map((call) => call.options?.variant)).toEqual(['high', 'high'])
     expect(result.content).toBe('refined output')
     expect(result.rawAttempts).toEqual([
       expect.objectContaining({ attempt: 1, outcome: 'rejected', rawResponse: '', failureClass: 'empty_response' }),

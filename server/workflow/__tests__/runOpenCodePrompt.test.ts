@@ -40,7 +40,7 @@ import {
   requestSessionContinuation,
 } from '../../opencode/sessionContinuation'
 import { WorkflowDeadlineTimeoutError } from '../../lib/deadlineErrors'
-import { createWorkBudget } from '../workBudget'
+import { createWorkBudget, getTicketWaitingMs, resumeTicketWork, suspendTicketWork } from '../workBudget'
 import { removeTempDir } from '../../test/tempDir'
 import { V2OpenCodeHttpError } from '../../opencode/v2Transport'
 import { savePhaseRetryNote, hasSessionRetryGuidance } from '../retryNotes'
@@ -1863,6 +1863,34 @@ describe('runOpenCodePrompt', () => {
     } finally {
       budget.release()
     }
+  })
+
+  it.each([
+    ['session validation fails', { skipSessionValidation: false, timeoutMs: 60_000 }],
+    ['the deadline has already passed', { skipSessionValidation: true, timeoutDeadline: Date.now() - 1 }],
+  ])('releases the budget it created when %s before the prompt is sent', async (_name, options) => {
+    const { ticket } = await createInitializedTestTicket(repoManager)
+    const adapter = new TestOpenCodeAdapter([])
+
+    await expect(runOpenCodeSessionPrompt({
+      adapter,
+      session: { id: 'never-owned-session' },
+      parts: [{ type: 'text', content: 'Do not dispatch this prompt' }],
+      sessionOwnership: { ticketId: ticket.id, phase: 'DRAFTING_PRD', phaseAttempt: 1 },
+      ...options,
+    })).rejects.toThrow()
+    expect(adapter.promptCalls).toEqual([])
+
+    // A ticket with no live budget forgets its waiting time once the wait ends.
+    vi.useFakeTimers()
+    try {
+      suspendTicketWork(ticket.id)
+      vi.advanceTimersByTime(5_000)
+      resumeTicketWork(ticket.id)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(getTicketWaitingMs(ticket.id)).toBe(0)
   })
 
   it('sends the shared deny-all permission policy when toolPolicy is disabled', async () => {

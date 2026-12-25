@@ -1,5 +1,5 @@
 import { getErrorMessage } from '@shared/typeGuards'
-import { isCommandAvailable, runGitOrThrow } from './runCommand'
+import { COMMAND_AVAILABILITY_TIMEOUT_MS, runCommand, runGitOrThrow } from './runCommand'
 import { assertSafeRefName } from './ref'
 
 /**
@@ -27,9 +27,9 @@ export const GIT_PUSH_TIMEOUT_MS = 120_000
  * a helper that cannot run would turn a clear "no credentials" into a confusing
  * helper failure.
  */
-function ghCredentialEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+async function ghCredentialEnv(baseEnv: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
   if (!baseEnv.GH_TOKEN && !baseEnv.GITHUB_TOKEN) return {}
-  if (!ghIsInstalled(baseEnv)) return {}
+  if (!await ghIsInstalled(baseEnv)) return {}
 
   // Placed after any GIT_CONFIG_* pairs the environment already carries, rather
   // than at index 0, so this adds a helper instead of overwriting one.
@@ -50,8 +50,13 @@ function ghCredentialEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Proce
   }
 }
 
-function ghIsInstalled(baseEnv: NodeJS.ProcessEnv): boolean {
-  return isCommandAvailable('gh', baseEnv)
+/** Asynchronous: `gh --version` takes hundreds of milliseconds, and this runs before every remote git call. */
+async function ghIsInstalled(baseEnv: NodeJS.ProcessEnv): Promise<boolean> {
+  return (await runCommand('gh', ['--version'], {
+    timeoutMs: COMMAND_AVAILABILITY_TIMEOUT_MS,
+    env: baseEnv,
+    log: false,
+  })).ok
 }
 
 /**
@@ -65,8 +70,8 @@ function ghIsInstalled(baseEnv: NodeJS.ProcessEnv): boolean {
  * remote fetches all have to agree, or the one that does not is the one that
  * stalls.
  */
-export function gitPushEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...ghCredentialEnv(baseEnv) }
+export function gitPushEnv(baseEnv: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
+  return ghCredentialEnv(baseEnv)
 }
 
 /**
@@ -74,8 +79,8 @@ export function gitPushEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Pro
  * a stalled push or `ls-remote` would otherwise hold the daemon thread for the
  * full two minutes.
  */
-function runGit(projectPath: string, args: string[]): Promise<string> {
-  return runGitOrThrow(projectPath, args, { timeoutMs: GIT_PUSH_TIMEOUT_MS, env: gitPushEnv() })
+async function runGit(projectPath: string, args: string[]): Promise<string> {
+  return runGitOrThrow(projectPath, args, { timeoutMs: GIT_PUSH_TIMEOUT_MS, env: await gitPushEnv() })
 }
 
 export interface PushBranchRefResult {

@@ -158,6 +158,17 @@ describe('generateFinalTests', () => {
     },
   )
 
+  it('keeps the configured model variant on a structured retry', async () => {
+    const adapter = new SequencedMockOpenCodeAdapter()
+    adapter.mockResponses.set('mock-session-1#1', 'I added tests to cover the whole ticket.')
+    adapter.mockResponses.set('mock-session-1#2', '<FINAL_TEST_COMMANDS>\ncommands: npm test\n</FINAL_TEST_COMMANDS>')
+    await generateFinalTests(adapter, [{ type: 'text', content: 'Ticket context' }], '/tmp/test', undefined, {
+      model: 'test-vendor/test-model',
+      variant: 'high',
+    })
+    expect(adapter.promptCalls.map((call) => call.options?.variant)).toEqual(['high', 'high'])
+  })
+
   it('restarts final test generation in a fresh session after an empty response', async () => {
     const adapter = new SequencedMockOpenCodeAdapter()
     adapter.mockResponses.set('mock-session-1#1', '')

@@ -139,8 +139,12 @@ describe('executeBead', () => {
       [{ type: 'text', content: 'Bead context' }],
       '/tmp/test',
       1,
+      undefined,
+      undefined,
+      { model: 'model-a', variant: 'high' },
     )
 
+    expect(adapter.promptCalls.map((call) => call.options?.variant)).toEqual(['high', 'high'])
     expect(result.success).toBe(true)
     expect(result.iteration).toBe(1)
     expect(result.output).toContain('<BEAD_STATUS>')

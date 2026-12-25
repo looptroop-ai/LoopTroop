@@ -1,10 +1,11 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { afterAll, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { createFixtureRepoManager } from '../../../test/fixtureRepo'
 import { applyOpencodeStepsConfig, restoreOpencodeStepsConfig } from '../../execution/opencodeStepsConfig'
-import { prepareSquashCandidate, rewriteCandidateCommitWithFiles } from '../squash'
+import { prepareSquashCandidate, recoverInterruptedRewrite, rewriteCandidateCommitWithFiles } from '../squash'
 import { TEST } from '../../../test/factories'
 
 const BRANCH = TEST.externalId
@@ -517,5 +518,297 @@ describe('prepareSquashCandidate', () => {
     expect(result.success).toBe(true)
     expect(execFileSync('git', ['-C', repoDir, 'ls-tree', '-r', '-z', '--name-only', 'HEAD'], { encoding: 'utf8' }))
       .toContain(`${name}\0`)
+  })
+})
+
+const PRE_REWRITE_REFS = 'refs/worktree/looptroop'
+
+function records(repoDir: string): string {
+  return git(repoDir, ['for-each-ref', '--format=%(refname)', PRE_REWRITE_REFS])
+}
+
+/**
+ * Runs one of the two rewrites in a process of its own that is killed the
+ * moment it starts the given git command, as a daemon that dies there would be.
+ */
+function interruptAt(command: string, call: string): void {
+  const dir = mkdtempSync(resolve(tmpdir(), 'looptroop-squash-crash-'))
+  try {
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+    writeFileSync(
+      resolve(dir, 'git'),
+      `#!/bin/sh\nfor a in "$@"; do if [ "$a" = "${command}" ]; then kill -9 $PPID; exit 1; fi; done\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    )
+    const script = resolve(dir, 'run.mts')
+    writeFileSync(script, `const m = await import(${JSON.stringify(resolve('server/phases/integration/squash.ts'))})\nawait m.${call}\n`)
+    const run = spawnSync(process.execPath, ['--import', 'tsx', script], {
+      encoding: 'utf8',
+      env: { ...process.env, TSX_TSCONFIG_PATH: resolve('tsconfig.json'), LOOPTROOP_CONFIG_DIR: dir, PATH: `${dir}:${process.env.PATH}` },
+    })
+    expect(run.signal, run.stderr).toBe('SIGKILL')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+describe.runIf(process.platform !== 'win32')('a rewrite cut short by the end of the process', () => {
+  function makeSquashBranch(repoDir: string) {
+    git(repoDir, ['checkout', '-b', BRANCH])
+    writeFileSync(resolve(repoDir, 'README.md'), 'changed by the ticket\n')
+    writeFileSync(resolve(repoDir, 'src.ts'), 'feature\n')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'bead 1'])
+    writeFileSync(resolve(repoDir, 'final.test.ts'), 'test\n')
+    return { head: git(repoDir, ['rev-parse', 'HEAD']), mergeBase: git(repoDir, ['rev-parse', 'main']) }
+  }
+  const squash = (repoDir: string) => prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH, ['final.test.ts'])
+  const squashCall = (repoDir: string) => `prepareSquashCandidate(${JSON.stringify(repoDir)}, 'main', 'Title', '${BRANCH}', ['final.test.ts'])`
+
+  it.each(['add', 'commit'])('squashes the whole ticket on the next run after dying at git %s', async (command) => {
+    const repoDir = repoManager.createRepo()
+    const { head, mergeBase } = makeSquashBranch(repoDir)
+    interruptAt(command, squashCall(repoDir))
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(mergeBase)
+
+    // Edited between the crash and the restart: kept, as in a run without one.
+    writeFileSync(resolve(repoDir, 'src.ts'), 'feature, edited by hand\n')
+    const result = await squash(repoDir)
+
+    expect(result).toMatchObject({ success: true, preSquashHead: head, mergeBase })
+    expect(git(repoDir, ['diff', '--name-only', 'main', 'HEAD']).split('\n')).toEqual(['README.md', 'final.test.ts', 'src.ts'])
+    expect(git(repoDir, ['show', 'HEAD:src.ts'])).toBe('feature, edited by hand')
+    expect(records(repoDir)).toBe('')
+  }, 60_000)
+
+  function makeFilterBranch(repoDir: string) {
+    git(repoDir, ['checkout', '-b', BRANCH])
+    git(repoDir, ['rm', '-q', 'README.md'])
+    writeFileSync(resolve(repoDir, 'src.ts'), 'feature\n')
+    writeFileSync(resolve(repoDir, 'junk.log'), 'junk\n')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'candidate'])
+    return { candidate: git(repoDir, ['rev-parse', 'HEAD']), mergeBase: git(repoDir, ['rev-parse', 'main']) }
+  }
+  const filter = (repoDir: string, mergeBase: string, candidate: string) => (
+    rewriteCandidateCommitWithFiles(repoDir, mergeBase, candidate, 'Title', BRANCH, ['src.ts', 'README.md'])
+  )
+  const filterCall = (repoDir: string, mergeBase: string, candidate: string) => (
+    `rewriteCandidateCommitWithFiles(${JSON.stringify(repoDir)}, '${mergeBase}', '${candidate}', 'Title', '${BRANCH}', ['src.ts', 'README.md'])`
+  )
+
+  it.each(['checkout', 'rm', 'commit'])('filters the candidate on the next run after dying at git %s', async (command) => {
+    const repoDir = repoManager.createRepo()
+    const { candidate, mergeBase } = makeFilterBranch(repoDir)
+    interruptAt(command, filterCall(repoDir, mergeBase, candidate))
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(mergeBase)
+
+    expect(await filter(repoDir, mergeBase, candidate)).toMatchObject({ success: true, preSquashHead: candidate })
+
+    expect(git(repoDir, ['diff', '--name-status', 'main', 'HEAD']).split('\n')).toEqual(['D\tREADME.md', 'A\tsrc.ts'])
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('')
+    expect(records(repoDir)).toBe('')
+  }, 60_000)
+
+  it.each(['README.md', 'src.ts'])('never overwrites %s when it was edited after the crash', async (file) => {
+    const repoDir = repoManager.createRepo()
+    const { candidate, mergeBase } = makeFilterBranch(repoDir)
+    interruptAt('commit', filterCall(repoDir, mergeBase, candidate))
+    writeFileSync(resolve(repoDir, file), 'edited by hand\n')
+
+    expect((await filter(repoDir, mergeBase, candidate)).success).toBe(false)
+    expect(readFileSync(resolve(repoDir, file), 'utf8')).toBe('edited by hand\n')
+
+    // Once the edit is out of the way the work is still there to deliver.
+    rmSync(resolve(repoDir, file))
+    if (file === 'src.ts') git(repoDir, ['checkout', candidate, '--', file])
+    expect((await filter(repoDir, mergeBase, candidate)).success).toBe(true)
+  }, 60_000)
+})
+
+describe('recoverInterruptedRewrite', () => {
+  it('ignores and removes a record that does not describe the current state', async () => {
+    const repoDir = repoManager.createRepo()
+    const { candidate, mergeBase } = makeCandidate(repoDir)
+    const record = (operation: string, base: string) => git(repoDir, ['update-ref', `${PRE_REWRITE_REFS}/${operation}/${base}`, candidate])
+
+    // The branch moved on after the record was written.
+    writeFileSync(resolve(repoDir, 'later.ts'), 'later\n')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'later work'])
+    const later = git(repoDir, ['rev-parse', 'HEAD'])
+    record('squash', mergeBase)
+    expect(await recoverInterruptedRewrite(repoDir, 'squash')).toBe(false)
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(later)
+    expect(records(repoDir)).toBe('')
+
+    // Written by the other operation, or for another merge base.
+    git(repoDir, ['reset', '-q', '--hard', mergeBase])
+    record('filter', mergeBase)
+    record('squash', later)
+    expect(await recoverInterruptedRewrite(repoDir, 'squash')).toBe(false)
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(mergeBase)
+    expect(records(repoDir)).toBe('')
+  })
+
+  it('leaves no record behind after a success, a failure or a run without changes', async () => {
+    const repoDir = repoManager.createRepo()
+    const { candidate } = makeCandidate(repoDir)
+    git(repoDir, ['config', 'commit.gpgSign', 'true'])
+    git(repoDir, ['config', 'gpg.program', resolve(repoDir, 'no-such-gpg')])
+    expect((await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).success).toBe(false)
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(candidate)
+    expect(records(repoDir)).toBe('')
+
+    git(repoDir, ['config', 'commit.gpgSign', 'false'])
+    expect((await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).success).toBe(true)
+    expect(records(repoDir)).toBe('')
+  })
+
+  it('does not share a record with another worktree of the repository', async () => {
+    const repoDir = repoManager.createRepo()
+    const { candidate, mergeBase } = makeCandidate(repoDir)
+    git(repoDir, ['update-ref', `${PRE_REWRITE_REFS}/squash/${mergeBase}`, candidate])
+    const other = resolve(repoDir, '.looptroop-other')
+    git(repoDir, ['worktree', 'add', '-q', '-b', 'other', other, mergeBase])
+
+    expect(await recoverInterruptedRewrite(other, 'squash')).toBe(false)
+    expect(git(other, ['rev-parse', 'HEAD'])).toBe(mergeBase)
+    expect(records(repoDir)).not.toBe('')
+  })
+})
+
+describe('squashing paths that changed kind', () => {
+  const files = (repoDir: string) => git(repoDir, ['diff', '--name-status', '--no-renames', 'main', 'HEAD']).split('\n')
+
+  it('never commits ignored or local-only files from a directory that replaced a file', async () => {
+    const repoDir = repoManager.createRepo()
+    writeFileSync(resolve(repoDir, 'config'), 'x\n')
+    writeFileSync(resolve(repoDir, '.gitignore'), '*.secret\n')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'seed'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    rmSync(resolve(repoDir, 'config'))
+    mkdirSync(resolve(repoDir, 'config'))
+    writeFileSync(resolve(repoDir, 'config', 'a.ts'), 'a\n')
+    git(repoDir, ['add', '-A'])
+    git(repoDir, ['commit', '-m', 'work'])
+    writeFileSync(resolve(repoDir, 'config', 'my.secret'), 'PASSWORD')
+    writeFileSync(resolve(repoDir, 'config', 'local.log'), 'noise')
+
+    expect((await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).success).toBe(true)
+    expect(files(repoDir)).toEqual(['D\tconfig', 'A\tconfig/a.ts'])
+  })
+
+  it('squashes a directory of more files than one batch that became a file', async () => {
+    const repoDir = repoManager.createRepo()
+    mkdirSync(resolve(repoDir, 'dir'))
+    for (let index = 0; index < 150; index += 1) writeFileSync(resolve(repoDir, 'dir', `${index}`), `${index}\n`)
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'seed'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    rmSync(resolve(repoDir, 'dir'), { recursive: true })
+    writeFileSync(resolve(repoDir, 'dir'), 'a file now\n')
+    git(repoDir, ['add', '-A'])
+    git(repoDir, ['commit', '-m', 'work'])
+
+    expect(await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).toMatchObject({ success: true })
+    expect(files(repoDir)).toHaveLength(151)
+  })
+
+  it('accepts selected files that the ticket itself added and removed again', async () => {
+    const repoDir = repoManager.createRepo()
+    makeCandidate(repoDir)
+    writeFileSync(resolve(repoDir, 'dropped.ts'), 'x\n')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'add'])
+    git(repoDir, ['rm', '-q', 'dropped.ts'])
+    git(repoDir, ['commit', '-m', 'the checkpoint commits the deletion'])
+    writeFileSync(resolve(repoDir, 'staged-only.ts'), 'x\n')
+    git(repoDir, ['add', 'staged-only.ts'])
+    rmSync(resolve(repoDir, 'staged-only.ts'))
+    git(repoDir, ['mv', 'README.md', 'MOVED.md'])
+
+    const selected = ['dropped.ts', 'staged-only.ts', 'MOVED.md', 'README.md']
+    expect(await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH, selected)).toMatchObject({ success: true })
+    expect(files(repoDir)).toEqual(['A\tMOVED.md', 'D\tREADME.md', 'A\tsrc.ts'])
+  })
+
+  it.runIf(process.platform !== 'win32')('squashes a directory that became a symlink', async () => {
+    const repoDir = repoManager.createRepo()
+    mkdirSync(resolve(repoDir, 'dir'))
+    writeFileSync(resolve(repoDir, 'dir', 'a'), 'a\n')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'seed'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    rmSync(resolve(repoDir, 'dir'), { recursive: true })
+    symlinkSync('README.md', resolve(repoDir, 'dir'))
+    git(repoDir, ['add', '-A'])
+    git(repoDir, ['commit', '-m', 'work'])
+
+    expect((await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).success).toBe(true)
+    expect(files(repoDir)).toEqual(['A\tdir', 'D\tdir/a'])
+  })
+})
+
+describe('filtering a candidate in which paths changed kind', () => {
+  type Tree = Record<string, string | { link: string }>
+
+  function writeTree(repoDir: string, tree: Tree): void {
+    for (const [path, content] of Object.entries(tree)) {
+      mkdirSync(resolve(repoDir, path, '..'), { recursive: true })
+      if (typeof content === 'string') writeFileSync(resolve(repoDir, path), content)
+      else symlinkSync(content.link, resolve(repoDir, path))
+    }
+  }
+
+  function makeKindChange(repoDir: string, name: string, before: Tree, after: Tree) {
+    writeFileSync(resolve(repoDir, '.gitignore'), '*.secret\n')
+    writeTree(repoDir, before)
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'seed'])
+    const mergeBase = git(repoDir, ['rev-parse', 'HEAD'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    rmSync(resolve(repoDir, name), { recursive: true })
+    writeTree(repoDir, { ...after, 'junk.log': 'left out by the audit' })
+    git(repoDir, ['add', '-A'])
+    git(repoDir, ['commit', '-m', 'candidate'])
+    return { mergeBase, candidate: git(repoDir, ['rev-parse', 'HEAD']) }
+  }
+
+  const cases: Array<[string, Tree, Tree]> = [
+    ['file to directory', { swap: 'x' }, { 'swap/a.ts': 'a', 'swap/b/c.ts': 'c' }],
+    ['directory to file', { 'swap/a.ts': 'a', 'swap/b/c.ts': 'c' }, { swap: 'x' }],
+  ]
+  if (process.platform !== 'win32') {
+    cases.push(
+      ['link to directory', { swap: { link: 'README.md' } }, { 'swap/a.ts': 'a' }],
+      ['directory to link', { 'swap/a.ts': 'a' }, { swap: { link: 'README.md' } }],
+    )
+  }
+
+  it.each(cases)('keeps both sides of %s', async (_, before, after) => {
+    const repoDir = repoManager.createRepo()
+    const { mergeBase, candidate } = makeKindChange(repoDir, 'swap', before, after)
+    const selected = [...Object.keys(before), ...Object.keys(after)]
+
+    expect(await rewriteCandidateCommitWithFiles(repoDir, mergeBase, candidate, 'Title', BRANCH, selected))
+      .toMatchObject({ success: true })
+
+    expect(git(repoDir, ['diff', '--name-status', '--no-renames', mergeBase, 'HEAD']).split('\n').sort()).toEqual([
+      ...Object.keys(after).map((path) => `A\t${path}`),
+      ...Object.keys(before).map((path) => `D\t${path}`),
+    ].sort())
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('')
+  })
+
+  it('still refuses when the merge base would write over an ignored file', async () => {
+    const repoDir = repoManager.createRepo()
+    const { mergeBase, candidate } = makeKindChange(repoDir, 'swap', { swap: 'x' }, { 'swap/a.ts': 'a' })
+    writeFileSync(resolve(repoDir, 'swap', 'my.secret'), 'PASSWORD')
+
+    expect((await rewriteCandidateCommitWithFiles(repoDir, mergeBase, candidate, 'Title', BRANCH, ['swap', 'swap/a.ts'])).success).toBe(false)
+    expect(readFileSync(resolve(repoDir, 'swap', 'my.secret'), 'utf8')).toBe('PASSWORD')
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(candidate)
   })
 })

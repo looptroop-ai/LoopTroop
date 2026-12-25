@@ -963,28 +963,8 @@ export async function handleCoding(
           );
         }
 
-        const doneNow = new Date().toISOString();
-        const completedBeads = freshBeads.map((bead) =>
-          bead.id === finalizingBead.id
-            ? {
-                ...bead,
-                status: "done" as const,
-                iteration: result.iteration,
-                updatedAt: doneNow,
-                completedAt: doneNow,
-              }
-            : bead,
-        );
-        writeTicketBeads(ticketId, completedBeads);
-        updateTicketProgressFromBeads(ticketId, completedBeads);
-        recordBeadMetric(
-          ticketId,
-          completedBeads.find((bead) => bead.id === finalizingBead.id) ??
-            finalizingBead,
-          completedBeads,
-        );
-
-        // Capture code-only diff for this bead (excludes .ticket/** metadata)
+        // Capture code-only diff for this bead (excludes .ticket/** metadata).
+        // Before the bead is marked done: a restart never returns to a done bead.
         if (beadStartCommit) {
           try {
             const diffResult = await withCommandLoggingFieldsAsync(
@@ -1015,6 +995,27 @@ export async function handleCoding(
             );
           }
         }
+
+        const doneNow = new Date().toISOString();
+        const completedBeads = freshBeads.map((bead) =>
+          bead.id === finalizingBead.id
+            ? {
+                ...bead,
+                status: "done" as const,
+                iteration: result.iteration,
+                updatedAt: doneNow,
+                completedAt: doneNow,
+              }
+            : bead,
+        );
+        writeTicketBeads(ticketId, completedBeads);
+        updateTicketProgressFromBeads(ticketId, completedBeads);
+        recordBeadMetric(
+          ticketId,
+          completedBeads.find((bead) => bead.id === finalizingBead.id) ??
+            finalizingBead,
+          completedBeads,
+        );
 
         broadcaster.broadcast(ticketId, "bead_complete", {
           ticketId,

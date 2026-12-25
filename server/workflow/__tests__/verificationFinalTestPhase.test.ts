@@ -370,6 +370,89 @@ describe("handleFinalTest", () => {
     expect(sendEvent).toHaveBeenCalledWith({ type: "TESTS_PASSED" });
   });
 
+  it("keeps the notes of an interrupted run when the restarted run fails again", async () => {
+    const { ticket, context } = await createInitializedTestTicket(repoManager);
+    upsertLatestPhaseArtifact(
+      ticket.id,
+      "final_test_retry_notes",
+      "RUNNING_FINAL_TEST",
+      JSON.stringify({ notes: ["note 1", "note 2"] }),
+    );
+    // The real retry loop: its notes start empty on every run.
+    const { executeFinalTestWithRetries: runRealRetryLoop } =
+      await vi.importActual<
+        typeof import("../../phases/finalTest/executor")
+      >("../../phases/finalTest/executor");
+    executeFinalTestWithRetriesMock.mockImplementationOnce(
+      (
+        ...[adapter, parts, path, signal, options, callbacks]: Parameters<
+          typeof executeFinalTestWithRetries
+        >
+      ) =>
+        runRealRetryLoop(
+          adapter,
+          parts,
+          path,
+          signal,
+          { ...options, maxIterations: 4 },
+          {
+            ...callbacks,
+            executePlan: async () => ({
+              status: "failed",
+              passed: false,
+              checkedAt: TEST.timestamp,
+              plannedBy: TEST.implementer,
+              testFiles: [],
+              modifiedFiles: [],
+              fileEffects: [],
+              testsCount: null,
+              modelOutput: "",
+              commands: [],
+              errors: ["still failing"],
+            }),
+            generateRetryNote: async ({ attempt }) => `note ${attempt}`,
+          },
+          {
+            generatePlan: async () => ({
+              output: "",
+              commandPlan: {
+                markerFound: false,
+                commands: [],
+                summary: null,
+                testFiles: [],
+                modifiedFiles: [],
+                fileEffects: [],
+                testsCount: null,
+                errors: [],
+              },
+              structuredOutput: {
+                repairApplied: false,
+                repairWarnings: [],
+                autoRetryCount: 0,
+              },
+            }),
+          },
+        ),
+    );
+
+    await handleFinalTest(
+      ticket.id,
+      { ...context, lockedMainImplementer: TEST.implementer },
+      vi.fn(),
+      new AbortController().signal,
+    );
+
+    expect(
+      JSON.parse(
+        getLatestPhaseArtifact(
+          ticket.id,
+          "final_test_retry_notes",
+          "RUNNING_FINAL_TEST",
+        )!.content,
+      ),
+    ).toEqual({ notes: ["note 1", "note 2", "note 3", "note 4"] });
+  });
+
   it("reuses the final-test session once to classify an unknown untracked file, repairing an absolute command cwd", async () => {
     const { ticket, context, paths } = await createInitializedTestTicket(
       repoManager,
@@ -442,7 +525,11 @@ describe("handleFinalTest", () => {
     const sendEvent = vi.fn();
     await handleFinalTest(
       ticket.id,
-      { ...context, lockedMainImplementer: TEST.implementer },
+      {
+        ...context,
+        lockedMainImplementer: TEST.implementer,
+        lockedMainImplementerVariant: "high",
+      },
       sendEvent,
       new AbortController().signal,
     );
@@ -452,6 +539,7 @@ describe("handleFinalTest", () => {
       expect.objectContaining({
         session: { id: "final-test-session" },
         toolPolicy: "disabled",
+        variant: "high",
       }),
     );
     const artifact = getLatestPhaseArtifact(

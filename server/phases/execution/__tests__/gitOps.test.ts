@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { disableGitAutoMaintenance, makeTempDir, pinGitLineEndings, removeTempDir } from '../../../test/tempDir'
 import {
@@ -356,6 +356,103 @@ describe('commitBeadChanges', () => {
   function status(dir: string): string {
     return execFileSync('git', ['-C', dir, 'status', '--porcelain=v1'], { encoding: 'utf8' }).trim()
   }
+
+  function commitAll(dir: string, message: string): void {
+    execFileSync('git', ['-C', dir, 'add', '-A'], { stdio: 'pipe' })
+    execFileSync('git', ['-C', dir, 'commit', '-m', message], { stdio: 'pipe' })
+  }
+
+  function lastCommit(dir: string): string[] {
+    return execFileSync('git', ['-C', dir, 'show', '--format=', '--name-status', '--no-renames', 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
+  }
+
+  it('commits what is below a directory that replaced a file, and nothing ignored', async () => {
+    const dir = makeFreshRepo()
+    writeFileSync(join(dir, 'config'), 'x\n')
+    writeFileSync(join(dir, '.gitignore'), '*.secret\n')
+    commitAll(dir, 'seed')
+    rmSync(join(dir, 'config'))
+    mkdirSync(join(dir, 'config'))
+    writeFileSync(join(dir, 'config', 'a.ts'), 'a\n')
+    writeFileSync(join(dir, 'config', 'my.secret'), 'PASSWORD')
+
+    expect(await commitBeadChanges(dir, 'b', 'Split config')).toMatchObject({ committed: true })
+    expect(lastCommit(dir)).toEqual(['D\tconfig', 'A\tconfig/a.ts'])
+    expect(status(dir)).toBe('')
+  })
+
+  it('commits the deletion when the replacing directory holds only ignored files', async () => {
+    const dir = makeFreshRepo()
+    writeFileSync(join(dir, 'config'), 'x\n')
+    writeFileSync(join(dir, '.gitignore'), '*.secret\n')
+    commitAll(dir, 'seed')
+    rmSync(join(dir, 'config'))
+    mkdirSync(join(dir, 'config'))
+    writeFileSync(join(dir, 'config', 'my.secret'), 'PASSWORD')
+
+    expect(await commitBeadChanges(dir, 'b', 'Move config')).toMatchObject({ committed: true })
+    expect(lastCommit(dir)).toEqual(['D\tconfig'])
+    expect(status(dir)).toBe('')
+  })
+
+  it.runIf(process.platform !== 'win32')('commits a directory that became a symlink and a symlink that became a directory', async () => {
+    const dir = makeFreshRepo()
+    mkdirSync(join(dir, 'dir'))
+    writeFileSync(join(dir, 'dir', 'a'), 'a\n')
+    symlinkSync('dir', join(dir, 'link'))
+    commitAll(dir, 'seed')
+    rmSync(join(dir, 'dir'), { recursive: true })
+    symlinkSync('hello.ts', join(dir, 'dir'))
+    rmSync(join(dir, 'link'))
+    mkdirSync(join(dir, 'link'))
+    writeFileSync(join(dir, 'link', 'b'), 'b\n')
+
+    expect(await commitBeadChanges(dir, 'b', 'Swap kinds')).toMatchObject({ committed: true })
+    expect(lastCommit(dir)).toEqual(['A\tdir', 'D\tdir/a', 'D\tlink', 'A\tlink/b'])
+    expect(status(dir)).toBe('')
+  })
+
+  it('keeps long path lists off the command line and leaves other staged files alone', async () => {
+    const dir = makeFreshRepo()
+    mkdirSync(join(dir, 'src'))
+    for (let index = 0; index < 150; index += 1) writeFileSync(join(dir, 'src', `old-${index}.ts`), `${index}\n`)
+    commitAll(dir, 'seed')
+    for (let index = 0; index < 150; index += 1) {
+      rmSync(join(dir, 'src', `old-${index}.ts`))
+      writeFileSync(join(dir, 'src', `new-[${index}] ț.ts`), `new ${index}\n`)
+    }
+    writeFileSync(join(dir, 'opencode.json'), '{}\n')
+    execFileSync('git', ['-C', dir, 'add', 'opencode.json'], { stdio: 'pipe' })
+    const trace = join(dir, '.git', 'trace')
+    process.env.GIT_TRACE = trace
+    let result: Awaited<ReturnType<typeof commitBeadChanges>>
+    try {
+      result = await commitBeadChanges(dir, 'b', 'Many files', { excludePaths: ['opencode.json'] })
+    } finally {
+      delete process.env.GIT_TRACE
+    }
+
+    expect(result.committed).toBe(true)
+    expect(result.committableFiles).toHaveLength(300)
+    expect(lastCommit(dir)).toHaveLength(300)
+    expect(status(dir)).toBe('A  opencode.json')
+    // Windows refuses a command line over 32,767 characters.
+    const longest = Math.max(...readFileSync(trace, 'utf8').split('\n').map((line) => (line.match(/:\(literal\)/g) ?? []).length))
+    expect(longest).toBeLessThanOrEqual(100)
+  })
+
+  it('stores a plain diff whatever the user configured git to show', async () => {
+    const dir = makeFreshRepo()
+    const start = headSha(dir)
+    writeFileSync(join(dir, 'feature.ts'), 'feature\n')
+    commitAll(dir, 'work')
+    const plain = captureBeadDiff(dir, start)
+    execFileSync('git', ['-C', dir, 'config', 'color.ui', 'always'], { stdio: 'pipe' })
+    execFileSync('git', ['-C', dir, 'config', 'diff.external', 'echo'], { stdio: 'pipe' })
+
+    expect(plain).toMatchObject({ ok: true, diff: expect.stringContaining('+feature') })
+    expect(captureBeadDiff(dir, start)).toEqual(plain)
+  })
 
   it('leaves nothing staged when the commit fails', async () => {
     const dir = makeFreshRepo()

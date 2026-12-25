@@ -10,6 +10,7 @@ import {
 } from '../hookValidation'
 import { createShellCommandSpec } from '@shared/commandSpec'
 import { DEFAULT_GIT_HOOK_POLICY } from '@shared/gitHookPolicy'
+import { CancelledError } from '../../../council/types'
 import { detectHostContext } from '../../../lib/hostContext'
 import { COMMAND_OUTPUT_EXCERPT_LENGTH } from '../../../lib/constants'
 
@@ -248,17 +249,12 @@ describe('runExplicitGitHookValidation', () => {
 
   it('restores the worktree when the run is aborted between commands', async () => {
     const root = makeRepo()
-    // Aborted on the second read, so the first command runs and the second
-    // iteration throws — the path that used to skip the restore entirely,
-    // because it sat after the loop rather than in a finally.
-    let reads = 0
-    const signal = {
-      get aborted() {
-        reads += 1
-        return reads > 1
-      },
-      reason: new Error('cancelled'),
-    } as unknown as AbortSignal
+    // Aborted once the first command has run, so the run throws before the
+    // second — the path that used to skip the restore entirely, because it sat
+    // after the loop rather than in a finally.
+    const signal = Object.defineProperty(new AbortController().signal, 'aborted', {
+      get: () => readFileSync(join(root, 'tracked.txt'), 'utf8') === 'after\n',
+    })
 
     const twoCommands = JSON.stringify({
       git_hooks: {
@@ -274,9 +270,39 @@ describe('runExplicitGitHookValidation', () => {
       profileContent: twoCommands,
       worktreePath: root,
       signal,
-    })).rejects.toThrow('cancelled')
+    })).rejects.toThrow(CancelledError)
 
     expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('before\n')
+  })
+
+  it('stops a running command on abort, then restores the files and the index', async () => {
+    const root = makeRepo()
+    const controller = new AbortController()
+    const script = [
+      "const fs = require('fs')",
+      "fs.writeFileSync('tracked.txt', 'after\\n')",
+      "require('child_process').execFileSync('git', ['add', 'tracked.txt'])",
+      "fs.writeFileSync('added.txt', 'x')",
+      'setTimeout(() => {}, 60000)',
+    ].join('; ')
+    const abortWhenBusy = setInterval(() => {
+      if (existsSync(join(root, 'added.txt'))) controller.abort()
+    }, 20)
+
+    try {
+      await expect(runExplicitGitHookValidation({
+        profileContent: profile('validate_required', `node -e "${script}"`),
+        worktreePath: root,
+        signal: controller.signal,
+      })).rejects.toThrow(CancelledError)
+    } finally {
+      clearInterval(abortWhenBusy)
+    }
+
+    expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('before\n')
+    expect(existsSync(join(root, 'added.txt'))).toBe(false)
+    expect(execFileSync('git', ['-C', root, 'status', '--porcelain'], { encoding: 'utf8' })).toBe('')
+    expect(existsSync(getHookValidationRestoreMarkerPath(root))).toBe(false)
   })
 
   it('refuses to run at all when the worktree cannot be snapshotted', async () => {
@@ -391,6 +417,48 @@ describe('runGitHookValidationCommands', () => {
       nextTimeoutMs: () => 30_000,
     })
     expect(readFileSync(join(unprotectedRoot, 'tracked.txt'), 'utf8')).toBe('after\n')
+  })
+
+  it('leaves uncommitted LF files alone under autocrlf when the hook changed nothing', async () => {
+    const root = makeRepo()
+    execFileSync('git', ['-C', root, 'config', 'core.autocrlf', 'true'])
+    writeFileSync(join(root, 'tracked.txt'), 'edited\n')
+    writeFileSync(join(root, 'draft.txt'), 'draft\n')
+
+    const run = await runGitHookValidationCommands({
+      commands: [hookCommand('noop', passes)],
+      worktreePath: root,
+      stopOnFirstFailure: true,
+      protectWorktree: true,
+      auditFileMutation: true,
+      nextTimeoutMs: () => 30_000,
+    })
+
+    expect(run).toMatchObject({ refused: false, restoreFailure: null })
+    expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('edited\n')
+    expect(readFileSync(join(root, 'draft.txt'), 'utf8')).toBe('draft\n')
+  })
+
+  it.each([
+    // The same length, so only the bytes or the timestamps can give it away.
+    ['rewrites', "fs.writeFileSync('draft.txt', 'hooks!')"],
+    ['deletes', "fs.rmSync('draft.txt')"],
+  ])('restores an existing untracked file the hook %s', async (_, script) => {
+    const root = makeRepo()
+    writeFileSync(join(root, 'draft.txt'), 'draft\n')
+
+    const run = await runGitHookValidationCommands({
+      commands: [hookCommand('edit', `node -e "const fs = require('fs'); ${script}"`)],
+      worktreePath: root,
+      stopOnFirstFailure: true,
+      protectWorktree: true,
+      auditFileMutation: true,
+      nextTimeoutMs: () => 30_000,
+    })
+
+    expect(run.outcomes[0]?.status).toBe('passed')
+    expect(run.restoreFailure).toBeNull()
+    expect(readFileSync(join(root, 'draft.txt'), 'utf8')).toBe('draft\n')
   })
 
   it('reports what the commands changed only when asked to audit', async () => {
@@ -535,6 +603,29 @@ describe('runGitHookValidationCommands', () => {
     expect(recovered.outcomes.map((outcome) => outcome.command.id)).toEqual(['reentry'])
     expect(existsSync(markerPath)).toBe(false)
     expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('before\n')
+  })
+
+  it('recovers an unchanged interrupted snapshot without rewriting LF files under autocrlf', async () => {
+    const root = makeRepo()
+    execFileSync('git', ['-C', root, 'config', 'core.autocrlf', 'true'])
+    writeFileSync(join(root, 'tracked.txt'), 'edited\n')
+    const tree = execFileSync('git', ['-C', root, 'stash', 'create'], { encoding: 'utf8' }).trim()
+    const markerPath = writeInterruptedValidationMarker(root, {
+      tree: execFileSync('git', ['-C', root, 'rev-parse', `${tree}^{tree}`], { encoding: 'utf8' }).trim(),
+    })
+
+    const run = await runGitHookValidationCommands({
+      commands: [],
+      worktreePath: root,
+      stopOnFirstFailure: true,
+      protectWorktree: false,
+      auditFileMutation: false,
+      nextTimeoutMs: () => 30_000,
+    })
+
+    expect(run.recoveryFailure).toBeNull()
+    expect(existsSync(markerPath)).toBe(false)
+    expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('edited\n')
   })
 
   it('refuses interrupted recovery when a tracked file changed and does not run hooks', async () => {

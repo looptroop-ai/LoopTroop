@@ -199,6 +199,7 @@ export async function executeFinalTestWithRetries(
     throwIfAborted(signal)
 
     const report = await callbacks.executePlan({ attempt, generation })
+    throwIfAborted(signal)
     const attemptEntry = buildAttemptHistoryEntry(attempt, report)
     attemptHistory.push(attemptEntry)
     await callbacks.onAttemptComplete?.({ attempt, report, generation })
@@ -257,6 +258,8 @@ export async function executeFinalTestWithRetries(
       })
     }
 
+    // `beforeRetry` resets the worktree, which a canceled run no longer owns.
+    throwIfAborted(signal)
     await callbacks.beforeRetry?.({
       attempt,
       nextAttempt: attempt + 1,

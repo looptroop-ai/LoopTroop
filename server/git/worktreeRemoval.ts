@@ -1,4 +1,5 @@
 import { lstatSync, realpathSync, readdirSync, rmSync, unlinkSync, type Stats } from 'node:fs'
+import { retryWhileWindowsHoldsTheFile } from '../io/atomicWrite'
 import { GIT_MUTATION_TIMEOUT_MS, RunCommandTimeoutError, runGitMutationOrThrow, runGitSync } from './runCommand'
 import { dirname, join, resolve } from 'node:path'
 import { makeOwnerWritableRecursive } from '../io/removal'
@@ -231,12 +232,15 @@ export async function removeWorktree({
   }
 
   try {
-    const currentStats = lstatSync(worktreePath, { bigint: true })
-    if (!sameEntryIdentity(worktreeIdentity, entryIdentity(currentStats))) {
-      throw new ContainedPathError('Worktree target changed during removal')
-    }
-    if (currentStats.isSymbolicLink()) unlinkSync(worktreePath)
-    else rmSync(worktreePath, { recursive: true, force: true })
+    // Inside the retry, so every attempt checks again what it is about to delete.
+    retryWhileWindowsHoldsTheFile(() => {
+      const currentStats = lstatSync(worktreePath, { bigint: true })
+      if (!sameEntryIdentity(worktreeIdentity, entryIdentity(currentStats))) {
+        throw new ContainedPathError('Worktree target changed during removal')
+      }
+      if (currentStats.isSymbolicLink()) unlinkSync(worktreePath)
+      else rmSync(worktreePath, { recursive: true, force: true })
+    })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }

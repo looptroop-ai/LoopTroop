@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { afterAll, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createFixtureRepoManager } from '../../../test/fixtureRepo'
 import { applyOpencodeStepsConfig, restoreOpencodeStepsConfig } from '../../execution/opencodeStepsConfig'
@@ -235,6 +235,24 @@ describe('prepareSquashCandidate', () => {
     expect(result).toMatchObject({ success: true })
     expect(git(repoDir, ['show', '--pretty=', '--name-only', 'HEAD'])).toBe('kept.txt')
     expect(git(repoDir, ['status', '--porcelain'])).toBe('')
+  })
+
+  it('squashes when a file took the place of a directory the base branch had', async () => {
+    const repoDir = repoManager.createRepo()
+    mkdirSync(resolve(repoDir, 'config'))
+    writeFileSync(resolve(repoDir, 'config/settings'), 'old')
+    git(repoDir, ['add', 'config/settings'])
+    git(repoDir, ['commit', '-m', 'base config'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    rmSync(resolve(repoDir, 'config'), { recursive: true })
+    writeFileSync(resolve(repoDir, 'config'), 'new')
+    git(repoDir, ['add', '-A', '--', 'config'])
+    git(repoDir, ['commit', '-m', 'bead work'])
+
+    const result = await prepareSquashCandidate(repoDir, 'main', 'Squash title', BRANCH)
+
+    expect(result).toMatchObject({ success: true })
+    expect(git(repoDir, ['ls-tree', '-r', '--name-only', 'HEAD', 'config'])).toBe('config')
   })
 
   it('still fails when an explicitly selected file never existed', async () => {

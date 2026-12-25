@@ -33,7 +33,15 @@ import { join } from 'node:path'
  * can be staged. It fails the whole call on a path that is in neither.
  */
 export function filterStageableFiles(worktreePath: string, files: readonly string[]): string[] {
-  const missing = files.filter((file) => !lstatSync(join(worktreePath, file), { throwIfNoEntry: false }))
+  const missing = files.filter((file) => {
+    try {
+      return !lstatSync(join(worktreePath, file), { throwIfNoEntry: false })
+    } catch (error) {
+      // A file now stands where one of its parent directories was.
+      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return true
+      throw error
+    }
+  })
   const gone = new Set(missing)
   // Batched to stay under the Windows command-line limit.
   for (let index = 0; index < missing.length; index += 100) {

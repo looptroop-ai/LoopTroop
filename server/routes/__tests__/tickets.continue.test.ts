@@ -169,6 +169,28 @@ describe('ticketRouter POST /tickets/:id/continue', () => {
     repoManager.cleanup()
   })
 
+  it('lets only one of two parallel continues into the execution band and frees the slot after a refusal', async () => {
+    const { app, project, ticket } = setupContinueTicketApp()
+    const other = createTicket({ projectId: project.id, title: 'Other blocked ticket' })
+    for (const [id, session] of [[ticket.id, 'ses-first'], [other.id, 'ses-second']] as const) {
+      ensureActivePhaseAttempt(id, 'CODING')
+      insertActiveOpenCodeSession(id, 'CODING', session)
+      blockTicketWithContinuableError(id, 'CODING', session)
+    }
+    getSessionMock.mockImplementation(async (id: string) => ({ id }))
+    abortSessionMock.mockResolvedValue(true)
+    const resume = (id: string) => app.request(`/api/tickets/${id}/continue`, { method: 'POST' })
+
+    getSessionMock.mockResolvedValueOnce(null)
+    expect((await resume(other.id)).status).toBe(409)
+
+    const [first, second] = await Promise.all([resume(ticket.id), resume(other.id)])
+    expect([first!.status, second!.status]).toEqual([200, 409])
+    expect((await second!.json() as { error: string }).error).toContain(`because ${ticket.externalId} is still running`)
+    expect(getTicketByRef(ticket.id)?.status).toBe('CODING')
+    expect(getTicketByRef(other.id)?.status).toBe('BLOCKED_ERROR')
+  })
+
   it.each(['PREPARING_EXECUTION_ENV', 'WAITING_INTERVIEW_ANSWERS', 'REFINING_PRD'] as const)('continues %s in the same session with the default continuation prompt and unchanged attempt', async (phase) => {
     const { app, ticket } = setupContinueTicketApp()
     ensureActivePhaseAttempt(ticket.id, phase)

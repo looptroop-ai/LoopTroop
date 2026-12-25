@@ -45,6 +45,7 @@ import {
   deleteTicket as deleteStoredTicket,
   ensureActivePhaseAttempt,
   findProjectExecutionBandConflict,
+  reserveProjectExecutionBand,
   getTicketByRef,
   getTicketContext,
   getTicketPaths,
@@ -969,6 +970,7 @@ export async function handleRetryTicket(c: Context) {
       && current.activeErrorOccurrenceId === ticket.activeErrorOccurrenceId
   }
   let retryAttemptTransition: RetryAttemptTransition | null = null
+  let releaseExecutionBand: (() => void) | undefined
   try {
     const currentTicket = getTicketByRef(ticketId)
     if (currentTicket?.status !== 'BLOCKED_ERROR') {
@@ -1009,6 +1011,13 @@ export async function handleRetryTicket(c: Context) {
       if (executionConflict) {
         return c.json({ error: buildExecutionBandConflictMessage(ticket, executionConflict) }, 409)
       }
+      // The ticket enters the band only after the awaits below; hold the slot until then.
+      releaseExecutionBand = reserveProjectExecutionBand(ticket.projectId, {
+        ticketId: ticket.id,
+        externalId: ticket.externalId,
+        title: ticket.title,
+        status: currentTicket.previousStatus,
+      })
     }
 
     let retryStep: string | undefined
@@ -1137,6 +1146,7 @@ export async function handleRetryTicket(c: Context) {
     }
     return respondWithState(c, ticketId, 'Retry action accepted')
   } finally {
+    releaseExecutionBand?.()
     releaseLifecycleRecovery(ticketId, recoveryClaim)
   }
 }
@@ -1168,6 +1178,15 @@ export async function handleContinueTicket(c: Context) {
 
   const recoveryClaim = claimLifecycleRecovery(ticketId)
   if (!recoveryClaim) return c.json({ error: 'Another ticket recovery or edit is already in progress' }, 409)
+  // No await since the conflict check above, so two tickets cannot both pass it.
+  const releaseExecutionBand = isExecutionBandStatus(continuation.previousStatus)
+    ? reserveProjectExecutionBand(ticket.projectId, {
+        ticketId: ticket.id,
+        externalId: ticket.externalId,
+        title: ticket.title,
+        status: continuation.previousStatus,
+      })
+    : undefined
   try {
     const currentTicket = getTicketByRef(ticketId)
     if (currentTicket?.status !== 'BLOCKED_ERROR'
@@ -1259,6 +1278,7 @@ export async function handleContinueTicket(c: Context) {
 
     return respondWithState(c, ticketId, 'Continue action accepted')
   } finally {
+    releaseExecutionBand?.()
     releaseLifecycleRecovery(ticketId, recoveryClaim)
   }
 }

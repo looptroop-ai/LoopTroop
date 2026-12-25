@@ -30,6 +30,28 @@ describe('API rate limit middleware', () => {
     expect((await app.request('/api/health')).status).toBe(200)
   })
 
+  it('refuses what another site embeds without spending the read budget', async () => {
+    const app = createRateLimitApp({ readLimitMax: 1 })
+    const get = (headers: Record<string, string>) => app.request('/api/tickets', { headers })
+
+    for (const dest of ['image', 'script', 'iframe', 'empty']) {
+      expect((await get({ 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Dest': dest })).status, dest).toBe(403)
+    }
+    expect((await get({ 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Dest': 'empty' })).status).toBe(200)
+  })
+
+  it('still answers links, sibling ports, scripts and probes', async () => {
+    const app = createRateLimitApp()
+    const get = (path: string, headers: Record<string, string>) => app.request(path, { headers })
+
+    expect((await get('/api/tickets', { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Dest': 'document' })).status).toBe(200)
+    expect((await get('/api/tickets', { 'Sec-Fetch-Site': 'cross-site', Origin: 'http://localhost:5173' })).status).toBe(200)
+    expect((await get('/api/tickets', { 'Sec-Fetch-Site': 'same-site', 'Sec-Fetch-Dest': 'image' })).status).toBe(200)
+    expect((await get('/api/tickets', { 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Dest': 'document' })).status).toBe(200)
+    expect((await get('/api/tickets', {})).status).toBe(200)
+    expect((await get('/api/health', { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Dest': 'image' })).status).toBe(200)
+  })
+
   it('allows a normal autosave cadence within the default local-tool budget', async () => {
     const app = createRateLimitApp()
 

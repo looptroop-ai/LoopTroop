@@ -22,6 +22,7 @@ import { ticketRouter } from '../tickets'
 import * as routeUtils from '../ticketHandlers/routeUtils'
 import { listSkipEvents } from '../../workflow/skipReceipts'
 import { completeTicketMerge, hasClosedUnmergedReport, hasVerifiedMergeReport, syncWaitingPullRequestTicket } from '../../workflow/mergeCompletion'
+import { beginRuntimeShutdown, endRuntimeShutdown } from '../../workflow/phases/state'
 import { EarlyMergeRecoveryManualError } from '../../git/earlyMergedPullRequestRecovery'
 import { sendTicketEvent } from '../../machines/persistence'
 import * as ticketStorage from '../../storage/tickets'
@@ -356,6 +357,21 @@ describe('ticketRouter PR review routes', () => {
       prUrl: null,
       prState: null,
     })
+  })
+
+  it('writes no refresh receipt when a server stop killed the background read', async () => {
+    const { ticket } = await createWaitingPrReviewTicket()
+    refreshPullRequestStateMock.mockImplementation(async () => {
+      beginRuntimeShutdown()
+      throw new Error('gh was killed')
+    })
+    try {
+      await expect(syncWaitingPullRequestTicket(ticket.id)).rejects.toThrow()
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(refreshPullRequestStateMock).toHaveBeenCalled()
+    expect(recordPullRequestRefreshFailureMock).not.toHaveBeenCalled()
   })
 
   it('keeps overlapping GETs read-only even when GitHub has merged the PR', async () => {

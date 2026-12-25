@@ -1002,6 +1002,52 @@ describe('ticketRouter execution setup plan approval routes', () => {
     }
   })
 
+  it('answers 409 when the ticket is canceled while a plan save is stopping the runtime sessions', async () => {
+    const { app, ticket } = await setupExecutionSetupPlanTicket()
+    const currentRaw = await moveTicketToRuntimeSetup(app, ticket, 'Approved plan handed to runtime.')
+    const stop = vi.spyOn(sessionManager, 'abortTicketSessions').mockImplementationOnce(async () => {
+      patchTicket(ticket.id, { status: 'CANCELED' })
+      return true
+    })
+    try {
+      const response = await app.request(`/api/tickets/${ticket.id}/execution-setup-plan`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan: buildStructuredPlan(ticket.externalId, 'Edited while canceling.'),
+          expectedContentSha256: contentSha256(currentRaw),
+        }),
+      })
+      expect(stop).toHaveBeenCalled()
+      expect(response.status).toBe(409)
+      expect(getTicketByRef(ticket.id)?.status).toBe('CANCELED')
+    } finally {
+      stop.mockRestore()
+    }
+  })
+
+  it('says why a regeneration could not start when the running sessions do not stop', async () => {
+    const { app, ticket } = await setupExecutionSetupPlanTicket()
+    await moveTicketToRuntimeSetup(app, ticket, 'Approved plan handed to runtime.')
+    const stop = vi.spyOn(sessionManager, 'abortTicketSessions').mockResolvedValueOnce(false)
+    try {
+      const response = await app.request(`/api/tickets/${ticket.id}/regenerate-execution-setup-plan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commentary: 'Try again.' }),
+      })
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({
+        error: 'Failed to start execution setup plan regeneration',
+        details: 'Could not confirm that active OpenCode sessions stopped',
+      })
+      expect(getTicketByRef(ticket.id)?.status).toBe('PREPARING_EXECUTION_ENV')
+      expect(listPhaseAttempts(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toHaveLength(1)
+    } finally {
+      stop.mockRestore()
+    }
+  })
+
   it('handles a double click on edit setup plan once', async () => {
     const { app, ticket } = await setupExecutionSetupPlanTicket()
     await moveTicketToRuntimeSetup(app, ticket, 'Approved plan before blocked runtime setup.')

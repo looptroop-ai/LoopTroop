@@ -168,17 +168,24 @@ function parseCoverageRevisionRecord(rawContent: string): Record<string, unknown
     topLevelHints: ['schema_version', 'artifact', 'gap_resolutions', 'epics'],
   })
 
+  let firstRecord: Record<string, unknown> | undefined
   for (const candidate of candidates) {
     try {
       const parsed = unwrapExplicitWrapperRecord(parseYamlOrJsonCandidate(candidate, {
         allowTrailingTerminalNoise: true,
       }), ['prd', 'document', 'output', 'result', 'data'])
-      if (isRecord(parsed)) return parsed
+      if (!isRecord(parsed)) continue
+      // A block quoted before the answer is a record too. Not getValueByAliases: it would report alias conflicts twice.
+      const hasGapResolutions = Object.entries(parsed)
+        .some(([key, value]) => normalizeKey(key) === 'gapresolutions' && Array.isArray(value))
+      if (hasGapResolutions) return parsed
+      firstRecord ??= parsed
     } catch {
       // Keep trying candidates.
     }
   }
 
+  if (firstRecord) return firstRecord
   throw new Error('PRD coverage revision output is not a valid YAML/JSON object')
 }
 

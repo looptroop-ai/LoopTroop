@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync } from 'nod
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { runGitSync } from '../../git/runCommand'
 import { literalPathspec } from '../../git/pathspecs'
+import { normalizeRepoScopedPath } from '../../git/repoScopedPath'
 import type { ExecutionSetupWorkspaceInputPayload } from '../../structuredOutput/types'
 import { escapesRoot, resolveContainedPath } from '../../lib/containedPath'
 
@@ -17,7 +18,7 @@ export interface WorkspaceInputCopyPreview {
 }
 
 function normalizeRelativePath(input: string): string {
-  return input.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
+  return input.trim().replace(/\\/g, '/').replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')
 }
 
 function assertResolvedWithin(root: string, candidate: string, path: string): void {
@@ -33,10 +34,13 @@ function assertSafeWorkspaceInputPath(path: string): string {
   if (!normalized || normalized === '.' || isAbsolute(path) || normalized.split('/').includes('..')) {
     throw new Error(`Workspace input path must stay inside the project: ${path}`)
   }
-  if (INTERNAL_ROOTS.some((root) => normalized === root || normalized.startsWith(`${root}/`))) {
+  // Case-folded on every platform: Linux can mount case-insensitive disks too.
+  if ((INTERNAL_ROOTS as readonly string[]).includes(normalized.split('/')[0]!.toLowerCase())) {
     throw new Error(`Workspace input path cannot target Git or LoopTroop internals: ${path}`)
   }
-  return normalized
+  const scoped = normalizeRepoScopedPath(normalized)
+  if (scoped === null) throw new Error(`Workspace input path must stay inside the project: ${path}`)
+  return scoped
 }
 
 function runGit(projectRoot: string, args: string[]): { status: number | null; stdout: string; error?: Error } {

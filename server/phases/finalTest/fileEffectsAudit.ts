@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { getLatestPhaseArtifact } from '../../storage/tickets'
-import { literalPathspec, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
+import { literalPathspec, pathspecInput, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
 import { normalizeRepoScopedPath, uniqueRepoScopedPaths } from '../../git/repoScopedPath'
 import { runGitMutationOrThrow, runGitSync } from '../../git/runCommand'
 import { parseGitStatusPorcelainZ } from '../../git/statusPorcelain'
@@ -431,12 +431,7 @@ export async function restoreTrackedFinalTestLocalFilesAsync(
   const trackedLocalOnlyFiles = localOnlyFiles.filter((file) => !isNewFile(file) || remainingNewFiles.has(file))
   if (trackedLocalOnlyFiles.length === 0) return []
 
-  await runGitMutationOrThrow(worktreePath, [
-    'restore',
-    '--staged',
-    '--worktree',
-    '--',
-    ...trackedLocalOnlyFiles.map(literalPathspec),
-  ])
+  const { args, input } = pathspecInput(trackedLocalOnlyFiles)
+  await runGitMutationOrThrow(worktreePath, ['restore', '--staged', '--worktree', ...args], { input })
   return trackedLocalOnlyFiles
 }

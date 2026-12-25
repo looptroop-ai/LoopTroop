@@ -78,8 +78,11 @@ export interface MemberQuestionClosure {
 
 let claimSequence = 0
 
-/** Monotonic across every clock this process arms. See `generation` above. */
-let timerGeneration = 0
+/**
+ * Monotonic across every clock this process arms, and above those of the process
+ * before it: a tab left open over a restart ignores a lower generation.
+ */
+let timerGeneration = Date.now()
 
 /**
  * How long a resolved request is remembered.

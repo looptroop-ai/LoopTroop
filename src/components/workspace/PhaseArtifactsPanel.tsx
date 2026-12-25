@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { memo, useCallback, useContext, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { AlertTriangle, FileText, Loader2 } from 'lucide-react'
@@ -138,7 +138,8 @@ function normalizeBeadCommitMetadata(value: unknown): BeadCommitMetadata | null 
   return { id, title, priority }
 }
 
-export function PhaseArtifactsPanel({ phase, isCompleted, ticketId, councilMemberCount = 3, councilMemberNames, prefixElement, artifactState }: PhaseArtifactsPanelProps) {
+// Memoized because CodingView renders on every streamed log line, and the chips below re-read whole diffs.
+export const PhaseArtifactsPanel = memo(function PhaseArtifactsPanel({ phase, isCompleted, ticketId, councilMemberCount = 3, councilMemberNames, prefixElement, artifactState }: PhaseArtifactsPanelProps) {
   const supplementalArtifacts = useMemo(() => getSupplementalArtifacts(phase, isCompleted), [phase, isCompleted])
   const [viewingSelection, setViewingSelection] = useState<ViewingArtifactSelection | null>(null)
   // Without a bundle from the parent, load the same source phases the review and
@@ -960,4 +961,4 @@ export function PhaseArtifactsPanel({ phase, isCompleted, ticketId, councilMembe
       </Dialog>
     </>
   )
-}
+})

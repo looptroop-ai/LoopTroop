@@ -2,8 +2,9 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { onlineManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildPrdDocumentYaml, type PrdApprovalDraft } from '@/lib/prdDocument'
+import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
 import { makeTicket, makePrdDocument, TEST } from '@/test/factories'
-import { renderWithProviders } from '@/test/renderHelpers'
+import { createTestQueryClient, renderWithProviders } from '@/test/renderHelpers'
 import type { TicketArtifact } from '@/hooks/useTicketArtifacts'
 import { PrdApprovalPane } from '../PrdApprovalPane'
 
@@ -173,6 +174,7 @@ describe('PrdApprovalPane', () => {
 
   afterEach(() => {
     onlineManager.setOnline(true)
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -305,6 +307,42 @@ describe('PrdApprovalPane', () => {
     }))
 
     await waitFor(() => expect(screen.getByLabelText<HTMLTextAreaElement>('YAML editor').value).toContain('Later local text.'))
+  })
+
+  it('keeps typed text through an autosave conflict and autosaves again after Save', async () => {
+    persistedUiStateData = { isEditMode: true, editTab: 'yaml', yamlDraft: currentContent, contentSha256: INITIAL_CONTENT_HASH }
+    mockSaveUiState.mockResolvedValueOnce({ conflict: true, revision: 2 }).mockResolvedValue({ conflict: false })
+    renderWithProviders(<PrdApprovalPane ticket={makeTicket({ status: 'WAITING_PRD_APPROVAL' })} />)
+    const editor = await screen.findByLabelText('YAML editor')
+    const typed = currentContent.replace('Test problem statement.', 'Typed here.')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    fireEvent.change(editor, { target: { value: typed } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+    expect(screen.getByText(/Autosave conflict/)).toBeInTheDocument()
+    expect(screen.getByLabelText('YAML editor')).toHaveValue(typed)
+    expect(mockSaveUiState).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+    await waitFor(() => expect(screen.queryByLabelText('YAML editor')).not.toBeInTheDocument())
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+    expect(mockSaveUiState).toHaveBeenCalledTimes(2)
+  })
+
+  it('approves the PRD on screen after a refresh brought a newer one', async () => {
+    const queryClient = createTestQueryClient()
+    renderWithProviders(<PrdApprovalPane ticket={makeTicket({ status: 'WAITING_PRD_APPROVAL' })} />, { queryClient })
+    await screen.findByText('Test problem statement.')
+
+    currentContent = currentContent.replace('Test problem statement.', 'Rewritten problem statement.')
+    currentContentSha256 = SAVED_CONTENT_HASH
+    await act(async () => { await queryClient.refetchQueries({ queryKey: ['artifact', TEST.ticketId, 'prd'] }) })
+    await screen.findByText('Rewritten problem statement.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => {
+      const call = vi.mocked(fetch).mock.calls.find((entry) => String(entry[0]).endsWith('/approve-prd'))
+      expect(JSON.parse(String(call?.[1]?.body)).expectedContentSha256).toBe(SAVED_CONTENT_HASH)
+    })
   })
 
   it('shows the winning model full answers artifact as a compact read-only chip', async () => {

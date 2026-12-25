@@ -2,10 +2,37 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { makeTempDir, pinGitLineEndings, removeTempDir } from '../../test/tempDir'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RunCommandTimeoutError } from '../runCommand'
 import { assertNoIgnoredWorktreeFiles, removeWorktree } from '../worktreeRemoval'
 import { getTicketWorktreePath } from '../../storage/paths'
+
+const windows = vi.hoisted(() => ({ simulated: false, busyRemovals: 0 }))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    rmSync: (...args: Parameters<typeof actual.rmSync>) => {
+      if (windows.busyRemovals > 0) {
+        windows.busyRemovals -= 1
+        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      }
+      actual.rmSync(...args)
+    },
+  }
+})
+
+vi.mock('../../io/atomicWrite', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../io/atomicWrite')>()
+  return {
+    ...actual,
+    retryWhileWindowsHoldsTheFile: <T>(operation: () => T) => actual.retryWhileWindowsHoldsTheFile(
+      operation,
+      windows.simulated ? { platform: 'win32', rename: () => {}, wait: () => {} } : undefined,
+    ),
+  }
+})
 
 const roots: string[] = []
 
@@ -127,6 +154,21 @@ describe('removeWorktree', () => {
       ['worktree', 'remove', '--force', worktreePath],
       ['worktree', 'prune'],
     ])
+  })
+
+  it('retries the filesystem removal while Windows still holds a file in it', async () => {
+    const { projectRoot, worktreesRoot } = createRepoWithWorktree()
+    const leftover = resolve(worktreesRoot, 'TEST-2')
+    mkdirSync(leftover)
+    windows.simulated = true
+    windows.busyRemovals = 2
+    try {
+      await removeWorktree({ projectRoot, worktreesRoot, worktreePath: leftover })
+    } finally {
+      windows.simulated = false
+      windows.busyRemovals = 0
+    }
+    expect(existsSync(leftover)).toBe(false)
   })
 
   it('preserves the target when Git removal times out without verified state', async () => {

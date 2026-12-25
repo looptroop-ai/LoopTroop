@@ -758,6 +758,7 @@ export async function handleBeadsRefine(
       }),
       PROM22.toolPolicy,
       resolveStructuredRetryRuntimeSettings(context).structuredRetryCount,
+      resolveCouncilMembers(context).members.find((member) => member.modelId === winnerDraft.memberId)?.variant,
     )
     steeredByOperator = refinementRun.steeredByOperator === true
     refinedContent = refinementRun.content

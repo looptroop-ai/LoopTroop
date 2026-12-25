@@ -44,7 +44,7 @@ export async function handleGetTicket(c: Context) {
 }
 
 export async function handleCreateTicket(c: Context) {
-  const body = await c.req.json()
+  const body = await c.req.json().catch(() => null)
   const parsed = createTicketSchema.safeParse(body)
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors
@@ -82,7 +82,7 @@ export async function handleCreateTicket(c: Context) {
 
 export async function handlePatchTicket(c: Context) {
   const ticketId = getTicketParam(c)
-  const body = await c.req.json()
+  const body = await c.req.json().catch(() => null)
 
   if (body !== null && typeof body === 'object' && 'status' in body) {
     return c.json({ error: 'Status field is API-protected. Use workflow actions to change status.' }, 403)

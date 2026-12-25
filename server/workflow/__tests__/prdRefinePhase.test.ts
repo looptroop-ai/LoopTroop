@@ -380,7 +380,8 @@ describe('handlePrdRefine', () => {
       }
     })
 
-    await handlePrdRefine(ticket.id, context, sendEvent, new AbortController().signal)
+    await handlePrdRefine(ticket.id, { ...context, lockedCouncilMemberVariants: { [winnerId]: 'high' } }, sendEvent, new AbortController().signal)
+    expect(refineDraftMock.mock.calls[0]?.[17]).toBe('high')
 
     const refinedArtifact = getLatestPhaseArtifact(ticket.id, 'prd_refined', 'REFINING_PRD')
     expect(refinedArtifact).toBeDefined()

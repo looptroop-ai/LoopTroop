@@ -363,6 +363,7 @@ export async function generateExecutionSetup(
           ...(callbacks?.budget ? { workBudget: callbacks.budget } : { timeoutMs, timeoutDeadline }),
           timeoutKind: 'execution_setup',
           model: callbacks?.model,
+          variant: callbacks?.variant,
           erroredSessionPolicy: 'discard_errored_session_output',
           toolPolicy: PROM_EXECUTION_SETUP.toolPolicy,
           onStreamEvent: (event) => {
@@ -433,6 +434,7 @@ export async function generateExecutionSetup(
           ...(callbacks?.budget ? { workBudget: callbacks.budget } : { timeoutMs, timeoutDeadline }),
           timeoutKind: 'execution_setup',
           model: callbacks?.model,
+          variant: callbacks?.variant,
           erroredSessionPolicy: 'discard_errored_session_output',
           toolPolicy: PROM_EXECUTION_SETUP.toolPolicy,
           onStreamEvent: (event) => {

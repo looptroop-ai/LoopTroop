@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useUI } from '@/context/useUI'
+import { alertDialog } from '@/lib/confirmDialog'
 import { useTicketAction, useUpdateTicket } from '@/hooks/useTickets'
 import type { Ticket } from '@/hooks/useTickets'
 import { useProfile } from '@/hooks/useProfile'
@@ -267,6 +268,7 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
   const [isEditingTitle, setIsEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(ticket.title)
   const inputRef = useRef<HTMLInputElement>(null)
+  const savingTitleRef = useRef<string | null>(null)
   const manualQaOrigin = ticket.manualQaOrigin ?? null
 
   const [isCalculatingSize, setIsCalculatingSize] = useState(false)
@@ -292,7 +294,8 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
   }
 
   useEffect(() => {
-    setTitleDraft(ticket.title)
+    // Mounted only while editing: a refetch must not replace what is being typed.
+    if (!inputRef.current) setTitleDraft(ticket.title)
   }, [ticket.title])
 
   useEffect(() => {
@@ -309,11 +312,21 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
   }, [isEditingTitle])
 
   const handleSaveTitle = async () => {
+    // Enter saves and then the field can blur; the same text needs one request and one error.
+    if (savingTitleRef.current === titleDraft) return
     if (titleDraft.trim() && titleDraft !== ticket.title) {
+      savingTitleRef.current = titleDraft
       try {
         await updateTicket({ id: ticket.id, title: titleDraft.trim() })
-      } catch {
+      } catch (error) {
         setTitleDraft(ticket.title)
+        void alertDialog({
+          title: 'Could not rename the ticket',
+          message: error instanceof Error ? error.message : 'Failed to update ticket',
+          tone: 'danger',
+        })
+      } finally {
+        savingTitleRef.current = null
       }
     } else {
       setTitleDraft(ticket.title)
@@ -324,6 +337,8 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') handleSaveTitle()
     if (e.key === 'Escape') {
+      // Claims the key: the dashboard's own Escape listener would also leave the ticket.
+      e.preventDefault()
       setTitleDraft(ticket.title)
       setIsEditingTitle(false)
     }

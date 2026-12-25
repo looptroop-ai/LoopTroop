@@ -569,6 +569,26 @@ describe('fetchProviderCatalog', () => {
     expect(fetchMock.mock.calls.some(([input]) => new URL(String(input)).pathname === '/api/location/reload')).toBe(false)
   })
 
+  it('releases the response body of a session that no longer exists', async () => {
+    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
+    listNonTerminalTicketRefs.mockReturnValue(['project:ticket'])
+    listOpenCodeSessionsForTicket.mockReturnValue([{ sessionId: 'gone' }])
+    const missing: Response[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
+      if (!path.startsWith('/api/session/gone/')) return Promise.reject(new Error('stop after the session check'))
+      const response = jsonResponse({ _tag: 'SessionNotFoundError' }, 404)
+      missing.push(response)
+      return Promise.resolve(response)
+    }))
+
+    await withProviderCatalogReload(() => Promise.resolve('changed'))
+
+    expect(missing).toHaveLength(2)
+    expect(missing.every((response) => response.bodyUsed)).toBe(true)
+  })
+
   it('fails closed when it cannot verify whether OpenCode sessions are active', async () => {
     getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: 'unavailable' }, 503))

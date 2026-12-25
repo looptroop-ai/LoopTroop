@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { getCurrentBranch, GIT_FETCH_TIMEOUT_MS } from './repository'
 import { assertSafeRefName } from './ref'
@@ -80,7 +80,7 @@ function tryGit(projectPath: string, args: string[], options?: RunCommandOptions
 }
 
 /** Reaches the remote, so it is asynchronous unlike the other git helpers here. */
-function remoteGitOptions(options?: RunCommandOptions): RunCommandOptions {
+async function remoteGitOptions(options?: RunCommandOptions): Promise<RunCommandOptions> {
   return {
     ...options,
     timeoutMs: options?.timeoutMs ?? GIT_FETCH_TIMEOUT_MS,
@@ -88,7 +88,7 @@ function remoteGitOptions(options?: RunCommandOptions): RunCommandOptions {
     // helper at the count it inspected. Putting the helper last keeps a valid
     // caller count from silently disabling the helper while invalid counts
     // still pass through untouched for Git to reject clearly.
-    env: { ...options?.env, ...gitPushEnv({ ...process.env, ...options?.env }) },
+    env: { ...options?.env, ...await gitPushEnv({ ...process.env, ...options?.env }) },
   }
 }
 
@@ -97,11 +97,11 @@ function remoteGitOptions(options?: RunCommandOptions): RunCommandOptions {
 // built `-C <path>` by hand, so the network-bound calls — the ones a request is
 // most likely to reach — were the ones that skipped the check.
 async function tryRemoteGit(projectPath: string, args: string[], options?: RunCommandOptions): Promise<CommandAttempt> {
-  return toAttempt(await runGitAsync(projectPath, args, remoteGitOptions(options)))
+  return toAttempt(await runGitAsync(projectPath, args, await remoteGitOptions(options)))
 }
 
 async function runRemoteGit(projectPath: string, args: string[], options?: RunCommandOptions): Promise<string> {
-  const result = await runGitAsync(projectPath, args, remoteGitOptions(options))
+  const result = await runGitAsync(projectPath, args, await remoteGitOptions(options))
   if (!result.ok) throw new Error(result.errorDetail)
   return result.stdout
 }
@@ -616,30 +616,29 @@ export async function createOrUpdateDraftPullRequest(params: {
       `repos/${repo.slug}/pulls/${existing.number}`,
       '--method',
       'PATCH',
-      '-f',
-      `title=${params.title}`,
-      '-f',
-      `body=${params.body}`,
-    ])
+      '--input',
+      '-',
+    ], { input: JSON.stringify({ title: params.title, body: params.body }) })
     return toPullRequestInfo(updated) ?? existing
   }
 
+  // Through stdin: a long description would pass the Windows command-line limit.
   const created = await runGhJson<GitHubPullRecord>(params.projectPath, [
     'api',
     `repos/${repo.slug}/pulls`,
     '--method',
     'POST',
-    '-f',
-    `title=${params.title}`,
-    '-f',
-    `head=${params.branchName}`,
-    '-f',
-    `base=${params.baseBranch}`,
-    '-f',
-    `body=${params.body}`,
-    '-F',
-    'draft=true',
-  ])
+    '--input',
+    '-',
+  ], {
+    input: JSON.stringify({
+      title: params.title,
+      head: params.branchName,
+      base: params.baseBranch,
+      body: params.body,
+      draft: true,
+    }),
+  })
 
   const info = toPullRequestInfo(created)
   if (!info) {
@@ -677,10 +676,12 @@ export async function mergePullRequest(projectPath: string, prNumber: number, ti
 export function readGitDiff(projectPath: string, fromRef: string, toRef: string): GitDiffSummary {
   assertSafeRefName(fromRef, 'Diff base ref')
   assertSafeRefName(toRef, 'Diff head ref')
-  const stat = runGit(projectPath, ['diff', '--stat', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS])
-  const nameStatus = runGit(projectPath, ['diff', '--name-status', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS])
+  const stat = runGit(projectPath, ['diff', '--no-ext-diff', '--no-color', '--stat', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS])
+  const nameStatus = runGit(projectPath, ['diff', '--no-ext-diff', '--no-color', '--name-status', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS])
   const nameStatusZ = runGit(projectPath, [
     'diff',
+    '--no-ext-diff',
+    '--no-color',
     '--name-status',
     '-z',
     '--no-renames',
@@ -690,7 +691,7 @@ export function readGitDiff(projectPath: string, fromRef: string, toRef: string)
   ], { trimOutput: false })
   const patchResult = tryGit(
     projectPath,
-    ['diff', '--no-ext-diff', '--unified=0', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS],
+    ['diff', '--no-ext-diff', '--no-color', '--unified=0', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS],
     { maxBuffer: GIT_PATCH_MAX_BUFFER_BYTES },
   )
 
@@ -931,11 +932,38 @@ function findBlockingPath(projectPath: string, repoPath: string): string | null 
   for (let depth = 1; depth <= segments.length; depth += 1) {
     const partial = segments.slice(0, depth).join('/')
     const absolute = resolve(projectPath, partial)
-    if (!existsSync(absolute)) return null
+    // Not followed: a link is itself what git would replace.
+    const entry = lstatSync(absolute, { throwIfNoEntry: false })
+    if (!entry) return null
     if (depth === segments.length) return partial
-    if (!statSync(absolute).isDirectory()) return partial
+    if (!entry.isDirectory()) return partial
   }
   return null
+}
+
+/**
+ * True when HEAD can give back everything at a blocking path, so replacing it
+ * loses nothing. Callers have already refused tracked changes.
+ *
+ * This is what lets a candidate swap a file and a directory: a file or link
+ * that HEAD tracks, or a directory in which git finds no untracked file,
+ * ignored ones included, and no submodule, whose own files git does not list.
+ */
+function isRecoverableFromHead(projectPath: string, blocking: string, operation: string): boolean {
+  const isDirectory = lstatSync(resolve(projectPath, blocking), { throwIfNoEntry: false })?.isDirectory() ?? false
+  const tracked = readGitForCheck(projectPath, ['ls-tree', '-r', '-z', 'HEAD', '--', literalPathspec(blocking)], operation)
+    .split('\0').filter(Boolean)
+  if (tracked.length === 0) return false
+  if (!isDirectory) return tracked.some((record) => record.slice(record.indexOf('\t') + 1) === blocking)
+  if (tracked.some((record) => record.startsWith('160000 '))) return false
+  return readGitForCheck(projectPath, ['ls-files', '--others', '-z', '--', literalPathspec(blocking)], operation) === ''
+}
+
+function readGitForCheck(projectPath: string, args: string[], operation: string): string {
+  const result = runGitSync(projectPath, args, { trimOutput: false })
+  if (result.ok) return result.stdout
+  if (result.timedOut) throw new RunCommandTimeoutError(result.errorDetail)
+  throw new Error(`Could not inspect existing files before ${operation}: ${result.errorDetail}`)
 }
 
 export class GitPathEncodingError extends Error {
@@ -1010,14 +1038,12 @@ export function ensureNoUntrackedPathsClobberedBy(
     throw new Error(`Could not compare ${commitish} with HEAD before ${operation}: ${restored.errorDetail}`)
   }
 
-  const collisions = new Set<string>()
+  const blockers = new Set<string>()
   for (const repoPath of decodeGitPathList(restored.stdout)) {
-    // Anything still on disk at a path HEAD does not track is untracked or
-    // ignored — the tracked case is `ensureNoTrackedWorktreeChanges`, which
-    // runs first and owns it.
     const blocking = findBlockingPath(projectPath, repoPath)
-    if (blocking) collisions.add(blocking)
+    if (blocking) blockers.add(blocking)
   }
+  const collisions = new Set([...blockers].filter((path) => !isRecoverableFromHead(projectPath, path, operation)))
   refuseCollisions(collisions, operation, `${commitish} carries these paths and HEAD does not, so resetting to it writes over what is on disk.`)
 }
 
@@ -1047,9 +1073,10 @@ export function ensureNoUntrackedPathsOverwrittenBy(
   if (blocked.size === 0) return
 
   const tracked = new Set(listPathsInTree(projectPath, 'HEAD', [...blocked.keys()], operation))
-  const collisions = new Set(
+  const blockers = new Set(
     [...blocked.entries()].filter(([repoPath]) => !tracked.has(repoPath)).map(([, blocking]) => blocking),
   )
+  const collisions = new Set([...blockers].filter((path) => !isRecoverableFromHead(projectPath, path, operation)))
   refuseCollisions(collisions, operation, 'HEAD does not track these paths, so writing them replaces what is on disk.')
 }
 
@@ -1101,7 +1128,10 @@ export async function syncLocalBaseBranch(projectPath: string, baseBranch: strin
   if (originalBranch !== baseBranch) {
     try {
       await runGitMutation(projectPath, ['checkout', baseBranch])
-    } catch {
+    } catch (error) {
+      // `-B` also moves a branch that exists, which would drop its unpushed commits.
+      const localBranch = runGitSync(projectPath, ['show-ref', '--verify', '--quiet', `refs/heads/${baseBranch}`])
+      if (localBranch.status !== 1) throw error
       await runGitMutation(projectPath, ['checkout', '-B', baseBranch, remoteBaseRef])
     }
   }

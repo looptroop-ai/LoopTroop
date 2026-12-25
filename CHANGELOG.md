@@ -30,6 +30,13 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - `looptroop doctor` runs its checks in parallel, and CLI commands exit promptly when a connection never answers.
 - Editing IDs in the PRD and setup plan editors no longer loses focus on every keystroke.
 - Interview questions with apostrophes or a missing closing quote, and bead guidance written as text, are read correctly.
+- A squash or pull request step that is cut short by a crash no longer loses the ticket's work; the next run restores the branch and continues.
+- Canceling a ticket stops the command that is running, instead of waiting for it to finish or time out.
+- Interview and approval drafts no longer overwrite a newer draft from another tab, and text typed while a save runs is kept.
+- Manual QA submissions can be retried after a restart, and leftover test output no longer blocks submitting or skipping.
+- The board and ticket pages load two to three times faster with many tickets.
+- AI answers that contain code blocks, quoted text over several lines or backslashes are read without changing their content.
+- Retries keep the model variant you selected.
 
 ### Performance
 
@@ -62,6 +69,12 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The clean-worktree check before a pull request looks files up in a set (20,000 untracked files: 719 ms to 286 ms).
 - Copying workspace inputs walks each input twice less (60 files: 5.2 s to 2.2 s).
 - Extracting fenced or tagged AI output no longer slows down cubically on long runs of blank lines, which could block parsing for more than 10 seconds. Collapsing repeated error lines compares them in place (1,000 lines: 245 ms to 19 ms).
+- Checking a bead's target files resolves links only where there are links, and finding a ticket's files walks the path once instead of three times. A board with 60 tickets refreshes in 215-325 ms instead of 550-890 ms, and ticket details load in 6-10 ms instead of 21-30 ms.
+- The first page of a log view finds its model names from the index (155 ms to 9 ms on a ticket with 60,000 log rows). AI log exports take less than half the time.
+- Open question lists ask eight tickets at a time, so one slow answer from OpenCode does not hold up the rest.
+- Startup no longer rewrites the `state.yaml` of tickets that have not changed.
+- The coding view no longer re-reads the whole diff for its artifact chips on every streamed line (up to 74 ms per line on an 8 MB diff).
+- Checking for the GitHub CLI before remote git calls no longer blocks the server.
 
 ### Changed
 
@@ -93,12 +106,41 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Starting a ticket works when the attached project folder is a linked git worktree. It always ended in `INIT_WORKTREE_INVALID`.
 - A log line is indexed live only when everything before it already is. After a failed or interrupted write, the next line used to move the index past the gap, so the missing lines stayed on disk but never appeared in history or exports.
 - Interview parsing no longer adds a stray quote to questions containing an apostrophe, and a question missing its closing quote no longer swallows the `phase` line after it. Text such as `stage: planning or review?` inside a quoted question stays part of it.
+- The squash and the pull request's file filter record the branch head before they move it. If the process ends in between, the next run puts the branch back and starts over. Edits made after the crash are never overwritten.
+- When a ticket replaces a file with a directory, a directory with a file, or either with a link, bead commits, the squash, the file filter and Manual QA handle the change and never commit ignored or local-only files found there.
+- An accepted final-test file that was never committed and has disappeared stops integration or the Manual QA checkpoint with a message naming it.
+- Commands with several hundred files work within the Windows command-line limit, and long pull request descriptions are sent through stdin.
+- Canceling stops final-test commands, setup probes and Git hook validation with all their processes. A canceled final test no longer resets the worktree or writes a retry note.
+- Hook validation leaves files alone when no hook changed them. Restoring them could turn LF line endings into CRLF.
+- Manual QA accepts the same answers again when a submission was interrupted, and no longer reports files as drift that neither Include nor Discard can resolve. Its diff compares with the remote base branch, so commits already merged by others are not shown as the ticket's work.
+- Structured retries in the council, coverage, workspace setup, coding and final test steps keep the selected model variant, and coding retries keep their tool restrictions.
+- A bead's diff is captured before the bead is marked done, so a restart cannot leave a finished bead without one. Final-test notes survive a restart.
+- "Fix gaps with AI" on beads stores its revision only when the beads themselves were written, so a failed fix is not reported as clean on the next try.
+- Saving a PRD or beads while a coverage fix runs is refused instead of being overwritten, and canceling the ticket stops the fix. A planning restart no longer revives a ticket canceled at the same moment, and Start uses the settings as they are when the workspace is ready.
+- AI questions that arrive while the question list loads are no longer dropped. A tab left open over a restart shows the current question timer.
+- An empty request body answers 400 instead of 500.
+- After another tab saves a newer draft, interview and approval panes stop autosaving until you save explicitly, also for a save that was already queued. The approval panes keep text typed while a Raw save runs, approve the version on screen, and regenerate a setup plan from the saved version.
+- A failed background refresh no longer closes the prompt editor, and a refresh no longer replaces a ticket title being typed. A rename the server refuses is reported.
+- Create & Start no longer closes another window you opened meanwhile, and keeps the new ticket selected. Choosing a second saved project folder no longer keeps the first one's name.
+- The model picker tells OpenRouter `:free` models from their plain versions, "Today" is right on the days around a clock change, and a rounded duration no longer reads "1m 60s".
+- YAML repairs no longer add backslashes, drop quotes, turn comments into keys or write "null" as an answer in text that was already valid. A fenced answer that contains a code block is read to its end, list items keep leading digits such as `2FA`, and a PRD revision is found after a YAML block quoted before it.
+- OpenCode 2.x provider errors keep their cause, long quiet runs no longer use up the reconnect attempts, and a session's shells stop even when a child session is already gone.
+- `syncLocalBaseBranch` creates the base branch only when it does not exist, so a failing checkout hook can no longer drop unpushed commits on it. A tag with the same name as the ticket's branch no longer confuses branch checks.
+- On Windows, `cmd` setup and test commands keep their quotes, and deleting a project, worktree or evidence file retries while another program holds it. On macOS, the daemon is recognised from shells with a different language or time zone.
+- `looptroop clean` sees untracked files even when Git is configured to hide them.
 - Bead guidance given as text keeps every pattern and anti-pattern instead of only the first of each.
 - Git hook validation no longer overflows the stack when it reads back the saved index of a large repository (about 6 MB and up).
 - CLI commands no longer stay open for several seconds after finishing because an abandoned connection attempt was still pending.
 - Opening a folder on Windows no longer reports a failure after Explorer opened it: Explorer exits with code 1 even on success.
 - With browser storage blocked, deleting a ticket finishes its cleanup and automatic recovery reloads the page. Both used to throw.
 - Log durations no longer read "1m 60s".
+
+### Security
+
+- The command guard reads `-T` and bundled flags such as `-rt` correctly for `cp`, `mv`, `ln` and `install`, so the real target directory is checked.
+- Command logs hide user names, passwords and tokens embedded in URLs.
+- Workspace inputs refuse every spelling of the `.git`, `.looptroop` and `.ticket` folders, such as `././.git` or `.GIT`.
+- The two sign-in routes that answer before validation limit the size of a request like all other routes.
 
 ## 0.6.5 (2026-11-24)
 

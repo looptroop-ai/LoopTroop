@@ -12,7 +12,7 @@ import {
 import { open } from 'node:fs/promises'
 import { basename, dirname, extname, relative, resolve, sep } from 'node:path'
 import * as jsYaml from 'js-yaml'
-import { safeAtomicWriteWithin } from '../../io/atomicWrite'
+import { retryWhileWindowsHoldsTheFile, safeAtomicWriteWithin } from '../../io/atomicWrite'
 import { withFileLock } from '../../io/fileLock'
 import { appendJsonlWithin, parseJsonlContent } from '../../io/jsonl'
 import { fixTrailingLineCorruption } from '../../io/recovery'
@@ -684,7 +684,7 @@ export async function streamManualQaEvidence(input: {
     rmSync(temporaryPath, { force: true })
     if (!matchesInterruptedUpload) throw new Error('Evidence destination already exists or is unsafe.')
   } else {
-    renameSync(temporaryPath, finalPath)
+    retryWhileWindowsHoldsTheFile(() => renameSync(temporaryPath, finalPath))
   }
 
   const mediaType = (input.mediaType || 'application/octet-stream').trim().toLowerCase()

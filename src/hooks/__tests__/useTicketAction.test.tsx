@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useCancelTicket, useTicketAction, type Ticket } from '../useTickets'
+import { useCancelTicket, useCreateTicket, useTicketAction, type Ticket } from '../useTickets'
 import { useDeleteProject } from '../useProjects'
 
 const ticketId = '1:ACT-1'
@@ -198,5 +198,24 @@ describe('useDeleteProject barrier', () => {
     await waitFor(() => expect(result.current.isError).toBe(true))
     const { isTicketClosing } = await import('../useTickets')
     expect(isTicketClosing('1:P-1')).toBe(false)
+  })
+})
+
+describe('useCreateTicket', () => {
+  it('lists the new ticket before the refetch lands', async () => {
+    // Create & Start selects the ticket as soon as it starts, and the app closes
+    // a selection the loaded list does not contain.
+    const pendingList = new Promise<Response>(() => undefined)
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST'
+      ? jsonResponse({ id: '1:ACT-2', externalId: 'ACT-2', status: 'DRAFT' })
+      : pendingList))
+    const { client, wrapper } = setup()
+    client.setQueryData(['tickets'], [{ id: ticketId }])
+    const { result } = renderHook(() => useCreateTicket(), { wrapper })
+
+    result.current.mutate({ projectId: 1, title: 'New' })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(client.getQueryData<Ticket[]>(['tickets'])?.map(ticket => ticket.id)).toEqual([ticketId, '1:ACT-2'])
   })
 })

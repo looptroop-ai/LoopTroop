@@ -48,9 +48,17 @@ export function collectStructuredCandidates(
   // Rescanning identical text could only find candidates `seen` already holds.
   for (const source of stripped === raw ? [raw] : [raw, stripped]) {
     // addCandidate trims, so the pattern does not: `\s*` around the lazy group is cubic on blank runs.
-    for (const match of source.matchAll(/```(?:yaml|yml|jsonl|json)?([\s\S]*?)```/gi)) {
-      addCandidate(candidates, seen, stripTranscriptPrefixes(match[1] ?? ''))
-      addCandidate(candidates, seen, match[1] ?? '')
+    // A fence closed on its own line, no deeper than it opened, goes first: the lazy pattern ends at the first
+    // code block nested in a value and cuts the document there.
+    for (const pattern of [
+      /(?<![^\n])([ \t]*)```(?:yaml|yml|jsonl|json)?[ \t]*\r?\n((?:(?!\1```)[^\n]*\n)*)\1```[ \t]*(?=\r?\n|$)|```(?:yaml|yml|jsonl|json)?([\s\S]*?)```/gi,
+      /```(?:yaml|yml|jsonl|json)?()()([\s\S]*?)```/gi,
+    ]) {
+      for (const match of source.matchAll(pattern)) {
+        const body = match[2] || match[3] || ''
+        addCandidate(candidates, seen, stripTranscriptPrefixes(body))
+        addCandidate(candidates, seen, body)
+      }
     }
 
     for (const tag of options?.tags ?? []) {
@@ -601,6 +609,54 @@ function buildTrailingTerminalNoiseVariants(content: string): string[] {
   return variants
 }
 
+/**
+ * Put each closed multi-line quoted scalar on one line, with the value YAML gives it.
+ * The repairs work line by line, so they would edit its continuation lines as syntax.
+ */
+function foldMultilineQuotedScalars(content: string): string {
+  const lines = content.split('\n')
+  const result: string[] = []
+  let blockScalarBaseIndent = -1
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!
+    const indent = line.length - line.trimStart().length
+    if (blockScalarBaseIndent >= 0 && (!line.trim() || indent > blockScalarBaseIndent)) {
+      result.push(line)
+      continue
+    }
+    blockScalarBaseIndent = isBlockScalarHeaderLine(line) ? getXmlBlockScalarBaseIndent(line) : -1
+
+    const match = line.match(/^(\s*(?:-\s+|[A-Za-z_][\w-]*\s*:\s+|-\s+[A-Za-z_][\w-]*\s*:\s+))(["'].*)$/)
+    let folded: string | null = null
+    if (match) {
+      const closing = match[2]![0] === '"' ? /^(?:[^"\\]|\\.|\\$)*"/ : /^(?:[^']|'')*'(?!')/
+      if (!closing.test(match[2]!.slice(1))) {
+        for (let end = index + 1; end < lines.length; end += 1) {
+          const next = lines[end]!
+          const trimmed = next.trim()
+          if (!trimmed) continue
+          // Deeper prose only: a line shaped like YAML may follow an unclosed quote.
+          if (next.length - next.trimStart().length <= indent || /^(?:-\s|[A-Za-z_][\w-]*\s*:(?:\s|$))/.test(trimmed)) break
+          const closed = next.match(closing)?.[0]
+          if (closed === undefined) continue
+          const rest = next.slice(closed.length)
+          if (!/^(?:\s*|\s+#.*)$/.test(rest)) break
+          try {
+            const value = jsYaml.load([match[2]!, ...lines.slice(index + 1, end), closed].join('\n'))
+            folded = `${match[1]}${JSON.stringify(value)}${rest}`
+            index = end
+          } catch { /* not a valid scalar: leave it to the repairs */ }
+          break
+        }
+      }
+    }
+    result.push(folded ?? line)
+  }
+
+  return result.join('\n')
+}
+
 /** Remove a final closing fence only when the candidate has no matching opener. */
 function stripTrailingClosingCodeFenceLine(content: string): string | null {
   const lines = content.split('\n')
@@ -643,7 +699,7 @@ function applyInlineRepairPipeline(candidate: string, options?: ParseYamlOrJsonC
 // The test suite hashes the complete yamlRepair/yamlUtils sources after
 // normalising this literal. Keeping only the resulting marker at runtime
 // makes cache invalidation work in bundled builds without reading source files.
-export const REPAIR_PIPELINE_VERSION = 'd9273ba4dea2fe367fd52e7b2f1183de12dfed3db8ac1ee2726dc02f418c9e47'
+export const REPAIR_PIPELINE_VERSION = '35f3e38361e90bcb5e7fb9203210ab1023fe737a5180dcc24f057426497eae9c'
 
 /** Parse or reuse a candidate while preserving per-call repairs and mutable result ownership. */
 export function parseYamlOrJsonCandidate(
@@ -707,13 +763,17 @@ function parseYamlOrJsonCandidateUncached(
       || hasNonStringFreeText(child, seen),
     )
   }
-  const preserveRawFreeTextValues = (raw: unknown, repaired: unknown, seen = new WeakSet<object>()): void => {
+  /** A string YAML already parsed is authoritative: a repair edits lines and can touch text inside a multi-line scalar. */
+  const preserveRawStrings = (raw: unknown, repaired: unknown, seen = new WeakSet<object>()): void => {
     if (typeof raw !== 'object' || raw === null || typeof repaired !== 'object' || repaired === null) return
     if (seen.has(raw)) return
     seen.add(raw)
     if (Array.isArray(raw)) {
-      if (!Array.isArray(repaired)) return
-      raw.forEach((entry, index) => preserveRawFreeTextValues(entry, repaired[index], seen))
+      if (!Array.isArray(repaired) || repaired.length !== raw.length) return
+      raw.forEach((entry, index) => {
+        if (typeof entry === 'string' && typeof repaired[index] === 'string') repaired[index] = entry
+        else preserveRawStrings(entry, repaired[index], seen)
+      })
       return
     }
     if (!isRecord(raw) || Array.isArray(repaired) || !isRecord(repaired)) return
@@ -721,15 +781,13 @@ function parseYamlOrJsonCandidateUncached(
       const repairedKey = Object.hasOwn(repaired, key) ? key
         : Object.keys(repaired).find((candidate) => normalizeKey(candidate) === normalizeKey(key))
       if (!repairedKey) continue
-      if (normalizeKey(key) === 'freetext') {
-        // A string already parsed by YAML is authoritative. Non-string values
-        // stay with the schema-directed repair, which is what turns an array,
-        // boolean, or number into the required text instead of copying the
-        // invalid shape back into the result.
-        if (typeof rawChild === 'string') repaired[repairedKey] = rawChild
+      if (typeof rawChild === 'string' && (typeof repaired[repairedKey] === 'string' || normalizeKey(key) === 'freetext')) {
+        repaired[repairedKey] = rawChild
         continue
       }
-      preserveRawFreeTextValues(rawChild, repaired[repairedKey], seen)
+      // Non-string free_text stays with the schema-directed repair, which is what
+      // turns an array, boolean, or number into the required text.
+      if (normalizeKey(key) !== 'freetext') preserveRawStrings(rawChild, repaired[repairedKey], seen)
     }
   }
   const hasHeaderStyleListScalar = (value: string): boolean => value.split('\n').some((line) => {
@@ -867,10 +925,7 @@ function parseYamlOrJsonCandidateUncached(
         if (preParseRepaired !== candidate) {
           try {
             const repairedParsed = jsYaml.load(preParseRepaired)
-            preserveRawFreeTextValues(
-              reservedParsedSuccessfully ? reservedParsed : rawParsed,
-              repairedParsed,
-            )
+            preserveRawStrings(rawParsed, repairedParsed)
             return finalizeParsedCandidate(repairedParsed, {
               inlineYaml: inlineYamlRepaired,
               mappingKeyColonSpace: mappingKeyColonSpacePreRepaired !== inlineKeyPreRepaired,
@@ -886,13 +941,17 @@ function parseYamlOrJsonCandidateUncached(
         return rawParsed
       }
 
+      const foldedCandidate = foldMultilineQuotedScalars(candidate)
+      if (foldedCandidate !== candidate) {
+        try {
+          return tryParseCandidate(foldedCandidate, allowTrailingNoiseVariants)
+        } catch { /* fall through to repairs on the original layout */ }
+      }
+
       if (preParseRepaired !== candidate) {
         try {
           const repairedParsed = jsYaml.load(preParseRepaired)
-          preserveRawFreeTextValues(
-            reservedParsedSuccessfully ? reservedParsed : rawParsed,
-            repairedParsed,
-          )
+          if (reservedParsedSuccessfully) preserveRawStrings(reservedParsed, repairedParsed)
           return finalizeParsedCandidate(repairedParsed, {
             inlineYaml: inlineSequencePreRepaired !== candidate || inlineKeyPreRepaired !== inlineSequencePreRepaired,
             mappingKeyColonSpace: mappingKeyColonSpacePreRepaired !== inlineKeyPreRepaired,
@@ -1086,14 +1145,14 @@ function parseYamlOrJsonCandidateUncached(
           const parsed = jsYaml.load(unionRepaired)
           appendDoubleQuotedEscapeRepairWarning()
           appendDoubleQuotedInnerQuoteRepairWarning()
-          appendQuotedScalarRepairWarning()
+          appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
           return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
         } catch {
           try {
             const parsed = jsYaml.load(repairYamlIndentation(unionRepaired))
             appendDoubleQuotedEscapeRepairWarning()
             appendDoubleQuotedInnerQuoteRepairWarning()
-            appendQuotedScalarRepairWarning()
+            appendRepairWarningOnce(options?.repairWarnings, QUOTED_SCALAR_WARNING)
             return finalizeParsedCandidate(parsed, appliedPreParseRepairs)
           } catch { /* fall through */ }
         }
@@ -1339,7 +1398,7 @@ export function toStringArray(value: unknown): string[] {
     if (trimmed.includes('\n')) {
       return trimmed
         .split('\n')
-        .map((line) => line.replace(/^[-*\d.)\s]+/, '').trim())
+        .map((line) => line.trim().replace(/^(?:(?:[-*]|\d+[.)])(?:\s+|$))+/, ''))
         .filter(Boolean)
     }
     return [trimmed]

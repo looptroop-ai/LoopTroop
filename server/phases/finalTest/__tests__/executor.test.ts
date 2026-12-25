@@ -422,4 +422,33 @@ describe('executeFinalTestWithRetries', () => {
     expect(result.retryNotes?.[0]).toContain('Command failed (1): npm run test:final')
     expect(result.attemptHistory?.[0]?.noteAppended).toContain('Attempt 1 failed.')
   })
+
+  it.each(['executePlan', 'generateRetryNote'] as const)('does not reset the worktree when canceled during %s', async (stage) => {
+    const controller = new AbortController()
+    const beforeRetry = vi.fn()
+    const onAttemptComplete = vi.fn()
+    const failed = buildReport({ status: 'failed', passed: false, errors: ['Command failed (1): npm test'] })
+    await expect(executeFinalTestWithRetries(
+      {} as never,
+      [{ type: 'text', source: 'ticket_details', content: 'Ticket context' }],
+      '/tmp/project',
+      controller.signal,
+      { model: 'test-vendor/test-implementer', maxIterations: 3, timeoutMs: 900 },
+      {
+        executePlan: async () => {
+          if (stage === 'executePlan') controller.abort()
+          return failed
+        },
+        generateRetryNote: async () => {
+          controller.abort()
+          throw new Error('canceled')
+        },
+        onAttemptComplete,
+        beforeRetry,
+      },
+      { generatePlan: vi.fn().mockResolvedValue(buildGeneration()) },
+    )).rejects.toThrow()
+    expect(beforeRetry).not.toHaveBeenCalled()
+    expect(onAttemptComplete).toHaveBeenCalledTimes(stage === 'executePlan' ? 0 : 1)
+  })
 })

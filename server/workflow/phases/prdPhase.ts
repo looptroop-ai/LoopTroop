@@ -864,6 +864,7 @@ export async function handlePrdRefine(
     }),
     PROM12.toolPolicy,
     resolveStructuredRetryRuntimeSettings(context).structuredRetryCount,
+    resolveCouncilMembers(context).members.find((member) => member.modelId === winnerDraft.memberId)?.variant,
     )
   } catch (error) {
     const rawAttempts = getRawAttemptsFromRefinementError(error)

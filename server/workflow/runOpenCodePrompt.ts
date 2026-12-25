@@ -583,40 +583,15 @@ export async function runOpenCodePrompt({
   }
 }
 
-export async function runOpenCodeSessionPrompt({
-  adapter,
-  session,
-  parts,
-  signal,
-  timeoutMs,
-  timeoutKind,
-  deadlineScope,
-  model,
-  agent,
-  variant,
-  toolPolicy,
-  questionsAllowed,
-  sessionOwnership: requestedSessionOwnership,
-  skipSessionValidation,
-  erroredSessionPolicy,
-  opencodeRetryPolicy,
-  onPromptDispatched,
-  onStreamEvent,
-  onStreamError,
-  onPromptCompleted,
-  timeoutDeadline,
-  workBudget: callerBudget,
-}: OpenCodeRunOptions & { session: Session }): Promise<OpenCodeRunResult> {
-  const ownership: OpenCodeSessionOwnership | undefined = requestedSessionOwnership ?? getStoredSessionOwnership(session.id)
+export async function runOpenCodeSessionPrompt(
+  options: OpenCodeRunOptions & { session: Session },
+): Promise<OpenCodeRunResult> {
+  const ownership: OpenCodeSessionOwnership | undefined = options.sessionOwnership ?? getStoredSessionOwnership(options.session.id)
   const sessionOwnership = ownership && {
     ...ownership,
     phaseAttempt: resolvePhaseAttempt(ownership.ticketId, ownership.phase, ownership.phaseAttempt),
   }
-  const dispatchedParts: PromptPart[] = [
-    ...parts,
-    { type: 'system', content: GLOBAL_DELIVERY_OWNERSHIP_INSTRUCTION },
-  ]
-  const staticTimeoutDeadline = timeoutDeadline ?? getTimeoutDeadline(timeoutMs)
+  const timeoutDeadline = options.timeoutDeadline ?? getTimeoutDeadline(options.timeoutMs)
   /**
    * Every prompt with a ticket and a deadline gets a suspension-aware clock.
    *
@@ -630,14 +605,56 @@ export async function runOpenCodeSessionPrompt({
    * site having to remember it, which is the same reason permission is resolved
    * at this boundary rather than threaded through.
    */
-  const implicitBudget = !callerBudget && sessionOwnership && staticTimeoutDeadline !== undefined
+  const implicitBudget = !options.workBudget && sessionOwnership && timeoutDeadline !== undefined
     ? createWorkBudget({
       ticketId: sessionOwnership.ticketId,
-      totalMs: Math.max(0, staticTimeoutDeadline - Date.now()),
+      totalMs: Math.max(0, timeoutDeadline - Date.now()),
       scope: 'prompt',
     })
     : undefined
-  const workBudget = callerBudget ?? implicitBudget
+  try {
+    return await runBudgetedSessionPrompt({
+      ...options,
+      sessionOwnership,
+      timeoutDeadline,
+      workBudget: options.workBudget ?? implicitBudget,
+    })
+  } finally {
+    // Only the one this call created. A caller's budget outlives this prompt —
+    // `prd/draft.ts` runs two sessions under one — and releasing it here would
+    // drop the deadline its second half is still counting against.
+    implicitBudget?.release()
+  }
+}
+
+async function runBudgetedSessionPrompt({
+  adapter,
+  session,
+  parts,
+  signal,
+  timeoutMs,
+  timeoutKind,
+  deadlineScope,
+  model,
+  agent,
+  variant,
+  toolPolicy,
+  questionsAllowed,
+  sessionOwnership,
+  skipSessionValidation,
+  erroredSessionPolicy,
+  opencodeRetryPolicy,
+  onPromptDispatched,
+  onStreamEvent,
+  onStreamError,
+  onPromptCompleted,
+  timeoutDeadline: staticTimeoutDeadline,
+  workBudget,
+}: OpenCodeRunOptions & { session: Session }): Promise<OpenCodeRunResult> {
+  const dispatchedParts: PromptPart[] = [
+    ...parts,
+    { type: 'system', content: GLOBAL_DELIVERY_OWNERSHIP_INSTRUCTION },
+  ]
   // The budget's deadline moves when a question wait is credited back, so it is
   // read on demand rather than snapshotted.
   const readDeadline = (): number | undefined => workBudget ? workBudget.deadlineAt() : staticTimeoutDeadline
@@ -962,10 +979,6 @@ export async function runOpenCodeSessionPrompt({
     throw thrownError
   } finally {
     unsubscribeBudget?.()
-    // Only the one this call created. A caller's budget outlives this prompt —
-    // `prd/draft.ts` runs two sessions under one — and releasing it here would
-    // drop the deadline its second half is still counting against.
-    implicitBudget?.release()
     if (deadlineTimer) {
       clearTimeout(deadlineTimer)
     }

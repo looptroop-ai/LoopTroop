@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { EditorView, lineNumbers, highlightActiveLine } from '@codemirror/view'
 import { Compartment, EditorState } from '@codemirror/state'
 import { MergeView } from '@codemirror/merge'
@@ -124,7 +124,8 @@ export function YamlDiffEditor({ original, modified, onChange, wordWrap = false,
   }, [original])
 
   // Sync the editable document when it is changed from outside (e.g. revert).
-  useEffect(() => {
+  // A layout effect: a passive one can run after the next keystroke and undo it.
+  useLayoutEffect(() => {
     const view = mergeViewRef.current
     if (!view) return
     const current = view.b.state.doc.toString()

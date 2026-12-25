@@ -47,6 +47,11 @@ export interface ApprovalAutosaveStatus {
   lastSavedAt: Date | null
 }
 
+interface ApprovalAutosave extends ApprovalAutosaveStatus {
+  /** Lets autosave run again after a conflict, once an explicit Save made this pane's version the current one. */
+  clearConflict: () => void
+}
+
 function parseAutosaveResponse(value: unknown): { conflict: boolean; updatedAt: string | null } {
   if (!value || typeof value !== 'object') return { conflict: false, updatedAt: null }
   const candidate = value as { conflict?: unknown; updatedAt?: unknown }
@@ -80,10 +85,10 @@ function isCurrentUiStateWrite(ticketId: string, scope: string, generation: numb
   return fallbackUiStateWriteGenerations.get(uiStateWriteKey(ticketId, scope)) === generation
 }
 
-function reportUiStateFlushError(ticketId: string, scope: string, message: string, writeGeneration: number): void {
+function reportUiStateFlushError(ticketId: string, scope: string, message: string, writeGeneration: number, conflict?: true): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(UI_STATE_FLUSH_ERROR_EVENT, {
-    detail: { ticketId, scope, message, writeGeneration },
+    detail: { ticketId, scope, message, writeGeneration, conflict },
   }))
 }
 
@@ -186,7 +191,10 @@ export function flushTicketUiStateSnapshot<T>(
       revision: typeof result.revision === 'number' ? result.revision : current?.revision ?? expectedRevision,
       clientRevision: typeof result.clientRevision === 'number' ? result.clientRevision : current?.clientRevision ?? expectedRevision,
     }))
-    if (result.conflict !== true) reportUiStateFlushSuccess(ticketId, scope, JSON.stringify(data), writeGeneration)
+    // An editor can still be open: a page may survive `pagehide` or a refused `beforeunload`. The answer
+    // taught it the newer revision, so without this its next save would overwrite the other draft.
+    if (result.conflict === true) reportUiStateFlushError(ticketId, scope, 'A newer draft was saved in another tab.', writeGeneration, true)
+    else reportUiStateFlushSuccess(ticketId, scope, JSON.stringify(data), writeGeneration)
   }
 
   if (typeof fetch === 'function') {
@@ -382,7 +390,7 @@ export function useDebouncedApprovalUiState<T>({
   restoredDraftRef,
   restoredSnapshotRef,
   delayMs = DRAFT_AUTOSAVE_DEBOUNCE_MS,
-}: UseDebouncedApprovalUiStateOptions<T>): ApprovalAutosaveStatus {
+}: UseDebouncedApprovalUiStateOptions<T>): ApprovalAutosave {
   const [state, setState] = useState<AutosaveStatusState>(
     initialFlushState === 'failed' ? 'error' : initialFlushState === 'pending' ? 'saving' : 'pending',
   )
@@ -403,11 +411,19 @@ export function useDebouncedApprovalUiState<T>({
     restorationSettled: boolean
   } | null>(null)
   const lastFlushedSnapshotRef = useRef<string | null>(null)
+  // Once another tab's newer draft refused a save, sending again would carry its revision and overwrite it.
+  // Replaced, not reset, so an answer to a save sent before the reset cannot block the saves after it.
+  const gateRef = useRef<{ conflict: boolean; inFlight: Promise<void> | null }>({ conflict: false, inFlight: null })
+  const clearConflict = useCallback(() => { gateRef.current = { conflict: false, inFlight: null } }, [])
+
+  useEffect(() => clearConflict(), [clearConflict, scope, ticketId])
 
   useEffect(() => {
     lastFlushedSnapshotRef.current = null
     retainedFlushRef.current = null
-    setState(initialFlushState === 'failed' ? 'error' : initialFlushState === 'pending' ? 'saving' : 'pending')
+    if (!gateRef.current.conflict) {
+      setState(initialFlushState === 'failed' ? 'error' : initialFlushState === 'pending' ? 'saving' : 'pending')
+    }
     setLastSavedAt(null)
   }, [initialFlushState, scope, ticketId])
 
@@ -419,7 +435,7 @@ export function useDebouncedApprovalUiState<T>({
 
   useEffect(() => {
     const reportFlushError = (event: Event) => {
-      const detail = (event as CustomEvent<{ ticketId?: string; scope?: string; writeGeneration?: number }>).detail
+      const detail = (event as CustomEvent<{ ticketId?: string; scope?: string; writeGeneration?: number; conflict?: boolean }>).detail
       if (detail?.ticketId === ticketId && detail.scope === scope
         && (typeof detail.writeGeneration !== 'number' || isCurrentUiStateWrite(ticketId, scope, detail.writeGeneration))) {
         // The failed keepalive may be the only persistence attempt made by a
@@ -427,7 +443,8 @@ export function useDebouncedApprovalUiState<T>({
         // later edit or retry cannot silently treat that draft as saved.
         lastSavedSnapshotRef.current = ''
         lastFlushedSnapshotRef.current = null
-        setState('error')
+        if (detail.conflict) gateRef.current.conflict = true
+        setState(detail.conflict ? 'conflict' : 'error')
       }
     }
     window.addEventListener(UI_STATE_FLUSH_ERROR_EVENT, reportFlushError)
@@ -478,7 +495,15 @@ export function useDebouncedApprovalUiState<T>({
   }, [enabled, initialFlushState, restoredDraftRef, restoredSnapshotRef, scope, serializedSnapshot, ticketId])
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled) {
+      // The pane is about to restore the stored draft again, so there is nothing left to protect it from.
+      if (restoredDraftRef?.current === false) clearConflict()
+      return
+    }
+    if (gateRef.current.conflict) {
+      setState('conflict')
+      return
+    }
 
     const serialized = serializedSnapshot
     const retainedFlush = retainedFlushRef.current
@@ -494,8 +519,10 @@ export function useDebouncedApprovalUiState<T>({
     setState('pending')
 
     let canceled = false
-    const timer = window.setTimeout(() => {
-      if (!canceled) setState('saving')
+    const send = () => {
+      const gate = gateRef.current
+      if (canceled || gate.conflict) return
+      setState('saving')
       const latest = latestSnapshotRef.current
       if (!latest || latest.serialized !== serialized) return
       const result = saveUiState({
@@ -503,13 +530,15 @@ export function useDebouncedApprovalUiState<T>({
         scope,
         data: latest.snapshot,
       })
-      void Promise.resolve(result).then((saved) => {
+      const inFlight: Promise<void> = Promise.resolve(result).then((saved) => {
         const response = parseAutosaveResponse(saved)
-        if (canceled || latestSnapshotRef.current?.serialized !== serialized) return
         if (response.conflict) {
-          setState('conflict')
+          // Even when the text has changed since: the newer text must not overwrite the other draft either.
+          gate.conflict = true
+          if (gateRef.current === gate) setState('conflict')
           return
         }
+        if (canceled || latestSnapshotRef.current?.serialized !== serialized) return
         if (response.updatedAt) {
           const parsed = new Date(response.updatedAt)
           if (!Number.isNaN(parsed.getTime())) setLastSavedAt(parsed)
@@ -520,18 +549,32 @@ export function useDebouncedApprovalUiState<T>({
         }
       }).catch(() => {
         if (!canceled && latestSnapshotRef.current?.serialized === serialized) setState('error')
+      }).finally(() => {
+        if (gate.inFlight === inFlight) gate.inFlight = null
       })
+      gate.inFlight = inFlight
+    }
+    const timer = window.setTimeout(() => {
+      // Wait for the running save: its answer may be a conflict, which forbids this one.
+      const { inFlight } = gateRef.current
+      if (inFlight) {
+        setState('saving')
+        void inFlight.then(send)
+      } else {
+        send()
+      }
     }, delayMs)
 
     return () => {
       canceled = true
       window.clearTimeout(timer)
     }
-  }, [delayMs, enabled, lastSavedSnapshotRef, saveUiState, scope, serializedSnapshot, ticketId])
+  }, [clearConflict, delayMs, enabled, lastSavedSnapshotRef, restoredDraftRef, saveUiState, scope, serializedSnapshot, ticketId])
 
   useEffect(() => {
     const flushLatest = () => {
       const latest = latestSnapshotRef.current
+      if (gateRef.current.conflict) return
       if (!latest?.enabled || latest.serialized === lastSavedSnapshotRef.current) return
       const flushKey = `${latest.ticketId}\u0000${latest.scope}\u0000${latest.serialized}`
       if (lastFlushedSnapshotRef.current === flushKey) return
@@ -548,7 +591,7 @@ export function useDebouncedApprovalUiState<T>({
     }
   }, [lastSavedSnapshotRef, queryClient, scope, ticketId])
 
-  return { state, lastSavedAt }
+  return { state, lastSavedAt, clearConflict }
 }
 
 export type ApprovalDiscardTarget<TEditTab extends string = string> =

@@ -389,6 +389,7 @@ export function PrdApprovalPane({
       queryClient.invalidateQueries({ queryKey: ['ticket', ticket.id] })
       clearTicketArtifactsCache(queryClient, ticket.id)
 
+      approvalAutosave.clearConflict()
       if (draftRevisionRef.current !== saveDraftRevision) return
 
       const savedDocument = parsePrdDocument(nextRaw)
@@ -411,7 +412,8 @@ export function PrdApprovalPane({
       await approveArtifact(queryClient, {
         ticketId: ticket.id,
         domain: 'prd',
-        expectedContentSha256: loadedContentHashRef.current,
+        // The version on screen: the draft's own version stays behind when the file is refreshed.
+        expectedContentSha256: currentContentSha256,
         gapAcknowledgementReason: gapReason,
         failureMessage: 'Failed to approve PRD',
       })
@@ -565,7 +567,7 @@ export function PrdApprovalPane({
           <Button
             size="sm"
             onClick={handleApprove}
-            disabled={isApproving || isSaving || isFixingCoverageGaps || isCoverageUnknown || (isEditMode && (hasUnsavedChanges || structuredEditorUnavailable)) || !prdDocument || !loadedContentHashRef.current || ticket.status !== phase}
+            disabled={isApproving || isSaving || isFixingCoverageGaps || isCoverageUnknown || (isEditMode && (hasUnsavedChanges || structuredEditorUnavailable)) || !prdDocument || !currentContentSha256 || ticket.status !== phase}
             className="text-xs shrink-0"
           >
             {isApproving ? 'Approving...' : coverageWarning?.gaps.length ? 'Approve with gaps' : 'Approve'}

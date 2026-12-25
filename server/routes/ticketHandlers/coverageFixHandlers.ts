@@ -6,6 +6,7 @@ import {
   performCoverageExtraFix,
   type CoverageExtraFixDomain,
 } from '../../workflow/phases/verificationPhase'
+import { getOrCreateAbortSignal } from '../../workflow/phases/state'
 import { getErrorMessage } from '@shared/typeGuards'
 import {
   buildRouteStatePayload,
@@ -68,7 +69,8 @@ export async function handleFixCoverageGaps(c: Context) {
       ticketId,
       context: buildTicketContextFromTicket(ticket),
       domain,
-      signal: c.req.raw.signal,
+      // Cancelling the ticket must stop the fix too, not only a closed connection.
+      signal: AbortSignal.any([c.req.raw.signal, getOrCreateAbortSignal(ticketId)]),
     })
 
     return c.json({

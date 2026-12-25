@@ -161,6 +161,18 @@ describe('OpenCode v2 session retirement', () => {
     await expect(transport.retireSession('root', '/worktree')).resolves.toBe(true)
   })
 
+  it('still removes the task commands when a child disappears before its messages are read', async () => {
+    const { transport, shells } = fixture({
+      fail: (_method, url) => url.pathname === '/api/session/child/message'
+        ? new Response(JSON.stringify({ _tag: 'SessionNotFoundError' }), { status: 404 })
+        : undefined,
+      shells: [{ id: 'root-shell', owner: 'root', directory: '/worktree', status: 'running' }],
+    })
+    const adapter = new OpenCodeSDKAdapter('http://opencode.test', undefined, async () => transport)
+    await expect(adapter.abortSession('root', { retire: true })).resolves.toBe(true)
+    expect(shells[0]?.status).toBe('killed')
+  })
+
   it('preserves the native failure for retirement diagnostics while ordinary interruption keeps its boolean contract', async () => {
     const { transport } = fixture({ fail: () => new Response('server unavailable', { status: 503 }) })
     const adapter = new OpenCodeSDKAdapter('http://opencode.test', undefined, async () => transport)

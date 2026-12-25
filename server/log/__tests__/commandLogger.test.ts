@@ -49,6 +49,37 @@ describe('commandLogger', () => {
     expect(logs[2]!.content).toBe('[CMD] $ git push  →  error: remote rejected')
   })
 
+  function logged(args: string[], result: Parameters<typeof logCommand>[2]): string {
+    const logs: string[] = []
+    withCommandLogging('test-ticket', 'TEST-1', 'DRAFT', () => logCommand('git', args, result),
+      (_phase, _type, content) => { logs.push(content) })
+    return logs.join('\n')
+  }
+
+  it('keeps URL credentials out of every part of the entry', () => {
+    const url = 'https://x-access-token:FAKEp@ss%2F1@github.com/o/r.git'
+    const entries = [
+      logged(['config', '--get', 'remote.origin.url'], { ok: true, stdout: `${url}\n` }),
+      logged(['fetch', url], { ok: true }),
+      logged(['fetch', 'origin'], { ok: false, error: `unable to access '${url}'`, stdout: url, stderr: `a\n${url}` }),
+      logged(['push', 'origin'], { ok: true, stderr: `To https://FAKEtoken@github.com/o/r.git\n` }),
+      logged(['x'], { ok: true, stdin: url }),
+      logged(['fetch', 'ssh://me:FAKEpw@host/o/r.git'], { ok: true }),
+      // The cut at 2500 characters falls inside the credential, before the "@".
+      logged(['x'], { ok: true, stdout: `${'a'.repeat(2470)} ${url}` }),
+    ]
+    for (const entry of entries) expect(entry).not.toMatch(/FAKE|ss%2F1/)
+    expect(entries[0]).toBe('[CMD] $ git config --get remote.origin.url  →  https://[redacted]@github.com/o/r.git')
+  })
+
+  it('leaves ordinary output unchanged', () => {
+    const stdout = [
+      "+  password: 'correct-horse'", '+const token = "abc"', '3f2a9c1d Mail a@b.c about https://host/path?x=a@b',
+      'ssh://git@github.com/o/r.git', 'git@github.com:o/r.git', 'https://github.com/o/r.git',
+    ].join('\n')
+    expect(logged(['diff'], { ok: true, stdout })).toBe(`[CMD] $ git diff\nSTDOUT:\n${stdout}`)
+  })
+
   it('redacts Windows path prefixes as path segments', () => {
     const logs: string[] = []
     withCommandLogging(

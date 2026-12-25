@@ -27,6 +27,7 @@ const {
 
 vi.mock('../../phases/integration/squash', () => ({
   prepareSquashCandidate: prepareSquashCandidateMock,
+  recoverInterruptedRewrite: vi.fn(async () => false),
 }))
 
 vi.mock('../../phases/manualQa/delivery', () => ({

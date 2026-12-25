@@ -18,7 +18,6 @@ export const EXECUTION_SETUP_RESULT_MARKER = openTag(PROTOCOL_TAGS.EXECUTION_SET
 export const EXECUTION_SETUP_RESULT_END = closeTag(PROTOCOL_TAGS.EXECUTION_SETUP_RESULT)
 
 export const EXECUTION_SETUP_RUNTIME_DIR = '.ticket/runtime/execution-setup'
-export const EXECUTION_SETUP_PROFILE_MIRROR = '.ticket/runtime/execution-setup-profile.json'
 export const EXECUTION_LOG_RUNTIME_PATH = '.ticket/runtime/execution-log.jsonl'
 
 export type ExecutionSetupProfile = ExecutionSetupProfilePayload

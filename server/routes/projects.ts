@@ -338,7 +338,7 @@ projectRouter.get('/projects/:id', (c) => {
 })
 
 projectRouter.post('/projects', async (c) => {
-  const body = await c.req.json()
+  const body = await c.req.json().catch(() => null)
   const parsed = createProjectSchema.safeParse(body)
   if (!parsed.success) {
     const fieldErrors = parsed.error.flatten().fieldErrors
@@ -397,7 +397,7 @@ projectRouter.post('/projects', async (c) => {
 projectRouter.patch('/projects/:id', async (c) => {
   const id = Number(c.req.param('id'))
   if (Number.isNaN(id)) return c.json({ error: 'Invalid project ID' }, 400)
-  const body = await c.req.json()
+  const body = await c.req.json().catch(() => null)
   const parsed = updateProjectSchema.safeParse(body)
   if (!parsed.success) {
     return c.json({ error: 'Invalid input', details: parsed.error.flatten() }, 400)

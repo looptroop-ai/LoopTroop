@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { embeddedAsset, embeddedIndex, hasEmbeddedClient } from './lib/seaAssets'
@@ -18,7 +19,7 @@ import { beadsRouter } from './routes/beads'
 import { promptsRouter } from './routes/prompts'
 import { workflowRouter } from './routes/workflow'
 import { chatRouter } from './routes/chat'
-import { validateJson } from './middleware/validation'
+import { MAX_API_JSON_BODY_BYTES, validateJson } from './middleware/validation'
 import { createApiRateLimitMiddleware } from './middleware/rateLimit'
 import { createApiAuthMiddleware, API_TOKEN_HEADER } from './middleware/apiAuth'
 import { createHostGuardMiddleware, isLoopbackAuthority, requestAuthority } from './middleware/hostGuard'
@@ -219,10 +220,15 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   if (options.credentials) {
     const credentials = options.credentials
     const nonces = options.bootstrapNonces ?? new BootstrapNonceStore()
+    // These routes answer before `validateJson`, so they need its size limit themselves.
+    const limitBody = bodyLimit({
+      maxSize: MAX_API_JSON_BODY_BYTES,
+      onError: (c) => c.json({ error: `Request body exceeds ${MAX_API_JSON_BODY_BYTES} bytes` }, 413),
+    })
 
     // Mounted before the auth middleware: exchanging the nonce is how a browser
     // gets the cookie, so it cannot itself require one.
-    app.post('/api/auth/exchange', async (c) => {
+    app.post('/api/auth/exchange', limitBody, async (c) => {
       if (
         process.env.LOOPTROOP_ALLOW_REMOTE_API === '1'
         && publicOrigin === null
@@ -267,7 +273,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     // fire-and-forget on every platform — no opener reports back — so without
     // this the CLI could only claim success and leave a user who got no browser
     // staring at a signed-out page with no link to reach for.
-    app.post('/api/auth/bootstrap/status', async (c) => {
+    app.post('/api/auth/bootstrap/status', limitBody, async (c) => {
       const body = await c.req.json().catch(() => null) as { nonce?: unknown } | null
       const candidate = typeof body?.nonce === 'string' ? body.nonce : ''
       return c.json({ pending: candidate !== '' && nonces.isOutstanding(candidate) })

@@ -1770,9 +1770,14 @@ export async function queryLogPage(
     // Tabs describe the whole scope, even when the selected view or model has
     // no rows on this page. Use the same explicit-id precedence as model rows.
     const modelSql = `
-      SELECT DISTINCT model_id
-      FROM execution_log_projection AS p
-      WHERE ${clauses.join(' AND ')} AND ${AI_VISIBLE_ROWS} AND model_id IS NOT NULL
+      SELECT model_id FROM (
+        SELECT DISTINCT model_id FROM execution_log_projection
+        WHERE ${clauses.join(' AND ')} AND ai_visible = 1 AND model_id IS NOT NULL
+      ) AS candidate
+      WHERE EXISTS (
+        SELECT 1 FROM execution_log_projection AS p
+        WHERE ${clauses.join(' AND ')} AND ${AI_VISIBLE_ROWS} AND p.model_id = candidate.model_id
+      )
       ORDER BY model_id
     `
     let modelStatement = storage.statements.queryPages.get(modelSql)
@@ -1780,7 +1785,7 @@ export async function queryLogPage(
       modelStatement = sqlite.prepare(modelSql)
       storage.statements.queryPages.set(modelSql, modelStatement)
     }
-    modelIds = (modelStatement.all(...params) as Array<{ model_id: string }>).map(row => row.model_id)
+    modelIds = (modelStatement.all(...params, ...params) as Array<{ model_id: string }>).map(row => row.model_id)
   }
   if (query.view === 'activity') {
     // Keep lifecycle evidence independent of the selected log tab without reading raw/native debug logs.
@@ -1930,7 +1935,7 @@ export async function queryLogPage(
  * the single statement that asked SQLite for a ticket's entire history at once and held
  * the event loop for as long as that took.
  */
-const EXPORT_PAGE_SIZE = 500
+const EXPORT_PAGE_SIZE = 2000
 
 export async function exportLogEntries(
   ticketId: string,

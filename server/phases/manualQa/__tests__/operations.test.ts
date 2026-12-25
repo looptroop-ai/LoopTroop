@@ -254,6 +254,37 @@ describe('Manual QA submission recovery and integrity', () => {
     expect(drift.files.map((file) => file.path)).toContain(unusual)
   })
 
+  it('does not block submission on test outputs the checkpoint kept local', async () => {
+    const setup = await createInitializedTestTicket(repoManager, { title: 'Manual QA local outputs' })
+    const { worktreePath } = setup.paths
+    const clean = captureFinalTestDirtyFiles(worktreePath)
+    for (const file of ['final-test.tmp', 'undeclared.out']) writeFileSync(resolve(worktreePath, file), 'output\n')
+    insertPhaseArtifact(setup.ticket.id, {
+      phase: 'RUNNING_FINAL_TEST',
+      artifactType: 'final_test_file_effects_audit',
+      content: JSON.stringify(buildFinalTestFileEffectsAudit({
+        baselineDirtyFiles: clean,
+        dirtyFilesAfterTesting: captureFinalTestDirtyFiles(worktreePath),
+        declaredEffects: [{ path: 'final-test.tmp', intent: 'temporary' }],
+      })),
+    })
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+
+    expect(detectManualQaWorkspaceDrift(setup.ticket.id, 1)).toMatchObject({ drifted: false, files: [] })
+    spawnSync('git', ['-C', worktreePath, 'add', 'final-test.tmp'])
+    expect(detectManualQaWorkspaceDrift(setup.ticket.id, 1)).toMatchObject({ drifted: false, files: [] })
+
+    // The user's own edits are still drift.
+    writeFileSync(resolve(worktreePath, 'user-note.txt'), 'edited during QA\n')
+    expect(detectManualQaWorkspaceDrift(setup.ticket.id, 1).files.map((file) => file.path)).toEqual(['user-note.txt'])
+    rmSync(resolve(worktreePath, 'user-note.txt'))
+
+    const fixture = finishFixture(setup, [checklistItem('item-one')])
+    const sendEvent = vi.fn()
+    await submitManualQa({ ticketId: setup.ticket.id, version: 1, draft: fixture.draft, guard: fixture.guard, sendEvent })
+    expect(sendEvent).toHaveBeenCalledWith({ type: 'MANUAL_QA_COMPLETE' })
+  })
+
   it('treats display-only mock tickets as drift-free without reading a workspace baseline', async () => {
     const setup = await prepareFixture()
 
@@ -1036,6 +1067,26 @@ describe('Manual QA submission recovery and integrity', () => {
 
     expect(repeated).toMatchObject({ outcome: 'created_fixes', createdFixBeadIds: completed.createdFixBeadIds })
     expect(readManualQaEvents(setup.paths.ticketDir).filter((event) => event.eventType === 'fixes_created')).toHaveLength(1)
+  })
+
+  it('finishes an interrupted submission when the retry only carries a newer updatedAt', async () => {
+    const setup = await prepareFixture()
+    const submit = (draft: ManualQaDraft) => submitManualQa({
+      ticketId: setup.ticket.id, version: 1, draft, guard: setup.guard, sendEvent: vi.fn(),
+    })
+    await submit(setup.draft)
+    const recorded = readManualQaResults(setup.paths.ticketDir, 1)
+    const { summaryPath, eventsPath } = getManualQaStoragePaths(setup.paths.ticketDir, 1)
+    rmSync(summaryPath)
+    writeFileSync(eventsPath, readFileSync(eventsPath, 'utf8').split('\n').filter((line) => !line.includes('"eventType":"completed"')).join('\n'))
+
+    const retried = { ...setup.draft, updatedAt: '2031-01-01T00:00:00.000Z' }
+    await expect(submit({
+      ...retried,
+      results: retried.results.map((result) => ({ ...result, note: 'A different answer.' })),
+    })).rejects.toThrow('Canonical Manual QA results conflict with the reserved submission operation')
+    await expect(submit(retried)).resolves.toMatchObject({ outcome: 'passed' })
+    expect(readManualQaResults(setup.paths.ticketDir, 1)).toEqual(recorded)
   })
 
   it('keeps the clicked snapshot through paused fix generation while a newer draft is saved', async () => {

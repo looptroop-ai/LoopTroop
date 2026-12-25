@@ -399,7 +399,8 @@ describe('handleBeadsRefine', () => {
       rawAttempts: [],
     }))
 
-    await handleBeadsRefine(ticket.id, context, sendEvent, new AbortController().signal)
+    await handleBeadsRefine(ticket.id, { ...context, lockedCouncilMemberVariants: { [winnerId]: 'high' } }, sendEvent, new AbortController().signal)
+    expect(refineDraftMock.mock.calls[0]?.[17]).toBe('high')
 
     const uiDiffArtifact = getLatestPhaseArtifact(ticket.id, 'ui_refinement_diff:beads', 'REFINING_BEADS')
     expect(uiDiffArtifact).toBeDefined()
@@ -1114,6 +1115,59 @@ describe('handleBeadsRefine', () => {
     expect(storedTicket?.runtime.totalBeads).toBe(2)
     expect(storedTicket?.runtime.currentBead).toBe(1)
     expect(storedTicket?.runtime.percentComplete).toBe(0)
+  })
+
+  it('starts again from the old plan when the expansion of an extra fix failed', async () => {
+    const { ticket, context, paths } = await createInitializedTestTicket(repoManager, {
+      title: 'Apply a beads coverage extra fix',
+      description: 'Revise the semantic plan and persist an audited, executable result.',
+    })
+    const winnerId = TEST.councilMembers[0]
+    const coverageGap = 'Add a semantic bead that makes unresolved coverage visible during approval.'
+    const initialBlueprint = buildBeadSubsetContent()
+    writeFileSync(resolve(paths.ticketDir, 'prd.yaml'), buildPrdContent(), 'utf-8')
+    insertPhaseArtifact(ticket.id, {
+      phase: 'REFINING_BEADS',
+      artifactType: 'beads_winner',
+      content: JSON.stringify({ winnerId }),
+    })
+    insertPhaseArtifact(ticket.id, {
+      phase: 'REFINING_BEADS',
+      artifactType: 'beads_refined',
+      content: JSON.stringify({ winnerId, refinedContent: initialBlueprint }),
+    })
+    insertPhaseArtifact(ticket.id, {
+      phase: 'VERIFYING_BEADS_COVERAGE',
+      artifactType: 'beads_coverage',
+      content: JSON.stringify({
+        winnerId,
+        status: 'gaps',
+        gaps: [coverageGap],
+        coverageRunNumber: 1,
+        maxCoveragePasses: 3,
+        finalCandidateVersion: 1,
+      }),
+    })
+    const respond = (id: string, response: string) => ({ session: { id, projectPath: paths.worktreePath }, response, messages: [] })
+    const clean = ['status: clean', 'gaps: []', 'follow_up_questions: []'].join('\n')
+    const fix = () => performCoverageExtraFix({ ticketId: ticket.id, context, domain: 'beads', signal: new AbortController().signal })
+
+    runOpenCodePromptMock
+      .mockResolvedValueOnce(respond('revision-1', buildValidBeadsCoverageRevisionOutput(coverageGap)))
+      .mockResolvedValueOnce(respond('audit-1', clean))
+      .mockRejectedValueOnce(new Error('provider died during expansion'))
+    await expect(fix()).rejects.toThrow('provider died during expansion')
+    expect(getLatestPhaseArtifact(ticket.id, 'beads_coverage_revision', 'WAITING_BEADS_APPROVAL')).toBeUndefined()
+    expect(existsSync(paths.beadsPath)).toBe(false)
+
+    // The same revision again: were the failed one the baseline, it would read
+    // as unchanged and the plan on disk would never be rebuilt.
+    runOpenCodePromptMock
+      .mockResolvedValueOnce(respond('revision-2', buildValidBeadsCoverageRevisionOutput(coverageGap)))
+      .mockResolvedValueOnce(respond('audit-2', clean))
+      .mockResolvedValueOnce(respond('expansion-2', buildValidExpansionOutput()))
+    await expect(fix()).resolves.toMatchObject({ status: 'clean', changed: true })
+    expect(readPersistedBeads(paths.beadsPath)).toHaveLength(2)
   })
 
   it('runs a beads coverage extra fix, re-audits the candidate, and expands it before approval, repairing an absolute command cwd', async () => {

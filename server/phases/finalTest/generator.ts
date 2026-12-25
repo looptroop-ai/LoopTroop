@@ -219,6 +219,7 @@ export async function generateFinalTests(
           timeoutMs: callbacks?.timeoutMs ?? COUNCIL_RESPONSE_TIMEOUT_MS,
           timeoutKind: 'ai_response',
           model: callbacks?.model,
+          variant: callbacks?.variant,
           erroredSessionPolicy: 'discard_errored_session_output',
           toolPolicy: PROM52.toolPolicy,
           onStreamEvent: (event) => {

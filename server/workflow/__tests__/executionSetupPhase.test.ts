@@ -21,6 +21,7 @@ import {
   requestSessionContinuation,
 } from '../../opencode/sessionContinuation'
 import { SessionManager } from '../../opencode/sessionManager'
+import { CancelledError } from '../../council/types'
 import { createShellCommandSpec } from '@shared/commandSpec'
 import { detectHostContext } from '../../lib/hostContext'
 import type { CommandSpec } from '@shared/commandSpec'
@@ -99,6 +100,7 @@ function writeExecutionSetupPlan(
   externalId: string,
   options: {
     gitHookPolicy?: 'validate_advisory' | 'validate_required'
+    workspaceProbes?: Array<{ id: string; command: CommandSpec; purpose: string }>
     validationCommands?: Array<{ id: string; hook: string; command: CommandSpec; purpose: string }>
     steps?: Array<{
       id: string
@@ -137,6 +139,7 @@ function writeExecutionSetupPlan(
       typecheck: 'impacted-or-package',
       full_project_fallback: 'never-block-on-unrelated-baseline',
     },
+    workspace_probes: options.workspaceProbes ?? [],
     git_hooks: {
       policy: options.gitHookPolicy ?? 'validate_advisory',
       validation_commands: options.validationCommands ?? [],
@@ -1056,6 +1059,49 @@ describe('handleExecutionSetup', () => {
       errors: [expect.stringContaining('unparseable JSON at line(s) 2')],
     })
     expect(sendEvent).not.toHaveBeenCalledWith({ type: 'EXECUTION_SETUP_READY' })
+  })
+
+  it.each(['tooling probe', 'workspace probe', 'Git hook'])('stops a running %s on cancel without recording it as failed', async (kind) => {
+    const { ticket, context } = createExecutionSetupTestTicket({
+      title: 'Execution setup canceled probe',
+    })
+    writeExecutionSetupPlan(ticket.id, ticket.externalId, {
+      ...(kind === 'workspace probe' ? { workspaceProbes: [{ id: 'slow', command: nodeProcessCommand('setTimeout(() => {}, 20000)'), purpose: 'Runs until canceled.' }] } : {}),
+      ...(kind === 'Git hook' ? { validationCommands: [{ id: 'slow', hook: 'pre-commit', command: nodeProcessCommand('setTimeout(() => {}, 20000)'), purpose: 'Runs until canceled.' }] } : {}),
+    })
+    const controller = new AbortController()
+    const evaluated = vi.fn()
+
+    executeExecutionSetupWithRetriesMock.mockImplementationOnce(async (...args: unknown[]) => {
+      const callbacks = args[5] as {
+        evaluateGeneration: (entry: { attempt: number; generation: unknown }) => Promise<unknown>
+      }
+      setTimeout(() => controller.abort(), 300)
+      const report = await callbacks.evaluateGeneration({
+        attempt: 1,
+        generation: buildExecutionSetupGeneration({
+          profile: {
+            ...readyExecutionSetupProfile(ticket.externalId),
+            toolingProbeCommands: kind === 'tooling probe' ? [nodeProcessCommand('setTimeout(() => {}, 20000)')] : [],
+          },
+        }),
+      })
+      evaluated(report)
+      return report
+    })
+
+    const startedAt = Date.now()
+    const sendEvent = vi.fn()
+    await expect(handleExecutionSetup(
+      ticket.id,
+      { ...context, lockedMainImplementer: TEST.implementer },
+      sendEvent,
+      controller.signal,
+    )).rejects.toBeInstanceOf(CancelledError)
+
+    expect(Date.now() - startedAt).toBeLessThan(10_000)
+    expect(evaluated).not.toHaveBeenCalled()
+    expect(sendEvent).not.toHaveBeenCalled()
   })
 
   it('caps backend setup probes at the time remaining in the aggregate attempt', async () => {

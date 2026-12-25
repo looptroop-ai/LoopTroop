@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OpenCodeSDKAdapter } from "../adapter";
 import { V2OpenCodeTransport } from "../v2Transport";
 
@@ -611,6 +611,49 @@ describe("OpenCode v2 live-only event coverage", () => {
         event.catch(() => undefined),
         1000,
       );
+    }
+  });
+
+  it("survives more than three disconnects of an idle stream when each connection was long-lived", async () => {
+    const idle: LiveEvent = { type: "session.idle", data: {} };
+    const server = createLiveOnlyServer({
+      replayRecoveries: [
+        idle, idle, idle, idle, idle,
+        {
+          type: "session.inbox.enqueued",
+          seq: startCursor + 1,
+          data: { sessionID: "session-1", inboxID: "inbox-own" },
+        },
+      ],
+    });
+    // Every reading is a minute later, so each connection counts as long-lived.
+    let clock = Date.now();
+    const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 60_000));
+    const controller = new AbortController();
+    const subscription = await server.transport.subscribeToEvents(
+      "session-1",
+      "/workspace",
+      controller.signal,
+      undefined,
+      startCursor,
+    );
+    try {
+      await server.transport.dispatchPrompt(
+        { sessionId: "session-1", parts: promptParts },
+        controller.signal,
+      );
+      const received = await settleWithin(
+        subscription.events[Symbol.asyncIterator]().next(),
+        2000,
+      );
+      expect(received.value).toMatchObject({ cursor: startCursor + 1 });
+      expect(received.value).not.toHaveProperty("coverageGap");
+      expect(server.eventConnections).toBe(7);
+      expect(server.promptPostCount).toBe(1);
+    } finally {
+      now.mockRestore();
+      controller.abort(new DOMException("test cleanup", "AbortError"));
+      await subscription.close?.();
     }
   });
 

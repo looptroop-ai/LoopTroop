@@ -77,7 +77,8 @@ export function PromptsDialog({ onDirtyChange }: { onDirtyChange?: (isDirty: boo
   if (isLoading) {
     return <div className="p-6 text-sm text-muted-foreground">Loading prompts…</div>
   }
-  if (error || !data) {
+  // Cached data outlives a failed refetch, and unmounting the editor here would drop its draft.
+  if (!data) {
     return (
       <div className="p-6 text-sm text-destructive">
         {error instanceof Error ? error.message : 'Failed to load prompts.'}

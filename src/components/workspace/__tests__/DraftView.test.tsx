@@ -663,6 +663,29 @@ describe('DraftView', () => {
     expect(await screen.findByText(externalDescription)).toBeInTheDocument()
   })
 
+  it('reopens a just-saved description and still takes the next outside change', async () => {
+    mockFetch((url, init) => {
+      if (url === `/api/tickets/${encodeURIComponent(TEST.ticketId)}` && init?.method === 'PATCH') {
+        return createJsonResponse({ ...makeTicket(), description: 'Saved text.' })
+      }
+      throw new Error(`Unhandled fetch: ${url}`)
+    })
+    const { rerender } = renderWithProviders(<DraftView ticket={makeTicket({ description: 'Old text.' })} />)
+    fireEvent.click(await screen.findByRole('button', { name: /edit description/i }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Ticket description' }), { target: { value: 'Saved text.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Ticket description' })).not.toBeInTheDocument())
+
+    // The ticket prop has not been refetched yet.
+    fireEvent.click(screen.getByRole('button', { name: /edit description/i }))
+    expect(screen.getByRole('textbox', { name: 'Ticket description' })).toHaveValue('Saved text.')
+    rerender(<DraftView ticket={makeTicket({ description: 'Saved text.' })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    rerender(<DraftView ticket={makeTicket({ description: 'Changed elsewhere.' })} />)
+    expect(await screen.findByText('Changed elsewhere.')).toBeInTheDocument()
+  })
+
   it('keeps description editing open and shows the server error when saving fails', async () => {
     mockFetch((url, init) => {
       if (url === `/api/tickets/${encodeURIComponent(TEST.ticketId)}` && init?.method === 'PATCH') {

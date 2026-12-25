@@ -7,6 +7,7 @@ import { BACKEND_HEALTH_TIMEOUT_MS, SSE_RECONNECT_DELAY_MS } from '@/lib/constan
 import { __sessionStateForTests, isSignedOut } from '@/lib/sessionState'
 import { getTicketArtifactsQueryKey, useTicketArtifacts, type TicketArtifact } from '../useTicketArtifacts'
 import { getTicketPhaseAttemptsQueryKey } from '../useTicketPhaseAttempts'
+import { buildSkipReceiptArtifactType } from '@shared/skipReceipt'
 import {
   clearTicketPersistentState,
   getTicketSseLastEventIdStorageKey,
@@ -304,6 +305,49 @@ describe('useSSE', () => {
     expect(queryClient.getQueryState(phaseKey)?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(typedKey)?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(otherTicketKey)?.isInvalidated).toBe(false)
+  })
+
+  it('refreshes approval documents on a status change or a downstream invalidation, but not while output streams', async () => {
+    const ticketId = '1:T-42'
+    const planKey = ['artifact', ticketId, 'execution-setup-plan']
+    const beadsKey = ['artifact', ticketId, 'beads', 'approval']
+    const otherTicketKey = ['artifact', '1:T-43', 'prd']
+    const seed = () => { for (const key of [planKey, beadsKey, otherTicketKey]) queryClient.setQueryData(key, {}) }
+    const invalidated = () => [planKey, beadsKey, otherTicketKey].map(key => queryClient.getQueryState(key)?.isInvalidated)
+    seed()
+
+    renderHook(() => useSSE({ ticketId, onEvent: vi.fn<SSEHandler>() }))
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+    const source = MockEventSource.instances[0]!
+
+    act(() => {
+      source.emit('log', { ticketId, phase: 'WAITING_EXECUTION_SETUP_APPROVAL', streaming: true, content: 'x' }, '1')
+      source.emit('progress', { ticketId }, '2')
+      source.emit('artifact_change', { ticketId, phase: 'DRAFTING_PRD', artifactType: 'prd_drafts' }, '3')
+    })
+    expect(invalidated()).toEqual([false, false, false])
+
+    act(() => source.emit('state_change', { ticketId, from: 'DRAFTING_BEADS', to: 'WAITING_BEADS_APPROVAL' }, '4'))
+    expect(invalidated()).toEqual([true, true, false])
+
+    seed()
+    act(() => source.emit('artifact_change', { ticketId, invalidated: true, reason: 'prd_edit' }, '5'))
+    expect(invalidated()).toEqual([true, true, false])
+  })
+
+  it('refreshes recorded skips when a skip receipt arrives', async () => {
+    const ticketId = '1:T-42'
+    queryClient.setQueryData(['ticket-skips', ticketId], {})
+    renderHook(() => useSSE({ ticketId, onEvent: vi.fn<SSEHandler>() }))
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1))
+    const source = MockEventSource.instances[0]!
+
+    act(() => source.emit('artifact_change', { ticketId, phase: 'DRAFTING_PRD', artifactType: 'prd_drafts' }, '1'))
+    expect(queryClient.getQueryState(['ticket-skips', ticketId])?.isInvalidated).toBe(false)
+    act(() => source.emit('artifact_change', {
+      ticketId, phase: 'WAITING_PRD_APPROVAL', artifactType: buildSkipReceiptArtifactType('approval_with_gaps'),
+    }, '2'))
+    expect(queryClient.getQueryState(['ticket-skips', ticketId])?.isInvalidated).toBe(true)
   })
 
   it('refetches a mounted successful-empty phase cache when its artifact arrives', async () => {

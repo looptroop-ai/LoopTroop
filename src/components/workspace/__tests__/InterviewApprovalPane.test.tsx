@@ -1,6 +1,7 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InterviewDocument } from '@shared/interviewArtifact'
+import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
 import { makeTicket, TEST } from '@/test/factories'
 import { renderWithProviders } from '@/test/renderHelpers'
 import { InterviewApprovalPane } from '../InterviewApprovalPane'
@@ -130,6 +131,7 @@ describe('InterviewApprovalPane', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -169,6 +171,44 @@ describe('InterviewApprovalPane', () => {
       const call = vi.mocked(fetch).mock.calls.find((entry) => entry[1]?.method === 'PUT')
       expect(call).toBeDefined()
       expect(JSON.parse(String(call?.[1]?.body)).expectedContentSha256).toBe(INITIAL_CONTENT_HASH)
+    })
+  })
+
+  it('keeps typed text through an autosave conflict and autosaves again after Save', async () => {
+    persistedUiStateData = { isEditMode: true, editTab: 'yaml', yamlDraft: currentRaw, contentSha256: INITIAL_CONTENT_HASH }
+    mockSaveUiState.mockResolvedValueOnce({ conflict: true, revision: 2 }).mockResolvedValue({ conflict: false })
+    renderWithProviders(<InterviewApprovalPane ticket={makeTicket({ status: 'WAITING_INTERVIEW_APPROVAL' })} />)
+    const editor = await screen.findByLabelText('YAML editor')
+    const typed = currentRaw.replace('Test answer.', 'Typed here.')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    fireEvent.change(editor, { target: { value: typed } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+    expect(screen.getByText(/Autosave conflict/)).toBeInTheDocument()
+    expect(screen.getByLabelText('YAML editor')).toHaveValue(typed)
+    expect(mockSaveUiState).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+    await waitFor(() => expect(screen.queryByLabelText('YAML editor')).not.toBeInTheDocument())
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+    expect(mockSaveUiState).toHaveBeenCalledTimes(2)
+  })
+
+  it('approves the interview on screen after a refresh brought a newer one', async () => {
+    const ticket = makeTicket({ status: 'WAITING_INTERVIEW_APPROVAL' })
+    const view = renderWithProviders(<InterviewApprovalPane ticket={ticket} />)
+    fireEvent.click((await screen.findByText('Foundation')).closest('button')!)
+    await screen.findByText('Test answer.')
+
+    currentDocument = buildInterviewDocument('Newer answer.')
+    currentRaw = JSON.stringify(currentDocument)
+    currentContentSha256 = SAVED_CONTENT_HASH
+    view.rerender(<InterviewApprovalPane ticket={{ ...ticket }} />)
+    await screen.findByText('Newer answer.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => {
+      const call = vi.mocked(fetch).mock.calls.find((entry) => String(entry[0]).endsWith('/approve-interview'))
+      expect(JSON.parse(String(call?.[1]?.body)).expectedContentSha256).toBe(SAVED_CONTENT_HASH)
     })
   })
 

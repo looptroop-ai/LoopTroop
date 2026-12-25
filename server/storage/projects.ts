@@ -1,5 +1,6 @@
 import { eq, inArray } from 'drizzle-orm'
 import { existsSync, rmSync } from 'fs'
+import { retryWhileWindowsHoldsTheFile } from '../io/atomicWrite'
 import { access, lstat, readdir } from 'fs/promises'
 import { resolve as resolvePath } from 'path'
 import { runGitMutation } from '../git/runCommand'
@@ -54,8 +55,6 @@ export interface ExistingProjectMetadata {
   ticketCount: number
   activeTicketCount: number
 }
-
-export type ExistingStateAction = 'restore' | 'clear_tickets' | 'start_fresh'
 
 export type ProjectConflictKind = 'folder' | 'name' | 'shortname'
 
@@ -264,12 +263,6 @@ function ensureLocalProject(projectRoot: string, input?: ProjectAttachmentInput)
     .get()
 }
 
-export function hasLoopTroopState(projectRoot: string): boolean {
-  const repoRoot = resolveGitRepoRoot(projectRoot)
-  if (!repoRoot) return false
-  return !!readLocalProject(repoRoot)
-}
-
 /**
  * The ignore choice made when the project was attached.
  *
@@ -443,6 +436,11 @@ function hasActiveProjectTickets(projectRoot: string): boolean {
   return rows.some(ticket => !INACTIVE_TICKET_STATUSES.has(ticket.status))
 }
 
+/** Blocks only on Windows, and only while something briefly holds an entry (a command just stopped, a virus scanner). */
+function removeTree(path: string): void {
+  retryWhileWindowsHoldsTheFile(() => rmSync(path, { recursive: true, force: true }))
+}
+
 export function deleteProject(id: number): boolean {
   const attached = getAttachedRow(id)
   if (!attached) return false
@@ -451,7 +449,7 @@ export function deleteProject(id: number): boolean {
   }
 
   closeProjectDatabase(attached.folderPath)
-  rmSync(getProjectLoopTroopDir(attached.folderPath), { recursive: true, force: true })
+  removeTree(getProjectLoopTroopDir(attached.folderPath))
   appDb.delete(attachedProjects).where(eq(attachedProjects.id, id)).run()
   queueAssistantSessionCleanup({ projectId: id })
   return true
@@ -659,7 +657,7 @@ export async function deleteAllProjectWorktrees(projectRoot: string): Promise<{ 
     if (entry.isDirectory() && !entry.isSymbolicLink()) {
       await removeWorktree({ projectRoot, worktreesRoot, worktreePath })
     } else {
-      rmSync(worktreePath, { recursive: true, force: true })
+      removeTree(worktreePath)
     }
   }
 
@@ -753,7 +751,7 @@ export async function replaceExistingProjectState(input: ProjectAttachmentInput)
 
   await deleteAllProjectWorktrees(projectRoot)
   closeProjectDatabase(projectRoot)
-  rmSync(getProjectLoopTroopDir(projectRoot), { recursive: true, force: true })
+  removeTree(getProjectLoopTroopDir(projectRoot))
   const attached = getAttachedByPath(projectRoot)
   if (attached) queueAssistantSessionCleanup({ projectId: attached.id })
   return attachProject({ ...input, folderPath: projectRoot })

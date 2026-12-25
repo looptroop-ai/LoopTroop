@@ -139,7 +139,8 @@ function classifyGitState(worktreePath: string): { blocker: string | null } {
       : { blocker: 'not a git worktree, and it holds files of its own' }
   }
 
-  const status = git(worktreePath, ['status', '--porcelain'])
+  // Explicit, because `status.showUntrackedFiles=no` in the user's config would hide their files.
+  const status = git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])
   if (status === null) return { blocker: 'cannot read its git status' }
   if (status !== '') return { blocker: 'has uncommitted or untracked changes' }
   try {

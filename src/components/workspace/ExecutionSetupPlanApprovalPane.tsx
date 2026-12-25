@@ -454,6 +454,7 @@ export function ExecutionSetupPlanApprovalPane({
   const restoredSnapshotRef = useRef<string | null>(null)
   const lastSavedSnapshotRef = useRef('')
   const skipRestoreRef = useRef(false)
+  const draftRevisionRef = useRef(0)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const hasStructuredChanges = useMemo(
@@ -598,6 +599,7 @@ export function ExecutionSetupPlanApprovalPane({
 
     setIsSaving(true)
     setSaveError(null)
+    const saveDraftRevision = draftRevisionRef.current
     try {
       const response = await fetch(apiTicketPath(ticket.id, 'execution-setup-plan'), {
         method: 'PUT',
@@ -623,6 +625,13 @@ export function ExecutionSetupPlanApprovalPane({
       queryClient.invalidateQueries({ queryKey: ['artifact', ticket.id, 'execution-setup-plan'] })
       queryClient.invalidateQueries({ queryKey: ['ticket', ticket.id] })
       clearTicketArtifactsCache(queryClient, ticket.id)
+
+      approvalAutosave.clearConflict()
+      // Text typed while the save was running is not in the saved file yet.
+      if (draftRevisionRef.current !== saveDraftRevision) return
+
+      setStructuredDraft(nextData.plan)
+      setRawDraft(nextData.raw ?? '')
       setIsEditMode(false)
       setEditTab('structured')
     } catch (error) {
@@ -646,8 +655,9 @@ export function ExecutionSetupPlanApprovalPane({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           commentary,
-          ...(editTab === 'structured' && structuredDraft ? { plan: structuredDraft } : {}),
-          ...(editTab === 'raw' && rawDraft.trim() ? { rawContent: rawDraft } : {}),
+          // Outside edit mode the drafts can belong to an older plan; the server uses the saved one.
+          ...(isEditMode && editTab === 'structured' && structuredDraft ? { plan: structuredDraft } : {}),
+          ...(isEditMode && editTab === 'raw' && rawDraft.trim() ? { rawContent: rawDraft } : {}),
         }),
       })
       await throwIfNotOk(response, 'Failed to regenerate execution setup plan')
@@ -1005,7 +1015,14 @@ export function ExecutionSetupPlanApprovalPane({
                   <div className="rounded-xl border border-border bg-background/80 p-3 text-xs text-muted-foreground">
                     Raw mode lets you edit the full readiness-and-setup artifact as JSON or YAML.
                   </div>
-                  <YamlEditor value={rawDraft} onChange={setRawDraft} className="min-h-[520px] rounded-xl border border-border bg-background" />
+                  <YamlEditor
+                    value={rawDraft}
+                    onChange={(value) => {
+                      draftRevisionRef.current += 1
+                      setRawDraft(value)
+                    }}
+                    className="min-h-[520px] rounded-xl border border-border bg-background"
+                  />
                   <ExecutionSetupPlanParserWarnings warnings={rawDraftParse?.warnings ?? []} />
                   {rawValidation ? (
                     <div className="rounded-md border border-red-200 bg-red-50/70 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/20 dark:text-red-200">

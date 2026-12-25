@@ -270,7 +270,10 @@ async function validateExecutionSetupRuntimeProfile(input: {
     }, {
       repoRoot: input.worktreePath,
       runtimeEnvironment: input.profile.runtimeEnvironment,
+      signal: input.signal,
     })
+    // A probe killed by the cancel is not a failed probe.
+    throwIfAborted(input.signal, input.ticketId)
     if (stopAfterDeadline('running tooling probes')) return resultWithReceipts()
     if (result.exitCode !== 0 || result.timedOut) {
       errors.push(summarizeSetupCommandFailure({
@@ -310,7 +313,10 @@ async function validateExecutionSetupRuntimeProfile(input: {
     }, {
       repoRoot: input.worktreePath,
       runtimeEnvironment: input.profile.runtimeEnvironment,
+      signal: input.signal,
     })
+    // A probe killed by the cancel is not a failed probe.
+    throwIfAborted(input.signal, input.ticketId)
     workspaceProbeReceipts.push(toCommandReceipt(probe.id, probe.command, result))
     if (stopAfterDeadline('running workspace probes')) return resultWithReceipts()
     if (result.exitCode !== 0 || result.timedOut) {
@@ -352,6 +358,7 @@ async function validateExecutionSetupRuntimeProfile(input: {
         if (timeoutMs === null) outOfBudget = true
         return timeoutMs
       },
+      signal: input.signal,
       throwIfCancelled: () => throwIfAborted(input.signal, input.ticketId),
       stopAfterCommand: () => {
         deadlinePassed = stopAfterDeadline('validating Git hooks')

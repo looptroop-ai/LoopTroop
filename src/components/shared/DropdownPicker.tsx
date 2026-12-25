@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useCallback, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { DROPDOWN_MARGIN, DROPDOWN_OFFSET, DROPDOWN_MAX_HEIGHT } from '@/lib/constants'
+import { getFocusable } from '@/hooks/useDialogFocus'
 import { OVERLAY_SELECTOR, PORTAL_ATTRIBUTE } from '@/lib/overlays'
 
 export interface DropdownPickerProps {
@@ -77,7 +78,7 @@ export function DropdownPicker({ trigger, children, open, onOpenChange }: Dropdo
     // Captured while it is live: the trigger outlives the popup, but the cleanup runs
     // after the commit that removed the popup, when reading a ref is no longer safe.
     const triggerWrapper = triggerRef.current
-    dropdownRef.current?.querySelector<HTMLElement>(TRIGGER_SELECTOR)?.focus()
+    if (dropdownRef.current) getFocusable([dropdownRef.current])[0]?.focus()
     return () => {
       // The popup is gone by now, and with it whatever inside it had focus — which
       // leaves the document focused on nothing. Anywhere else means the user moved

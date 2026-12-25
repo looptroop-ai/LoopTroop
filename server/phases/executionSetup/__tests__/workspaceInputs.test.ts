@@ -116,6 +116,35 @@ describe('execution setup workspace inputs', () => {
     })).toThrow(message)
   })
 
+  it.each(['././.looptroop/db.sqlite', './/.looptroop/db.sqlite', '.LoopTroop/db.sqlite', '.GIT/config'])(
+    'refuses the internal path %s however it is spelled',
+    (path) => {
+      const fixture = createWorkspaceFixture()
+      writeFileSync(join(fixture.projectRoot, '.git/info/exclude'), '.looptroop/\n')
+      runGit(fixture.projectRoot, ['config', 'core.ignorecase', 'true'])
+      for (const directory of ['.looptroop', '.LoopTroop']) {
+        mkdirSync(join(fixture.projectRoot, directory), { recursive: true })
+        writeFileSync(join(fixture.projectRoot, directory, 'db.sqlite'), 'secret')
+      }
+
+      expect(() => validateExecutionSetupWorkspaceInputs({
+        ...fixture,
+        workspaceInputs: [input(path, 'file', 'ignored')],
+      })).toThrow('cannot target Git or LoopTroop internals')
+    },
+  )
+
+  it('normalizes ordinary relative spellings', () => {
+    const fixture = createWorkspaceFixture()
+    mkdirSync(join(fixture.projectRoot, 'ignored-inputs'))
+    writeFileSync(join(fixture.projectRoot, 'ignored-inputs/a.txt'), 'a')
+
+    expect(validateExecutionSetupWorkspaceInputs({
+      ...fixture,
+      workspaceInputs: [input('./ignored-inputs//a.txt', 'file', 'ignored')],
+    })[0]?.path).toBe('ignored-inputs/a.txt')
+  })
+
   it('rejects incorrect source classification, kind mismatches, duplicate paths, and empty reasons', () => {
     const fixture = createWorkspaceFixture()
     writeFileSync(join(fixture.projectRoot, 'ignored-file.json'), '{}\n')

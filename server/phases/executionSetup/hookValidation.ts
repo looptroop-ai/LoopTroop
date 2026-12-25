@@ -11,13 +11,14 @@ import {
   type RuntimeEnvironment,
 } from '@shared/commandSpec'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdtempSync, realpathSync, renameSync, rmSync, unlinkSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdtempSync, readlinkSync, realpathSync, renameSync, rmSync, unlinkSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { snapshotGitIndex, type GitIndexSnapshot } from '../../git/indexSnapshot'
 import { safeAtomicWriteWithin } from '../../io/atomicWrite'
 import { openFileNoFollowSync, readFileNoFollowSync } from '../../io/readFile'
 import { resolveContainedPath } from '../../lib/containedPath'
+import { throwIfAborted } from '../../council/types'
 import { ensureSecureDir, resolveAppConfigDir } from '../../lib/appConfigDir'
 import { REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
 import { runGitBinarySync, runGitMutation, runGitSync } from '../../git/runCommand'
@@ -45,6 +46,8 @@ interface WorktreeSnapshot {
   gitDirectory: string
   temporaryDirectory: string
   untrackedPaths: Set<string>
+  /** Repeats the file scan taken with the snapshot; true only when it proves no snapshotted file changed. */
+  filesUnchanged: () => boolean
   /**
    * The worktree's own index, restored alongside the files.
    *
@@ -112,6 +115,41 @@ function listUntrackedPaths(worktreePath: string): Set<string> | null {
   const result = runGitBinarySync(worktreePath, ['ls-files', '--others', '--exclude-standard', '-z'])
   if (!result.ok) return null
   return new Set(result.stdout.toString('utf8').split('\0').filter(Boolean))
+}
+
+/** Files whose timestamps are this close to the scan may change again without a visibly newer one. */
+const RECENT_FILE_WINDOW_MS = 3_000
+
+/**
+ * Fingerprints every file in the snapshot, or returns null when one cannot be read.
+ *
+ * Comparing Git trees would not do: they are taken after end-of-line conversion.
+ * Any write changes a file's size, modification or change time. Only files
+ * touched just before the snapshot, where a coarse clock could hide a second
+ * write, also need their bytes hashed.
+ */
+function fingerprintFiles(worktreePath: string, paths: string[], recentSinceMs: number): string | null {
+  const hash = createHash('sha256')
+  try {
+    for (const path of paths) {
+      const absolutePath = resolve(worktreePath, path)
+      const stat = lstatSync(absolutePath, { bigint: true })
+      hash.update(`${path}\0${stat.dev}:${stat.ino}:${stat.mode}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}\0`)
+      if (stat.mtimeMs < recentSinceMs && stat.ctimeMs < recentSinceMs) continue
+      if (stat.isSymbolicLink()) hash.update(readlinkSync(absolutePath))
+      else if (stat.isFile()) {
+        const fd = openFileNoFollowSync(absolutePath)
+        try {
+          hash.update(readFileSync(fd))
+        } finally {
+          closeSync(fd)
+        }
+      }
+    }
+    return hash.digest('hex')
+  } catch {
+    return null
+  }
 }
 
 function canonicalPath(path: string): string {
@@ -378,6 +416,10 @@ async function snapshotWorktree(worktreePath: string): Promise<WorktreeSnapshot 
   // operator's. Either way the caller refuses to run rather than run
   // unprotected.
   const untrackedPaths = listUntrackedPaths(worktreePath)
+  const snapshotPaths = runGitBinarySync(identity.worktreePath, ['ls-files', '-z'], { env })
+  const paths = snapshotPaths.ok ? snapshotPaths.stdout.toString('utf8').split('\0').filter(Boolean) : null
+  const recentSinceMs = Date.now() - RECENT_FILE_WINDOW_MS
+  const fingerprint = paths && fingerprintFiles(identity.worktreePath, paths, recentSinceMs)
   const index = untrackedPaths ? snapshotGitIndex(worktreePath) : null
   if (!index || !untrackedPaths) {
     index?.dispose()
@@ -393,6 +435,8 @@ async function snapshotWorktree(worktreePath: string): Promise<WorktreeSnapshot 
     gitDirectory: identity.gitDirectory,
     temporaryDirectory,
     untrackedPaths,
+    filesUnchanged: () => fingerprint !== null
+      && fingerprintFiles(identity.worktreePath, paths!, recentSinceMs) === fingerprint,
     index,
   }
 }
@@ -500,7 +544,10 @@ async function recoverPersistedWorktreeSnapshot(worktreePath: string): Promise<s
   if (!restoredIndex.ok) failures.push(`index restore failed: ${restoredIndex.errorDetail}`)
   const exactIndexFailure = restorePersistedIndex(identity.gitDirectory, persistedIndex.bytes)
   if (exactIndexFailure) failures.push(`exact index restore failed: ${exactIndexFailure}`)
-  const restoredWorktree = await runGitMutation(worktreePath, [
+  // The comparison above leaves out LoopTroop's own directories. When nothing
+  // differs at all, a checkout could only rewrite line endings.
+  const unchanged = runGitSync(worktreePath, ['diff', '--quiet', persisted.snapshot.tree, '--', '.']).ok
+  const restoredWorktree = unchanged ? null : await runGitMutation(worktreePath, [
     'restore',
     '--source',
     persisted.snapshot.tree,
@@ -508,7 +555,7 @@ async function recoverPersistedWorktreeSnapshot(worktreePath: string): Promise<s
     '--',
     '.',
   ])
-  if (!restoredWorktree.ok) failures.push(`worktree restore failed: ${restoredWorktree.errorDetail}`)
+  if (restoredWorktree && !restoredWorktree.ok) failures.push(`worktree restore failed: ${restoredWorktree.errorDetail}`)
 
   if (failures.length > 0) {
     return failures.join('; ')
@@ -533,8 +580,12 @@ async function restoreWorktreeSnapshot(worktreePath: string, snapshot: WorktreeS
     }
     // Attempted even when the index restore failed: half a restore is better
     // than none, and both failures are reported.
-    const restored = await runGitMutation(worktreePath, ['restore', '--source', snapshot.tree, '--worktree', '--', '.'])
-    if (!restored.ok) failures.push(`worktree restore failed: ${restored.errorDetail}`)
+    // Skipped when no file changed: checking uncommitted files out again applies
+    // end-of-line conversion, which rewrites LF files as CRLF under autocrlf.
+    const restored = snapshot.filesUnchanged()
+      ? null
+      : await runGitMutation(worktreePath, ['restore', '--source', snapshot.tree, '--worktree', '--', '.'])
+    if (restored && !restored.ok) failures.push(`worktree restore failed: ${restored.errorDetail}`)
     // A listing that fails here means the same thing it means at snapshot time:
     // we cannot tell what a hook added from what was already there. Removing
     // nothing leaves hook output behind and says so; removing everything not in
@@ -652,6 +703,8 @@ export async function runGitHookValidationCommand(input: {
   runtimeEnvironment?: RuntimeEnvironment | undefined
   /** Applied only when the command does not carry one of its own. */
   timeoutMs: number
+  /** Aborting stops the command and rejects, once its processes are gone. */
+  signal?: AbortSignal | undefined
 }): Promise<GitHookValidationCommandOutcome> {
   const command = input.command.timeoutMs
     ? input.command
@@ -659,7 +712,10 @@ export async function runGitHookValidationCommand(input: {
   const result = await executeCommand(command, {
     repoRoot: input.worktreePath,
     ...(input.runtimeEnvironment ? { runtimeEnvironment: input.runtimeEnvironment } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
   })
+  // A command killed by the cancellation did not fail its validation.
+  throwIfAborted(input.signal)
   const outputExcerpt = [result.stderr.trim(), result.stdout.trim()].filter(Boolean).join('\n').slice(0, COMMAND_OUTPUT_EXCERPT_LENGTH)
   const status = result.timedOut ? 'timed_out' as const : result.exitCode === 0 ? 'passed' as const : 'failed' as const
   return {
@@ -712,6 +768,8 @@ export interface GitHookValidationRunOptions {
    * the caller's own deadline has passed.
    */
   nextTimeoutMs: (command: ValidationCommand) => number | null
+  /** Cancels the run, stopping the command in progress. Anything protected is still restored. */
+  signal?: AbortSignal | undefined
   /** Throws to cancel the run. Called before each command. */
   throwIfCancelled?: (() => void) | undefined
   /** True to end the run after the command that has just finished. */
@@ -795,6 +853,7 @@ export async function runGitHookValidationCommands(
   try {
     for (const command of options.commands) {
       options.throwIfCancelled?.()
+      throwIfAborted(options.signal)
       const timeoutMs = options.nextTimeoutMs(command)
       if (timeoutMs === null) break
       const outcome = await runGitHookValidationCommand({
@@ -803,6 +862,7 @@ export async function runGitHookValidationCommands(
         worktreePath: options.worktreePath,
         runtimeEnvironment: options.runtimeEnvironment,
         timeoutMs,
+        signal: options.signal,
       })
       receipts.push(outcome.receipt)
       outcomes.push({
@@ -885,9 +945,7 @@ export async function runExplicitGitHookValidation(input: {
     protectWorktree: true,
     auditFileMutation: true,
     nextTimeoutMs: () => HOOK_VALIDATION_TIMEOUT_MS,
-    throwIfCancelled: () => {
-      if (input.signal?.aborted) throw input.signal.reason
-    },
+    signal: input.signal,
   })
 
   if (run.refused) {

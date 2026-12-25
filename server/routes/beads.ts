@@ -23,6 +23,7 @@ import { commandSpecSchema } from '@shared/commandSpec'
 import { isBeadTargetFiles } from '@shared/beadTargets'
 import { resolveBeadStatus } from '../phases/beads/types'
 import { writeUserEditReceipt } from '../workflow/artifactEditReceipts'
+import { isCoverageFixInProgress } from './ticketHandlers/coverageFixHandlers'
 
 // Minimum schema for fields required by the scheduler and execution engine.
 // Other fields pass through without strict validation for forward-compatibility.
@@ -309,6 +310,10 @@ beadsRouter.put('/tickets/:id/beads', async (c) => {
     rawBody = await c.req.json()
   } catch {
     return c.json({ error: 'Invalid JSON body' }, 400)
+  }
+  // After the last await, so a fix that began while the body was arriving is seen; it would overwrite this save.
+  if (isCoverageFixInProgress(ticketId, 'beads')) {
+    return c.json({ error: 'Coverage gap fix is in progress' }, 409)
   }
   const body = isRecord(rawBody) && Array.isArray(rawBody.beads) ? rawBody.beads : rawBody
   if (!Array.isArray(body)) {

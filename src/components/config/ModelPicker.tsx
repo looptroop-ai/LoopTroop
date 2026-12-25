@@ -309,10 +309,13 @@ export function ModelPicker({ id, label, value, onChange, placeholder = 'Search 
     return id
   }, [])
 
-  const cleanValue = useMemo(() => cleanModelId(value), [value, cleanModelId])
-  const cleanDisabledValues = useMemo(() => disabledValues.map(cleanModelId), [disabledValues, cleanModelId])
+  const findModel = (fullId: string) => models?.find(m => m.fullId === fullId) ?? allModels?.find(m => m.fullId === fullId) ?? connectedModels?.find(m => m.fullId === fullId)
+  // The catalog lists some ids with a suffix of their own (`…:free`), so the exact id wins
+  // and stripping is only for a suffix the routing picker added.
+  const selected = findModel(value) ?? findModel(cleanModelId(value))
+  const cleanValue = selected?.fullId ?? cleanModelId(value)
+  const cleanDisabledValues = useMemo(() => disabledValues.flatMap(id => [id, cleanModelId(id)]), [disabledValues, cleanModelId])
 
-  const selected = models?.find(m => m.fullId === cleanValue) ?? allModels?.find(m => m.fullId === cleanValue) ?? connectedModels?.find(m => m.fullId === cleanValue)
   const modelCountLabel = models?.length
     ? `${models.length.toLocaleString()} ${models.length === 1 ? 'model' : 'models'} found.`
     : undefined

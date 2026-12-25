@@ -30,6 +30,7 @@ import { prepareExecutionSetupPlanRestart, prepareExecutionSetupRuntimeRegenerat
 import * as routeUtils from '../ticketHandlers/routeUtils'
 import * as workflowRunner from '../../workflow/runner'
 import * as executionLog from '../../log/executionLog'
+import * as sessionManager from '../../opencode/sessionManager'
 
 const shellCommand = (script: string) => ({
   mode: 'shell' as const,
@@ -976,6 +977,42 @@ describe('ticketRouter execution setup plan approval routes', () => {
       .toContain('Previous workspace runtime failure:\\nWorkspace probe failed.')
     expect(getLatestPhaseArtifact(ticket.id, 'execution_setup_plan_notes', 'WAITING_EXECUTION_SETUP_APPROVAL')?.content)
       .not.toContain('\u001b[31m')
+  })
+
+  it('leaves the ticket alone when it changed while an edit was stopping the runtime sessions', async () => {
+    const { app, ticket } = await setupExecutionSetupPlanTicket()
+    await moveTicketToRuntimeSetup(app, ticket, 'Approved plan before blocked runtime setup.')
+    patchTicket(ticket.id, {
+      status: 'BLOCKED_ERROR',
+      xstateSnapshot: JSON.stringify({ context: { previousStatus: 'PREPARING_EXECUTION_ENV' } }),
+    })
+    const stop = vi.spyOn(sessionManager, 'abortTicketSessions').mockImplementationOnce(async () => {
+      patchTicket(ticket.id, { status: 'CANCELED' })
+      return true
+    })
+    const edit = () => app.request(`/api/tickets/${ticket.id}/edit-execution-setup-plan`, { method: 'POST' })
+    try {
+      const response = await edit()
+      expect(stop).toHaveBeenCalled()
+      expect(getTicketByRef(ticket.id)?.status).toBe('CANCELED')
+      expect(response.status).toBe(409)
+      expect(listPhaseAttempts(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toHaveLength(1)
+    } finally {
+      stop.mockRestore()
+    }
+  })
+
+  it('handles a double click on edit setup plan once', async () => {
+    const { app, ticket } = await setupExecutionSetupPlanTicket()
+    await moveTicketToRuntimeSetup(app, ticket, 'Approved plan before blocked runtime setup.')
+    patchTicket(ticket.id, {
+      status: 'BLOCKED_ERROR',
+      xstateSnapshot: JSON.stringify({ context: { previousStatus: 'PREPARING_EXECUTION_ENV' } }),
+    })
+    const edit = () => app.request(`/api/tickets/${ticket.id}/edit-execution-setup-plan`, { method: 'POST' })
+    const responses = await Promise.all([edit(), edit()])
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+    expect(listPhaseAttempts(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toHaveLength(2)
   })
 
   it('rejects setup-plan edits and regenerations after runtime setup has advanced', async () => {

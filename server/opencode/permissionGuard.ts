@@ -2807,7 +2807,15 @@ function classifyFileMutation(commandName: string, args: string[], dynamic: bool
       targets.push(arg.slice(arg.search(/[:=]/) + 1))
       continue
     }
-    if (!afterSeparator && ['-t', '--target-directory', '-targetdirectory'].includes(option)) {
+    // `-T` means the destination is not a directory; read as `-t` it hid the real destination.
+    if (!afterSeparator && arg === '-T') continue
+    // Bundled flags such as `-rt dir` or `-rtdir`. Only flags without a value may come first: in `-St`
+    // the `t` is the backup suffix. `-path` and `-literalpath` are PowerShell parameters of the same alias.
+    const bundledTarget = !afterSeparator && ['cp', 'mv', 'ln', 'install'].includes(command)
+      && !/^-(?:literal)?path(?:[:=]|$)/i.test(arg)
+      && /^-[abcCdDfFHilLnpPrRsTuvxZ]+t(.*)$/.exec(arg)
+    if (bundledTarget && bundledTarget[1]) { targetDirectory = bundledTarget[1]; continue }
+    if (!afterSeparator && (['-t', '--target-directory', '-targetdirectory'].includes(option) || bundledTarget)) {
       targetDirectory = args[++i]
       continue
     }

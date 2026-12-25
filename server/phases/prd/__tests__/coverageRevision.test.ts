@@ -141,6 +141,26 @@ describe.concurrent('PRD coverage revision diffs', () => {
     })
   })
 
+  it('reads gap_resolutions from the PRD when the answer quotes a YAML block first', () => {
+    const revised = jsYaml.load(buildPrdContent(['Use vitest.', 'Use eslint.'])) as Record<string, unknown>
+    const options = {
+      ticketId: 'POBA-3',
+      interviewContent: buildInterviewContent(),
+      currentCandidateContent: buildPrdContent(['Use vitest.']),
+      coverageGaps: ['Record eslint.'],
+    }
+    const answer = () => `I closed this gap:\n\`\`\`yaml\ngap: Record eslint.\nsection: tooling\n\`\`\`\nRevised PRD:\n\`\`\`yaml\n${jsYaml.dump(revised)}\`\`\``
+
+    // Nothing holds the list: the error still names what is missing.
+    expect(() => validatePrdCoverageRevisionOutput(answer(), options))
+      .toThrow('PRD coverage revision output must include a top-level gap_resolutions list')
+
+    revised.gap_resolutions = [{ gap: 'Record eslint.', action: 'updated_prd', rationale: 'Added.', affected_items: [] }]
+    expect(validatePrdCoverageRevisionOutput(answer(), options).gapResolutions).toEqual([
+      { gap: 'Record eslint.', action: 'updated_prd', rationale: 'Added.', affectedItems: [] },
+    ])
+  })
+
   it('drops path-only change metadata while keeping the structural PRD diff reviewable', () => {
     const coverageGap = 'Record structural fallback coverage as a tooling assumption.'
     const currentCandidateContent = buildPrdContent([

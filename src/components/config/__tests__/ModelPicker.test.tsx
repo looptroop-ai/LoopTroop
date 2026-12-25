@@ -217,6 +217,25 @@ describe('ModelPicker', () => {
     expect(screen.getByLabelText('Search models')).toHaveAttribute('placeholder', '9 models found. Search by name, provider, family…')
   })
 
+  it('tells an OpenRouter catalog model whose own id has a suffix from its plain sibling', () => {
+    const plain = { ...models[0]!, id: 'deepseek/r1', name: 'R1', fullId: 'openrouter/deepseek/r1', providerID: 'openrouter', providerName: 'OpenRouter' }
+    const free = { ...plain, id: 'deepseek/r1:free', name: 'R1 (free)', fullId: 'openrouter/deepseek/r1:free' }
+    mockModelsQuery([plain, free])
+
+    const { rerender } = render(<ModelPicker value={free.fullId} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pick a model R1 (free) OpenRouter' }))
+    expect(screen.getAllByRole('option', { selected: true })).toHaveLength(1)
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent('R1 (free)')
+
+    // Another council member already uses it.
+    rerender(<ModelPicker value="" disabledValues={[free.fullId]} onChange={vi.fn()} />)
+    expect(screen.getByTitle(`${free.name} (${free.fullId})`)).toBeDisabled()
+
+    // A suffix that is only a routing choice still names the plain model.
+    rerender(<ModelPicker value={`${plain.fullId}:nitro`} onChange={vi.fn()} />)
+    expect(screen.getByRole('option', { selected: true })).toHaveAttribute('title', `R1 (${plain.fullId})`)
+  })
+
   it('keeps the selected model visible while showing the singular count in search', () => {
     mockModelsQuery([models[0]!])
     render(<ModelPicker value={models[0]!.fullId} onChange={vi.fn()} />)

@@ -32,11 +32,7 @@ import { isBatchAnswerSkipped, recordBatchAnswers } from './batchManagement'
 import { cloneSnapshot, nowIso } from './interviewUtils'
 
 export const INTERVIEW_SESSION_ARTIFACT = 'interview_session'
-export const INTERVIEW_PROM4_FINAL_ARTIFACT = 'interview_prom4_final'
 export const INTERVIEW_QA_SESSION_ARTIFACT = 'interview_qa_session'
-export const INTERVIEW_CURRENT_BATCH_ARTIFACT = 'interview_current_batch'
-export const INTERVIEW_BATCH_HISTORY_ARTIFACT = 'interview_batch_history'
-export const INTERVIEW_COVERAGE_FOLLOWUPS_ARTIFACT = 'interview_coverage_followups'
 
 export interface SkipRemainingOptions {
   selectedOptions?: Record<string, string[]>

@@ -4,7 +4,7 @@ import { getCurrentBranch } from '../../git/repository'
 import { pushBranchRef } from '../../git/push'
 import { readWorktreeGitHookPolicy, shouldBypassGitHooks } from '../../git/hookPolicy'
 import { withGitIndexRollbackAsync } from '../../git/indexSnapshot'
-import { literalPathspec, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
+import { batchPaths, literalPathspec, pathspecInput, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
 import { parseGitPathListZ } from '../../git/statusPorcelain'
 import { runGitMutation, runGitMutationOrThrow, runGitSync, runGitSyncOrThrow } from '../../git/runCommand'
 import {
@@ -28,28 +28,88 @@ import { hasConflictingOpencodeStepsRestore, isRootOpencodeConfigPath } from './
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
+/** True for a directory standing where git is asked about a file. A nested repository is one entry to git, so it does not count. */
+function isPlainDirectory(worktreePath: string, file: string): boolean {
+  const path = join(worktreePath, file)
+  const isDirectory = lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
+  return isDirectory && !lstatSync(join(path, '.git'), { throwIfNoEntry: false })
+}
+
+/** Git refuses to add a path that has a symlink among its parent directories. */
+function isBelowSymlink(worktreePath: string, file: string): boolean {
+  const segments = file.split('/').slice(0, -1)
+  return segments.some((_, index) => (
+    lstatSync(join(worktreePath, ...segments.slice(0, index + 1)), { throwIfNoEntry: false })?.isSymbolicLink() ?? false
+  ))
+}
+
+type WorktreeEntry = 'file' | 'missing' | 'replaced'
+
+/** `replaced`: a directory took the place of the file, or a symlink the place of one of its parents. */
+function inspectWorktreeEntry(worktreePath: string, file: string): WorktreeEntry {
+  try {
+    if (isBelowSymlink(worktreePath, file) || isPlainDirectory(worktreePath, file)) return 'replaced'
+    return lstatSync(join(worktreePath, file), { throwIfNoEntry: false }) ? 'file' : 'missing'
+  } catch (error) {
+    // A file now stands where one of its parent directories was.
+    if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return 'missing'
+    throw error
+  }
+}
+
+/** The given files that are in the index as exactly that path. */
+export function filterIndexedFiles(
+  worktreePath: string,
+  files: readonly string[],
+  { includeSubmodules = true }: { includeSubmodules?: boolean } = {},
+): string[] {
+  const indexed = new Set<string>()
+  for (const paths of batchPaths(files)) {
+    const batch = paths.map(literalPathspec)
+    const listed = runGitSyncOrThrow(worktreePath, ['ls-files', '--stage', '-z', '--', ...batch], { trimOutput: false })
+    for (const record of parseGitPathListZ(listed)) {
+      if (includeSubmodules || !record.startsWith('160000 ')) indexed.add(record.slice(record.indexOf('\t') + 1))
+    }
+  }
+  return files.filter((file) => indexed.has(file))
+}
+
 /**
  * Files `git add` can name: on disk, or still in the index so their deletion
  * can be staged. It fails the whole call on a path that is in neither.
+ *
+ * A path that is now a directory is left out: `git add` would take everything
+ * below it, ignored and local-only files included. Staging a listed file below
+ * it already drops the old entry; `stageFiles` covers the case without one.
  */
 export function filterStageableFiles(worktreePath: string, files: readonly string[]): string[] {
-  const missing = files.filter((file) => {
-    try {
-      return !lstatSync(join(worktreePath, file), { throwIfNoEntry: false })
-    } catch (error) {
-      // A file now stands where one of its parent directories was.
-      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return true
-      throw error
-    }
-  })
-  const gone = new Set(missing)
-  // Batched to stay under the Windows command-line limit.
-  for (let index = 0; index < missing.length; index += 100) {
-    const batch = missing.slice(index, index + 100).map(literalPathspec)
-    const tracked = runGitSyncOrThrow(worktreePath, ['ls-files', '-z', '--', ...batch], { trimOutput: false })
-    for (const file of parseGitPathListZ(tracked)) gone.delete(file)
+  const entries = new Map(files.map((file) => [file, inspectWorktreeEntry(worktreePath, file)]))
+  const missing = files.filter((file) => entries.get(file) === 'missing')
+  const deleted = new Set(filterIndexedFiles(worktreePath, missing))
+  return files.filter((file) => entries.get(file) === 'file' || deleted.has(file))
+}
+
+/** Stages exactly the given files, deletions and replaced files included, and nothing else below them. */
+export async function stageFiles(worktreePath: string, files: readonly string[], addFlags: readonly string[]): Promise<void> {
+  for (const paths of batchPaths(files)) {
+    // Filtered per batch: adding a file that replaced a directory removes the
+    // old entries below it, which a later batch may still name.
+    const batch = filterStageableFiles(worktreePath, paths)
+    if (batch.length === 0) continue
+    await runGitMutationOrThrow(worktreePath, ['add', ...addFlags, '--', ...batch.map(literalPathspec)])
   }
-  return files.filter((file) => !gone.has(file))
+  await stageReplacedFiles(worktreePath, files)
+}
+
+/** Stages the deletion of replaced files that nothing added since has pushed out of the index, and returns them. */
+async function stageReplacedFiles(worktreePath: string, files: readonly string[]): Promise<string[]> {
+  const replaced = files.filter((file) => inspectWorktreeEntry(worktreePath, file) === 'replaced')
+  // A submodule that is not checked out is a plain directory too, and nothing replaced it.
+  const stale = filterIndexedFiles(worktreePath, replaced, { includeSubmodules: false })
+  for (const batch of batchPaths(stale)) {
+    await runGitMutationOrThrow(worktreePath, ['rm', '--cached', '-q', '--', ...batch.map(literalPathspec)])
+  }
+  return stale
 }
 
 function runGitOp(worktreePath: string, args: string[]): string {
@@ -69,26 +129,45 @@ function runGitOpSafe(
 async function runGitMutationSafe(
   worktreePath: string,
   args: string[],
+  input?: string,
 ): Promise<{ ok: true; stdout: string } | { ok: false; stdout: string; error: string }> {
-  const result = await runGitMutation(worktreePath, args)
+  const result = await runGitMutation(worktreePath, args, { input })
   return result.ok
     ? { ok: true, stdout: result.stdout }
     : { ok: false, stdout: '', error: result.errorDetail ?? 'Unknown error' }
+}
+
+function isReplacedByDirectory(worktreePath: string, file: string): boolean {
+  try {
+    return isPlainDirectory(worktreePath, file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return false
+    throw error
+  }
+}
+
+function listStagedFiles(worktreePath: string): string[] {
+  return parseGitPathListZ(runGitSyncOrThrow(
+    worktreePath,
+    ['diff', '--cached', '--name-only', '--no-renames', '-z'],
+    { trimOutput: false },
+  ))
 }
 
 function probeStagedChanges(
   worktreePath: string,
   paths: string[],
 ): { hasStagedChanges: boolean; error?: string } {
-  const args = ['diff', '--cached', '--quiet']
-  if (paths.length) args.push('--', ...paths.map(literalPathspec))
-  const result = runGitSync(worktreePath, args)
-
-  if (result.ok) return { hasStagedChanges: false }
-  // For `git diff --cached --quiet`, exit code 1 is a normal probe result:
-  // staged changes are present and the commit flow should continue.
-  if (!result.spawnError && result.status === 1) return { hasStagedChanges: true }
-  return { hasStagedChanges: false, error: result.errorDetail }
+  for (const files of batchPaths(paths)) {
+    const batch = files.map(literalPathspec)
+    const result = runGitSync(worktreePath, ['diff', '--cached', '--quiet', '--', ...batch])
+    if (result.ok) continue
+    // For `git diff --cached --quiet`, exit code 1 is a normal probe result:
+    // staged changes are present and the commit flow should continue.
+    if (!result.spawnError && result.status === 1) return { hasStagedChanges: true }
+    return { hasStagedChanges: false, error: result.errorDetail }
+  }
+  return { hasStagedChanges: false }
 }
 
 export function recordWorktreeStartCommit(worktreePath: string): string {
@@ -168,6 +247,7 @@ export async function commitBeadChanges(
   const filesToStage = committableEntries
     .filter(entry => !(entry.indexStatus === 'D' && entry.worktreeStatus === ' '))
     .map(entry => entry.path)
+    .filter(path => inspectWorktreeEntry(worktreePath, path) !== 'replaced')
   const skippedFiles = [
     ...[
       ...summary.looptroopExcluded,
@@ -180,7 +260,11 @@ export async function commitBeadChanges(
     ? buildGeneratedNoiseWarning(summary.generatedNoise)
     : undefined
 
-  if (committableFiles.length === 0 && filesToStage.length === 0) {
+  // `git commit -- <path>` refuses a path that is now a directory. The files
+  // committed from below it carry the deletion of the old entry.
+  const filesToCommit = committableFiles.filter((file) => !isReplacedByDirectory(worktreePath, file))
+
+  if (committableEntries.length === 0) {
     return {
       committed: false,
       pushed: false,
@@ -204,11 +288,13 @@ export async function commitBeadChanges(
   try {
     staged = await withGitIndexRollbackAsync<StageOutcome>(worktreePath, async () => {
       if (filesToStage.length > 0) {
-        const addResult = await runGitMutationSafe(worktreePath, ['add', '-v', '--', ...filesToStage.map(literalPathspec)])
+        const { args, input } = pathspecInput(filesToStage)
+        const addResult = await runGitMutationSafe(worktreePath, ['add', '-v', ...args], input)
         if (!addResult.ok) {
           return { keepIndex: false, value: { error: `git add failed: ${addResult.error}` } }
         }
       }
+      const stagedByIndexOnly = await stageReplacedFiles(worktreePath, committableEntries.map(entry => entry.path))
       if (committableFiles.length === 0) {
         // The only staged paths were deleted scratch files (AD). Keeping the
         // altered index clears those stale additions for the next call.
@@ -224,14 +310,25 @@ export async function commitBeadChanges(
         return { keepIndex: false, value: { hasStagedChanges: false } }
       }
 
+      // A deletion no path can name is committed from the index as it stands,
+      // which is only safe when nothing else is staged there.
+      const committable = new Set(committableFiles)
+      const commitsWholeIndex = filesToCommit.length === 0
+        || stagedByIndexOnly.some((file) => isReplacedByDirectory(worktreePath, file))
+      if (commitsWholeIndex) {
+        const unrelated = listStagedFiles(worktreePath).filter((file) => !committable.has(file))
+        if (unrelated.length > 0) {
+          return { keepIndex: false, value: { error: `cannot commit a file that a directory replaced while other files are staged: ${unrelated.join(', ')}` } }
+        }
+      }
+      const commitPaths = commitsWholeIndex ? { args: [] } : pathspecInput(filesToCommit)
       const commitResult = await runGitMutationSafe(worktreePath, [
         'commit',
         ...(bypassHooks ? ['--no-verify'] : []),
         '-m',
         commitMsg,
-        '--',
-        ...committableFiles.map(literalPathspec),
-      ])
+        ...commitPaths.args,
+      ], commitPaths.input)
       return commitResult.ok
         ? { keepIndex: true, value: { hasStagedChanges: true } }
         : { keepIndex: false, value: { error: `git commit failed: ${commitResult.error}` } }
@@ -298,7 +395,7 @@ export function captureBeadDiff(
   beadStartCommit: string,
 ): { ok: true; diff: string } | { ok: false; error: string } {
   const result = runGitOpSafe(worktreePath, [
-    'diff', beadStartCommit, 'HEAD', '--', ...REPO_SCOPE_PATHSPECS,
+    'diff', '--no-ext-diff', '--no-color', beadStartCommit, 'HEAD', '--', ...REPO_SCOPE_PATHSPECS,
   ])
   return result.ok ? { ok: true, diff: result.stdout } : { ok: false, error: result.error }
 }

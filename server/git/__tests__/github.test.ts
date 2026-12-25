@@ -6,9 +6,14 @@ import { spawnFromSyncResult } from '../../test/childProcess'
 
 const spawnSyncMock = vi.fn()
 // Async commands run through `spawn`; both stubs answer from one description.
-const spawnMock = vi.fn((...args: unknown[]) => spawnFromSyncResult(
-  spawnSyncMock(...args) as ReturnType<typeof import('node:child_process').spawnSync>,
-))
+const stdinByCall: unknown[] = []
+const spawnMock = vi.fn((...args: unknown[]) => {
+  const child = spawnFromSyncResult(
+    spawnSyncMock(...args) as ReturnType<typeof import('node:child_process').spawnSync>,
+  )
+  const call = stdinByCall.push(undefined) - 1
+  return Object.assign(child, { stdin: { end: (chunk?: unknown) => { stdinByCall[call] = chunk }, on: () => {} } })
+})
 
 // The runner resolves `git`, `gh` and `ssh` to a real file before spawning
 // them. These cases describe what a command *returns*, so they stub the
@@ -27,6 +32,11 @@ vi.mock('node:child_process', async () => {
     spawn: spawnMock,
   }
 })
+
+/** The JSON handed to `gh api --input -` for the given method. */
+function spawnedInput(method: string): unknown {
+  return JSON.parse(String(stdinByCall[spawnMock.mock.calls.findIndex(([, args]) => (args as string[]).includes(method))]))
+}
 
 function makeSpawnResult(overrides: {
   status?: number
@@ -63,6 +73,7 @@ describe('server/git/github', () => {
     vi.resetModules()
     spawnSyncMock.mockReset()
     spawnMock.mockClear()
+    stdinByCall.length = 0
   })
 
   it('reads the GitHub-recorded landed SHA by PR number even with a deleted head repository', async () => {
@@ -532,8 +543,8 @@ describe('server/git/github', () => {
     expect(result).toMatchObject({ number: 12, title: 'Change 12', state: 'draft' })
     const patchCall = spawnSyncMock.mock.calls.find(([, args]) => Array.isArray(args) && args.includes('PATCH'))
     expect(patchCall?.[1]).toContain('repos/looptroop-ai/LoopTroop/pulls/12')
-    expect(patchCall?.[1]).toContain('title=Updated title')
-    expect(patchCall?.[1]).toContain('body=Updated description')
+    expect(patchCall?.[1]).toEqual(expect.arrayContaining(['--input', '-']))
+    expect(spawnedInput('PATCH')).toEqual({ title: 'Updated title', body: 'Updated description' })
   })
 
   it('creates a draft pull request when no matching request exists', async () => {
@@ -555,14 +566,14 @@ describe('server/git/github', () => {
 
     expect(result).toMatchObject({ number: 42, title: 'Change 42', state: 'draft' })
     const postCall = spawnSyncMock.mock.calls.find(([, args]) => Array.isArray(args) && args.includes('POST'))
-    expect(postCall?.[1]).toEqual(expect.arrayContaining([
-      'repos/looptroop-ai/LoopTroop/pulls',
-      'head=ticket-branch',
-      'base=main',
-      'title=New draft',
-      'body=Review the candidate.',
-      'draft=true',
-    ]))
+    expect(postCall?.[1]).toEqual(expect.arrayContaining(['repos/looptroop-ai/LoopTroop/pulls', '--input', '-']))
+    expect(spawnedInput('POST')).toEqual({
+      title: 'New draft',
+      head: 'ticket-branch',
+      base: 'main',
+      body: 'Review the candidate.',
+      draft: true,
+    })
   })
 
   it('creates a new draft instead of adopting or patching a closed merged pull request', async () => {
@@ -789,6 +800,7 @@ describe('server/git/github', () => {
       if (args.includes('checkout') && args.at(-1) === 'main') {
         return makeSpawnResult({ status: 1, stderr: "error: pathspec 'main' did not match any file(s) known to git" })
       }
+      if (args.includes('show-ref')) return makeSpawnResult({ status: 1 })
       if (args.includes('rev-parse') && args.includes('--abbrev-ref')) return makeSpawnResult({ stdout: 'ticket-1\n' })
       if (args.includes('rev-parse') && args.includes('refs/remotes/origin/main')) return makeSpawnResult({ stdout: 'remote-sha\n' })
       if (args.includes('rev-parse') && args.includes('HEAD')) return makeSpawnResult({ stdout: 'local-sha\n' })

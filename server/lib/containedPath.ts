@@ -15,6 +15,8 @@ export interface ContainedPathOptions {
   allowMissingParents?: boolean
   /** Reject a final symlink even when its destination remains inside the root. */
   rejectFinalSymlink?: boolean
+  /** Receives the canonical path after each component, so nested roots need no second walk. */
+  trail?: string[]
 }
 
 function invalidPath(value: string): boolean {
@@ -64,6 +66,9 @@ export function resolveContainedPath(root: string, candidate: string, options: C
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT'
         && (options.allowMissingParents || (options.allowMissing && index === parts.length - 1))) {
+        for (let rest = index; options.trail && rest < parts.length; rest++) {
+          options.trail.push(resolve(current, ...parts.slice(index + 1, rest + 1)))
+        }
         return resolve(current, ...parts.slice(index + 1))
       }
       throw error
@@ -87,6 +92,7 @@ export function resolveContainedPath(root: string, candidate: string, options: C
     if (index < parts.length - 1 && !stats.isDirectory()) {
       throw Object.assign(new ContainedPathError('Path parent must be a directory'), { code: 'ENOTDIR' })
     }
+    options.trail?.push(current)
   }
   return current
 }

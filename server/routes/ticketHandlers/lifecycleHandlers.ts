@@ -39,10 +39,9 @@ import { ProviderCatalogBusyError } from '../../opencode/providerCatalogReload'
 import { getOpenCodeConnection } from '../../opencode/connection'
 import { getOpenCodeBaseUrl } from '../../opencode/runtimeConfig'
 import {
-  archiveActivePhaseAttempts,
+  replaceActivePhaseAttempts,
   buildTicketRef,
   cleanupCanceledTicketData,
-  createFreshPhaseAttempts,
   deleteTicket as deleteStoredTicket,
   ensureActivePhaseAttempt,
   findProjectExecutionBandConflict,
@@ -287,7 +286,14 @@ export async function handleStartTicket(c: Context) {
     })
   }
 
-  const lockedInterviewQuestions = ticketContext.localProject.interviewQuestions
+  // The awaits above can take a while: a setting may have changed, or the ticket may have been canceled.
+  const currentContext = getTicketContext(ticketId)
+  if (!currentContext) return c.json({ error: 'Ticket not found' }, 404)
+  if (currentContext.localTicket.status !== 'DRAFT') {
+    return c.json({ error: 'Ticket can only be started from DRAFT status' }, 409)
+  }
+
+  const lockedInterviewQuestions = currentContext.localProject.interviewQuestions
     ?? profile?.interviewQuestions
     ?? PROFILE_DEFAULTS.interviewQuestions
   const lockedCoverageFollowUpBudgetPercent = profile?.coverageFollowUpBudgetPercent
@@ -299,25 +305,25 @@ export async function handleStartTicket(c: Context) {
   const lockedMaxBeadsCoveragePasses = profile?.maxBeadsCoveragePasses
     ?? PROFILE_DEFAULTS.maxBeadsCoveragePasses
   const lockedStructuredRetryCount = normalizeStructuredRetryCount(profile?.structuredRetryCount)
-  const manualQaResolution = ticketContext.localTicket.manualQaOverride !== null
-    ? { enabled: ticketContext.localTicket.manualQaOverride, source: 'ticket' as const }
-    : ticketContext.localProject.manualQaOverride !== null
-      ? { enabled: ticketContext.localProject.manualQaOverride, source: 'project' as const }
+  const manualQaResolution = currentContext.localTicket.manualQaOverride !== null
+    ? { enabled: currentContext.localTicket.manualQaOverride, source: 'ticket' as const }
+    : currentContext.localProject.manualQaOverride !== null
+      ? { enabled: currentContext.localProject.manualQaOverride, source: 'project' as const }
       : { enabled: profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled, source: 'profile' as const }
   // The two AI question settings cascade separately: a ticket can shorten the window
   // while still inheriting whether questions are allowed at all.
-  const aiQuestionsResolution = ticketContext.localTicket.aiQuestionsOverride !== null
-    ? { enabled: ticketContext.localTicket.aiQuestionsOverride, source: 'ticket' as const }
-    : ticketContext.localProject.aiQuestionsOverride !== null
-      ? { enabled: ticketContext.localProject.aiQuestionsOverride, source: 'project' as const }
+  const aiQuestionsResolution = currentContext.localTicket.aiQuestionsOverride !== null
+    ? { enabled: currentContext.localTicket.aiQuestionsOverride, source: 'ticket' as const }
+    : currentContext.localProject.aiQuestionsOverride !== null
+      ? { enabled: currentContext.localProject.aiQuestionsOverride, source: 'project' as const }
       : { enabled: profile?.aiQuestionsEnabled ?? PROFILE_DEFAULTS.aiQuestionsEnabled, source: 'profile' as const }
-  const aiQuestionWindowResolution = ticketContext.localTicket.aiQuestionWindowOverride !== null
-    ? { windowMs: ticketContext.localTicket.aiQuestionWindowOverride, source: 'ticket' as const }
-    : ticketContext.localProject.aiQuestionWindowOverride !== null
-      ? { windowMs: ticketContext.localProject.aiQuestionWindowOverride, source: 'project' as const }
+  const aiQuestionWindowResolution = currentContext.localTicket.aiQuestionWindowOverride !== null
+    ? { windowMs: currentContext.localTicket.aiQuestionWindowOverride, source: 'ticket' as const }
+    : currentContext.localProject.aiQuestionWindowOverride !== null
+      ? { windowMs: currentContext.localProject.aiQuestionWindowOverride, source: 'project' as const }
       : { windowMs: profile?.aiQuestionWindow ?? PROFILE_DEFAULTS.aiQuestionWindow, source: 'profile' as const }
-  const gitHookPolicyResolution = isGitHookPolicy(ticketContext.localProject.gitHookPolicy)
-    ? { policy: ticketContext.localProject.gitHookPolicy, source: 'project' as const }
+  const gitHookPolicyResolution = isGitHookPolicy(currentContext.localProject.gitHookPolicy)
+    ? { policy: currentContext.localProject.gitHookPolicy, source: 'project' as const }
     : {
         policy: isGitHookPolicy(profile?.gitHookPolicy)
           ? profile.gitHookPolicy
@@ -1085,10 +1091,9 @@ export async function handleRetryTicket(c: Context) {
     try {
       if (isAttemptTrackedPhase(currentTicket.previousStatus)) {
         ensureActivePhaseAttempt(ticketId, currentTicket.previousStatus)
-        const archived = archiveActivePhaseAttempts(ticketId, [currentTicket.previousStatus], 'manual_retry_after_blocked_error')
-        const created = createFreshPhaseAttempts(ticketId, [currentTicket.previousStatus])
-        const previousAttempt = archived.find(attempt => attempt.phase === currentTicket.previousStatus)?.attemptNumber
-        const nextAttempt = created.find(attempt => attempt.phase === currentTicket.previousStatus)?.attemptNumber
+        const { archivedAttempts, createdAttempts } = replaceActivePhaseAttempts(ticketId, [currentTicket.previousStatus], 'manual_retry_after_blocked_error')
+        const previousAttempt = archivedAttempts.find(attempt => attempt.phase === currentTicket.previousStatus)?.attemptNumber
+        const nextAttempt = createdAttempts.find(attempt => attempt.phase === currentTicket.previousStatus)?.attemptNumber
         if (previousAttempt !== undefined && nextAttempt !== undefined) {
           retryAttemptTransition = {
             phase: resolveStoredWorkflowPhase(currentTicket.previousStatus),

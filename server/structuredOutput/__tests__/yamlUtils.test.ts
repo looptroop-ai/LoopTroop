@@ -1,3 +1,5 @@
+import fc from 'fast-check'
+import * as jsYaml from 'js-yaml'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -35,6 +37,23 @@ describe.concurrent('buildStructuredRetryPrompt', () => {
 })
 
 describe.concurrent('collectStructuredCandidates', () => {
+  it.each(['\n', '\r\n'])('reads a fenced document past a code block nested in one of its values (%j)', (eol) => {
+    const document = [
+      'beads:',
+      '  - id: one',
+      '    description: |',
+      '      Run:',
+      '      ```bash',
+      '      npm install',
+      '      ```',
+      '  - id: two',
+    ].join(eol)
+    const candidates = collectStructuredCandidates(['Here it is:', '```yaml', document, '```', 'Done.'].join(eol))
+
+    // The first fenced candidate wins, so the truncated one must not come before the whole document.
+    expect(candidates[1]).toBe(document)
+  })
+
   it('deduplicates raw, transcript-stripped, fenced, tagged, and top-level candidates', () => {
     const candidates = collectStructuredCandidates([
       '[assistant] Please parse this response:',
@@ -141,6 +160,8 @@ describe.concurrent('structured output normalization helpers', () => {
       'owner: model',
     ])
     expect(toStringArray('  - first\n* second\n3) third  ')).toEqual(['first', 'second', 'third'])
+    // A digit, dot or dash that is part of the text is not a list marker.
+    expect(toStringArray('- 2FA is on\n1. 3 retries\n1.5 s limit\n-v flag')).toEqual(['2FA is on', '3 retries', '1.5 s limit', '-v flag'])
     expect(toStringArray('  \n  ')).toEqual([])
     expect(toStringArray({ answer: 42 })).toEqual([])
     expect(toOptionalString(date)).toBe('2025-03-04T05:06:07.000Z')
@@ -832,6 +853,47 @@ describe.concurrent('parseYamlOrJsonCandidate', () => {
 
     expect(repairWarnings).toContain('Repaired improperly quoted YAML scalar value.')
     expect(parsed.questions[0]?.answer.free_text).toBe('Errors must include `origin: "date"`, `minimum`, and `maximum` metadata.')
+  })
+
+  // `owner: @team` makes each document malformed, so the repairs run over the valid lines beside it.
+  it.each([
+    ['a comment after an empty value', 'questions: # note: two\n  id: Q1', { questions: { id: 'Q1' } }],
+    ['a multi-line quoted value', "a: 'one\n  items: - b'\nb: \"two\n  key:v\"", { a: 'one items: - b', b: 'two key:v' }],
+    ['a multi-line quoted free_text', 'free_text: "one\n  two"\nowner: @team\nt: "x" y', { free_text: 'one two', owner: '@team', t: '"x" y' }],
+    ['a null free_text', 'skipped: false\nfree_text: null\nowner: @team', { skipped: false, free_text: null, owner: '@team' }],
+    ['a blank free_text with a trailing space', 'a:\n  free_text: \n  owner: @team', { a: { free_text: null, owner: '@team' } }],
+    ['a bare first key in a list item', 'items:\n  - options:\n      - a\n    owner: @team', { items: [{ options: ['a'], owner: '@team' }] }],
+    ['an escaped backslash', 're: "\\\\d+"\nt: "x" y', { re: '\\d+', t: '"x" y' }],
+    ['an apostrophe before an invalid escape', "title: don't\nre: \"\\d+\"", { title: "don't", re: '\\d+' }],
+    ['backslashes in a plain value', 'cmd: grep "\\d" f\nre: "\\d"', { cmd: 'grep "\\d" f', re: '\\d' }],
+    ['a block scalar after an unclosed quote', 't: "abc\nbody: |\n  \\d', { t: 'abc', body: '\\d\n' }],
+    ['a quoted union', 'type: "epic" | "user_story"', { type: '"epic" | "user_story"' }],
+    ['text that starts and ends with a quoted word', '- "Foo" maps to "Bar"', ['"Foo" maps to "Bar"']],
+  ])('keeps %s intact', (_, content, expected) => {
+    expect(parseYamlOrJsonCandidate(content)).toEqual(expected)
+  })
+
+  it('never invents, drops or rewrites text in a valid document', () => {
+    const text = fc.array(fc.constantFrom(
+      'foo', 'questions:', '- id: x', 'a: b', '# note: y', '"q"', "it's", '`code`', '@team', 'key:v', 'items: - a',
+      '|', '>', '\\d', 'C:\\dir', '<tag>', '```', 'é', '日本', '[1, 2]', '{a: b}', '---', '\t', '   ',
+    ), { minLength: 1, maxLength: 5 }).map((words) => words.join(' '))
+    const key = fc.constantFrom('id', 'title', 'questions', 'items', 'notes', 'free_text', 'description')
+    const value = fc.letrec<{ node: unknown }>((tie) => ({
+      node: fc.oneof({ maxDepth: 3 }, text, fc.array(tie('node'), { maxLength: 3 }), fc.dictionary(key, tie('node'), { maxKeys: 3 })),
+    })).node
+    // Continuation lines are what the line-based repairs mistake for syntax.
+    const scalar = fc.tuple(key, text, text).map(([name, first, second]) =>
+      `x_${name}: "${JSON.stringify(first).slice(1, -1)}\n  ${JSON.stringify(second.trim() || 'x').slice(1, -1)}"`)
+
+    fc.assert(fc.property(fc.dictionary(key.filter((name) => name !== 'free_text'), value, { minKeys: 1, maxKeys: 4 }), scalar, (document, extra) => {
+      const content = `${jsYaml.dump(document)}${extra}\n`
+      const expected = jsYaml.load(content)
+      // A non-string free_text is converted to text on purpose.
+      fc.pre(!/free_text:(?:\s*$| \[| \{)/m.test(content))
+      expect(parseYamlOrJsonCandidate(content)).toEqual(expected)
+      expect(parseYamlOrJsonCandidate(content.replace(/\n/g, '\r\n'))).toEqual(expected)
+    }), { seed: 20261225, numRuns: 400 })
   })
 
   it('repairs unclosed quoted list items before parsing', () => {

@@ -155,7 +155,7 @@ export function logCommand(
 
   // Build a human-readable command string, redacting the -C <path> for brevity
   const displayArgs = redactCwd(args)
-  const cmdStr = `${bin} ${displayArgs.join(' ')}`
+  const cmdStr = redactUrlCredentials(`${bin} ${displayArgs.join(' ')}`)
   const commandText = [bin, ...args].join(' ')
 
   let content: string
@@ -498,7 +498,21 @@ function getGitSubcommand(args: string[]): { name: string; index: number } | nul
   return null
 }
 
+/** Characters scanned past the cut, so a credential that straddles it is still recognised. */
+const CREDENTIAL_SCAN_MARGIN = 4096
+
 function truncateOutput(text: string, maxLen = LOG_TRUNCATION_LENGTH): string {
-  if (text.length <= maxLen) return text
-  return `${text.slice(0, maxLen)}… (truncated)`
+  const redacted = redactUrlCredentials(text.slice(0, maxLen + CREDENTIAL_SCAN_MARGIN))
+  if (text.length <= maxLen) return redacted
+  return `${redacted.slice(0, maxLen)}… (truncated)`
+}
+
+/**
+ * Removes credentials embedded in URLs, such as a token in the origin remote.
+ * Deliberately no wider: the evidence sanitizer also rewrites ordinary diff lines.
+ * A plain SSH user (`ssh://git@host`) is not a credential.
+ */
+function redactUrlCredentials(text: string): string {
+  return text.replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)([^/?#\s"'<>]+)@/gi, (match, scheme: string, userinfo: string) =>
+    /ssh:\/\/$/i.test(scheme) && !userinfo.includes(':') ? match : `${scheme}[redacted]@`)
 }

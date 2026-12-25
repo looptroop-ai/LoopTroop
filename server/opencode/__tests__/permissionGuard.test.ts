@@ -634,6 +634,17 @@ describe('getPermissionGuardRejection', () => {
     expect(shell('cp src/config.json .')).toBeNull()
     expect(shell('mv src/README.md .')).toBeNull()
     expect(shell('cp -t . src/config.json')).toBeNull()
+    // `-T` is the opposite of `-t`, and `-t` can end a group of short flags.
+    expect(shell('cp -T src/config.json .git/config')).toContain('Git metadata')
+    expect(shell('ln -sfT src/config.json .git/config')).toContain('Git metadata')
+    expect(shell('cp -rt .git src/config.json')).toContain('Git metadata')
+    expect(shell('cp -T src/config.json src/copy.json')).toBeNull()
+    expect(shell('cp -rt . src/config.json')).toBeNull()
+    expect(shell('cp -rt.git src/config.json')).toContain('Git metadata')
+    // The `t` is the backup suffix here, so the last operand is the destination.
+    expect(shell('cp -St src/config.json .git/config')).toContain('Git metadata')
+    expect(shell('install -mt src/config.json .git/config')).toContain('Git metadata')
+    expect(shell('cp -LiteralPath src/config.json -Destination .git/config')).toContain('Git metadata')
     expect(shell('cp --target-directory=. src/config.json')).toBeNull()
     expect(shell('cp src/config.json ./')).toBeNull()
     expect(shell('cp src/config.json ../', { directory: '/repo/src' })).toContain('original project checkout')

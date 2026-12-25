@@ -136,6 +136,14 @@ describe('server/git/push', () => {
       })
     }
 
+    it('probes gh without a synchronous child, which would block the event loop', async () => {
+      spawnSyncMock.mockReturnValue(makeSpawnResult())
+      await withEnv({ GH_TOKEN: 'token', GITHUB_TOKEN: undefined, GIT_CONFIG_COUNT: undefined }, async () => {
+        await push()
+        expect(spawnMock).toHaveBeenCalledWith('gh', ['--version'], expect.any(Object))
+      })
+    })
+
     it('adds no helper when there is no token to lend', async () => {
       spawnSyncMock.mockReturnValue(makeSpawnResult())
       await withEnv({ GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GIT_CONFIG_COUNT: undefined }, async () => {

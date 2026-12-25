@@ -229,6 +229,7 @@ export async function generateExecutionSetupPlan(
           timeoutMs: callbacks?.timeoutMs ?? COUNCIL_RESPONSE_TIMEOUT_MS,
           timeoutKind: 'ai_response',
           model: callbacks?.model,
+          variant: callbacks?.variant,
           erroredSessionPolicy: 'discard_errored_session_output',
           toolPolicy: template.toolPolicy,
           onStreamEvent: (event) => {

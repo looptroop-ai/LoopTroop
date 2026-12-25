@@ -8,6 +8,11 @@ vi.mock('../../../git/runCommand', () => ({
   runGitSync: (...args: unknown[]) => runGitSyncMock(...args),
 }))
 
+// What the resolver prefers is covered with it; here it always finds the remote branch.
+vi.mock('../../../git/repository', () => ({
+  resolveBaseBranchRef: (_projectPath: string, baseBranch: string) => `origin/${baseBranch}`,
+}))
+
 const { focusedDiffMetadata } = await import('../focusedDiff')
 
 const UNAVAILABLE = 'Focused diff metadata unavailable.'
@@ -45,7 +50,7 @@ describe('focusedDiffMetadata', () => {
 
     focusedDiffMetadata('/worktree', 'main')
 
-    expect(runGitSyncMock).toHaveBeenNthCalledWith(1, '/worktree', ['merge-base', 'HEAD', 'main'])
+    expect(runGitSyncMock).toHaveBeenNthCalledWith(1, '/worktree', ['merge-base', 'HEAD', 'origin/main'])
     expect(runGitSyncMock).toHaveBeenNthCalledWith(2, '/worktree', [
       'diff', '--name-status', '--stat=120,80', 'abc123..HEAD',
       '--', ...REPO_SCOPE_PATHSPECS,

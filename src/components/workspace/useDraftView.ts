@@ -167,7 +167,6 @@ export const useDraftDescription = (ticket: Ticket, actions: DraftActions) => {
   const [error, setError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [lastSyncedDescription, setLastSyncedDescription] = useState(savedDescription)
-  const [shouldSkipNextSync, setShouldSkipNextSync] = useState(false)
   const hasDescriptionChanges = text !== savedDescription
   const isBusy = actions.isStarting || isSaving
 
@@ -175,15 +174,11 @@ export const useDraftDescription = (ticket: Ticket, actions: DraftActions) => {
     if (savedDescription === lastSyncedDescription) return
     setLastSyncedDescription(savedDescription)
     if (isEditing) return
-    if (shouldSkipNextSync) {
-      setShouldSkipNextSync(false)
-      return
-    }
     setText(savedDescription)
-  }, [savedDescription, lastSyncedDescription, isEditing, shouldSkipNextSync])
+  }, [savedDescription, lastSyncedDescription, isEditing])
 
   const handleEdit = () => {
-    setText(savedDescription)
+    // `text` already holds what is shown, which after a save is newer than the ticket until it refetches.
     setMode('raw')
     setError(null)
     setIsEditing(true)
@@ -208,7 +203,6 @@ export const useDraftDescription = (ticket: Ticket, actions: DraftActions) => {
     try {
       const updated = await actions.updateTicket({ id: ticket.id, description: text })
       setText(updated.description ?? text)
-      setShouldSkipNextSync(true)
       setMode('markdown')
       setIsEditing(false)
     } catch (saveError) {

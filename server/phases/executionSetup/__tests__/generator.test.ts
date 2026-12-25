@@ -198,6 +198,8 @@ describe('generateExecutionSetup', () => {
       adapter,
       [{ type: 'text', content: 'Execution setup context' }],
       '/tmp/test',
+      undefined,
+      { model: 'provider/model', variant: 'high' },
     )
 
     expect(result.result?.status).toBe('ready')
@@ -208,6 +210,7 @@ describe('generateExecutionSetup', () => {
       expect.objectContaining({ attempt: 1, outcome: 'rejected', rawResponse: expect.stringContaining('status: ready') }),
       expect.objectContaining({ attempt: 2, outcome: 'accepted', rawResponse: expect.stringContaining('<EXECUTION_SETUP_RESULT>') }),
     ])
+    expect(adapter.promptCalls.map((call) => call.options?.variant)).toEqual(['high', 'high'])
     for (const call of adapter.promptCalls) {
       expect(call.options?.permission).toEqual(resolveOpenCodePermissions('execution_setup_online', false, true))
       expect(call.options?.permissionGuard).toBe(true)
@@ -300,6 +303,8 @@ describe('generateExecutionSetup', () => {
       '/tmp/test',
       undefined,
       {
+        model: 'provider/model',
+        variant: 'high',
         structuredRetryCount: 0,
         onStructuredRetryStart: entry => structuredRetryStarts.push(entry),
       },
@@ -320,7 +325,7 @@ describe('generateExecutionSetup', () => {
       }),
     ])
     expect(structuredRetryStarts).toEqual([])
-    expect(adapter.promptCalls).toHaveLength(2)
+    expect(adapter.promptCalls.map((call) => call.options?.variant)).toEqual(['high', 'high'])
     expect(adapter.sessions.map((session) => session.id)).toEqual(['mock-session-1'])
     const messages = adapter.messages.get('mock-session-1') ?? []
     expect(messages.some((message) => (

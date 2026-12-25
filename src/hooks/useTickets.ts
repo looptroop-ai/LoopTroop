@@ -568,8 +568,8 @@ function enqueueTicketUIStateSave(
   const sequence = ++uiStateSaveSequence
   const deletionEpoch = getTicketUiStateDeletionEpoch(ticketId)
   const previous = uiStateSaveQueues.get(key)
-  const pending = (previous ? previous.catch(() => undefined) : Promise.resolve())
-    .then(() => {
+  const pending = (previous ? previous.catch(() => undefined) : Promise.resolve(undefined))
+    .then((predecessor) => {
       // Checked here, not at call time: a save queued behind another one can
       // reach the front long after the delete started, and after the drain that
       // waited for it has already given up.
@@ -577,6 +577,9 @@ function enqueueTicketUIStateSave(
       if (sequence <= (abandonedSaveSequence.get(ticketId) ?? 0)) {
         throw new Error('Ticket was deleted while this save was queued')
       }
+      // Queued before its predecessor was refused, so it is based on the same old draft. Sending it
+      // with the revision that refusal returned would overwrite the newer one.
+      if (predecessor?.conflict) return predecessor
       return saveTicketUIState(ticketId, scope, data, fetchImpl, deletionEpoch)
     })
   uiStateSaveQueues.set(key, pending)
@@ -786,7 +789,11 @@ export function useCreateTicket() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: createTicket,
-    onSuccess: () => {
+    onSuccess: (created) => {
+      // Create & Start selects this ticket next, and App closes a selection the list does not contain.
+      queryClient.setQueryData<Ticket[]>(['tickets'], current => (
+        current && !current.some(ticket => ticket.id === created.id) ? [...current, created] : current
+      ))
       queryClient.invalidateQueries({ queryKey: ['tickets'] })
     },
   })
@@ -916,6 +923,7 @@ export function useTicketUIState<T = unknown>(ticketId: string, scope: string, e
     // to a false conflict.
     queryFn: async ({ signal }) => {
       const deletionEpoch = getTicketUiStateDeletionEpoch(ticketId)
+      const revisionAtStart = queryClient.getQueryData<TicketUIStateResponse<T>>(queryKey)?.revision ?? 0
       const payload = await fetchTicketUIState<T>(ticketId, scope, signal)
       // Query cancellation aborts the fetch, but a response can already have
       // crossed that boundary while its JSON body is still being read. Do not
@@ -938,7 +946,11 @@ export function useTicketUIState<T = unknown>(ticketId: string, scope: string, e
       // later retry must fence against what the GET observed, while the
       // unconfirmed local payload remains the editor's source of truth.
       rememberTicketUiStateRevision(ticketId, scope, payload.revision)
-      const next = retained ? cached : payload
+      // A save confirmed while this read was in flight is newer than what the read saw.
+      const isSavedDuringRead = cached !== undefined
+        && cached.ticketId === ticketId
+        && cached.revision > Math.max(revisionAtStart, payload.revision)
+      const next = retained || isSavedDuringRead ? cached : payload
       return next
     },
     enabled,

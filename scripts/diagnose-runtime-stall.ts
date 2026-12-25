@@ -397,6 +397,8 @@ interface MacosSystemMetrics {
   error?: string
 }
 
+// Declared first: resolving LOOPTROOP_CONFIG_DIR below already asks for the platform.
+let detectedPlatform: Platform | null = null
 const cli = parseCliArgs(process.argv.slice(2))
 const reportLines: string[] = []
 const startedAt = new Date()
@@ -406,8 +408,6 @@ const runTimestamp = formatFileTimestamp(startedAt)
 const reportDir = resolve(resolveAppConfigDir(process.env as Record<string, string>), 'diagnostics')
 const reportPath = resolve(reportDir, `runtime-stall-${runTimestamp}.log`)
 const commandAvailability = new Map<string, boolean>()
-
-let detectedPlatform: Platform | null = null
 
 function detectPlatform(): Platform {
   if (detectedPlatform) return detectedPlatform
@@ -678,6 +678,11 @@ What it checks:
 `)
 }
 
+/** `spawnSync` reports its timeout as a plain `Error` with this code, not as a `TimeoutError`. */
+function isSpawnTimeout(error: Error | undefined): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
+}
+
 function runShell(command: string, timeoutMs = 5000): CommandResult {
   const start = Date.now()
   const platform = detectPlatform()
@@ -725,7 +730,7 @@ function runShell(command: string, timeoutMs = 5000): CommandResult {
     const fallbackError = fallback === null
       ? new Error(sh.reason)
       : fallback.error
-    const timedOut = fallbackError?.name === 'TimeoutError'
+    const timedOut = isSpawnTimeout(fallbackError)
     return {
       command,
       shell: 'sh -c',
@@ -739,7 +744,7 @@ function runShell(command: string, timeoutMs = 5000): CommandResult {
     }
   }
 
-  const timedOut = error?.name === 'TimeoutError'
+  const timedOut = isSpawnTimeout(error)
   const reason = error ?? (shell.path === undefined ? new Error(shell.reason) : undefined)
   return {
     command,
@@ -781,7 +786,7 @@ function runProcess(command: string, args: string[], timeoutMs = 3000): CommandR
 
   const durationMs = Date.now() - start
   const error = result.error
-  const timedOut = error?.name === 'TimeoutError'
+  const timedOut = isSpawnTimeout(error)
   const displayCommand = [command, ...args].map((part) => part.includes(' ') ? shellQuote(part) : part).join(' ')
 
   return {

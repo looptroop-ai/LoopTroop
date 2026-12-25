@@ -137,6 +137,39 @@ describe('useTicketUIState', () => {
     remount.unmount()
   })
 
+  it('keeps a save that landed while an older read was still in flight', async () => {
+    const ticketId = '1:UI-race'
+    const scope = 'approval_prd'
+    const respond = (value: string, revision: number) => new Response(JSON.stringify({
+      success: true, conflict: false, scope, exists: true, data: { value }, updatedAt: null, revision, clientRevision: revision,
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    let gets = 0
+    let releaseRead!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') return Promise.resolve(respond('newest', 6))
+      gets += 1
+      if (gets === 1) return Promise.resolve(respond('loaded', 5))
+      if (gets === 2) return new Promise<Response>(resolve => { releaseRead = resolve })
+      return Promise.resolve(respond('reset elsewhere', 1))
+    }))
+    const { client, wrapper } = setup()
+    const { result } = renderHook(() => ({
+      state: useTicketUIState<{ value: string }>(ticketId, scope),
+      save: useSaveTicketUIState(),
+    }), { wrapper })
+    await waitFor(() => expect(result.current.state.data?.data?.value).toBe('loaded'))
+
+    let refetch!: Promise<unknown>
+    act(() => { refetch = result.current.state.refetch() })
+    await act(async () => { await result.current.save.mutateAsync({ ticketId, scope, data: { value: 'newest' } }) })
+    await act(async () => { releaseRead(respond('loaded', 5)); await refetch })
+    expect(client.getQueryData(['ticket-ui-state', ticketId, scope])).toMatchObject({ data: { value: 'newest' }, revision: 6 })
+
+    // Only a write during the read wins: a later read is the server's answer, whatever its revision.
+    await act(async () => { await result.current.state.refetch() })
+    expect(client.getQueryData(['ticket-ui-state', ticketId, scope])).toMatchObject({ data: { value: 'reset elsewhere' } })
+  })
+
   it('carries failed flush provenance through an absent-state remount', async () => {
     const ticketId = '1:UI-remount'
     const scope = 'approval_prd'

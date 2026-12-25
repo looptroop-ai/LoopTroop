@@ -280,8 +280,6 @@ export const ManualQaEventSchema = z.object({
   data: z.record(z.string(), z.unknown()).default({}),
 }).strict()
 
-export type ManualQaPrdReference = z.infer<typeof ManualQaPrdReferenceSchema>
-export type ManualQaChecklistItem = z.infer<typeof ManualQaChecklistItemSchema>
 export type ManualQaChecklist = z.infer<typeof ManualQaChecklistSchema>
 export type ManualQaEvidenceRef = z.infer<typeof ManualQaEvidenceRefSchema>
 export type ManualQaImprovementDraft = z.infer<typeof ManualQaImprovementDraftSchema>

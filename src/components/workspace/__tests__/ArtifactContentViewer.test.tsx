@@ -5351,6 +5351,25 @@ items:
   })
 })
 
+it('renders repeated bead list entries without duplicate React keys', () => {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const twice = (text: string) => [text, text]
+  render(<BeadsDraftView content={JSON.stringify({ beads: [{
+    id: 'B-1',
+    title: 'Repeats itself',
+    prdRefs: twice('EPIC-1'),
+    labels: twice('ui'),
+    targetFiles: twice('src/a.ts'),
+    acceptanceCriteria: twice('Works.'),
+    tests: twice('Is tested.'),
+    dependencies: { blocked_by: twice('B-0'), blocks: twice('B-2') },
+  }] })} />)
+  fireEvent.click(screen.getByText('Repeats itself').closest('button')!)
+  for (const text of ['Works.', 'Is tested.', 'src/a.ts', 'B-0', 'B-2']) expect(screen.getAllByText(text)).toHaveLength(2)
+  expect(errorSpy.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([])
+  errorSpy.mockRestore()
+})
+
 describe('ArtifactContent log subscription', () => {
   /** Mounts the artifact under a log state that can change alone, and counts the artifact's renders caused by one streamed line. */
   function countRendersOnStreamedLine(phase: string) {

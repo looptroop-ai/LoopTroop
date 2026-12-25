@@ -2,7 +2,7 @@ import { TicketWorkspaceNotInitializedError } from '../../lib/workflowErrors'
 import type { TicketContext, TicketEvent } from '../../machines/types'
 import { getLatestPhaseArtifact, getTicketPaths, insertPhaseArtifact } from '../../storage/tickets'
 import { isMockOpenCodeMode } from '../../opencode/factory'
-import { prepareSquashCandidate } from '../../phases/integration/squash'
+import { prepareSquashCandidate, recoverInterruptedRewrite } from '../../phases/integration/squash'
 import {
   resolveFinalTestCandidateFiles,
   restoreTrackedFinalTestLocalFilesAsync,
@@ -65,6 +65,12 @@ export async function handleIntegration(
   }
 
   if (signal?.aborted) throw new CancelledError(ticketId)
+
+  // Before anything below reads or restores files against HEAD.
+  if (await recoverInterruptedRewrite(paths.worktreePath)) {
+    emitPhaseLog(ticketId, context.externalId, 'INTEGRATING_CHANGES', 'info',
+      'Restored the ticket branch after an interrupted squash.', { source: 'system', audience: 'all' })
+  }
 
   let earlyMergeCorrectionBranch: string | undefined
   try {

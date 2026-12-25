@@ -203,6 +203,33 @@ describe('ticketRouter POST /tickets/:id/start', () => {
     broadcaster.clearTicket(ticket.id)
   })
 
+  it('locks a setting that changed while the ticket was starting', async () => {
+    const { app, ticket } = setupStartTicketApp()
+    vi.mocked(validateModelSelection).mockImplementationOnce(async () => {
+      patchTicket(ticket.id, { manualQaOverride: false })
+      return { mainImplementer: 'openai/codex-mini-latest', councilMembers: ['openai/codex-mini-latest'] }
+    })
+
+    expect((await app.request(`/api/tickets/${ticket.id}/start`, { method: 'POST' })).status).toBe(200)
+    expect(getTicketByRef(ticket.id)).toMatchObject({ lockedManualQaEnabled: false, lockedManualQaSource: 'ticket' })
+    broadcaster.clearTicket(ticket.id)
+  })
+
+  it('refuses to go on starting a ticket that was canceled meanwhile', async () => {
+    const { app, ticket } = setupStartTicketApp()
+    vi.mocked(validateModelSelection).mockImplementationOnce(async () => {
+      patchTicket(ticket.id, { status: 'CANCELED' })
+      return { mainImplementer: 'openai/codex-mini-latest', councilMembers: ['openai/codex-mini-latest'] }
+    })
+
+    const response = await app.request(`/api/tickets/${ticket.id}/start`, { method: 'POST' })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ error: 'Ticket can only be started from DRAFT status' })
+    expect(getTicketByRef(ticket.id)).toMatchObject({ status: 'CANCELED', lockedMainImplementer: null, startedAt: null })
+    expect(sendTicketEvent).not.toHaveBeenCalled()
+    broadcaster.clearTicket(ticket.id)
+  })
+
   it('rejects malformed ticket metadata before initializing the workspace', async () => {
     const { app, ticket } = setupStartTicketApp()
     const metadataPath = join(getTicketPaths(ticket.id)!.ticketDir, 'meta', 'ticket.meta.json')

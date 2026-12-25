@@ -1,6 +1,6 @@
 import { TicketWorkspaceNotInitializedError } from '../../lib/workflowErrors'
 import { withGitIndexRollbackAsync } from '../../git/indexSnapshot'
-import { literalPathspec, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
+import { batchPaths, literalPathspec, pathspecInput, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
 import { normalizeRepoScopedPath, uniqueRepoScopedPaths } from '../../git/repoScopedPath'
 import { runGitMutationOrThrow, runGitSync } from '../../git/runCommand'
 import { parseGitPathListZ } from '../../git/statusPorcelain'
@@ -8,7 +8,6 @@ import { createHash } from 'node:crypto'
 import {
   cpSync,
   closeSync,
-  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -27,7 +26,9 @@ import {
   restoreTrackedFinalTestLocalFilesAsync,
   type FinalTestDirtyFile,
 } from '../finalTest/fileEffectsAudit'
-import { filterStageableFiles } from '../execution/gitOps'
+import { filterStageableFiles, stageFiles } from '../execution/gitOps'
+import { filterUnknownFiles } from '../integration/squash'
+import { resolveBaseBranchRef } from '../../git/repository'
 import { getTicketByRef, getTicketPaths } from '../../storage/tickets'
 import { appendManualQaEvent, readManualQaText } from './storage'
 import { safeAtomicWriteWithin } from '../../io/atomicWrite'
@@ -126,7 +127,9 @@ function assertContainedEntry(root: string, target: string): string {
       throw new Error('Invalid final entry')
     }
     return target
-  } catch {
+  } catch (error) {
+    // Below a directory that was replaced by a file there is no entry at all.
+    if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return target
     throw new Error(`Manual QA path escapes its contained root: ${target}`)
   }
 }
@@ -208,7 +211,8 @@ function captureTrackedSignatures(worktreePath: string): Record<string, string> 
   return signatures
 }
 
-function filterDeliveryRelevantDirtyFiles(
+/** Drops the outputs a checkpoint keeps local, so what remains is what an include or discard decision can resolve. */
+export function filterDeliveryRelevantDirtyFiles(
   worktreePath: string,
   dirtyFiles: FinalTestDirtyFile[],
   localOnlyPaths: string[] = [],
@@ -294,15 +298,19 @@ function quarantineFiles(
   const canonicalTicketDir = resolveContainedPath(ticketDir, '.')
   const quarantined: string[] = []
   const destinations: Record<string, string> = {}
-  for (const file of uniqueProjectPaths(files)) {
+  const projectFiles = uniqueProjectPaths(files)
+  const links = projectFiles.filter(file => lstatSafe(resolve(worktreePath, file))?.isSymbolicLink())
+  for (const file of projectFiles) {
+    // Deleted when a link took its directory's place; the path now names a file elsewhere.
+    if (links.some(link => file.startsWith(`${link}/`))) continue
     const source = resolve(worktreePath, file)
     const destination = resolve(quarantineRoot, file)
     assertContainedEntry(worktreePath, source)
+    const sourceEntry = lstatSafe(source)
+    if (!sourceEntry) continue
     // A link to another ticket artifact is contained but is not quarantine:
     // copying there could overwrite that artifact before discarding the source.
     assertQuarantinePath(ticketDir, destination, canonicalTicketDir)
-    const sourceEntry = lstatSafe(source)
-    if (!existsSync(source) && !sourceEntry) continue
     let destinationPath = destination
     const existingDestination = lstatSafe(destination)
     if (existingDestination) {
@@ -325,7 +333,7 @@ function quarantineFiles(
     }
     mkdirSync(dirname(destinationPath), { recursive: true })
     assertQuarantinePath(ticketDir, destinationPath, canonicalTicketDir)
-    if (sourceEntry?.isSymbolicLink()) {
+    if (sourceEntry.isSymbolicLink()) {
       // `cpSync` still stats a dangling link on some Node/filesystem pairs.
       // Copy its directory entry directly so neither an outward nor a broken
       // link is followed and the original target is never touched.
@@ -413,7 +421,8 @@ function lstatSafe(path: string): Stats | null {
   try {
     return lstatSync(path)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    // ENOTDIR: a parent directory of this path was replaced by a file.
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null
     throw error
   }
 }
@@ -424,34 +433,68 @@ async function discardExactFiles(worktreePath: string, files: string[], dirtyFil
   const tracked = normalizedFiles.filter(file => !dirtyByPath.get(file)?.untracked)
   const untracked = normalizedFiles.filter(file => dirtyByPath.get(file)?.untracked)
   if (tracked.length > 0) {
-    await runGitMutationOrThrow(worktreePath, ['restore', '--staged', '--worktree', '--', ...tracked.map(literalPathspec)])
+    const { args, input } = pathspecInput(tracked)
+    await runGitMutationOrThrow(worktreePath, ['restore', '--staged', '--worktree', ...args], { input })
   }
-  if (untracked.length > 0) {
-    await runGitMutationOrThrow(worktreePath, ['clean', '-fd', '--', ...untracked.map(literalPathspec)])
+  for (const batch of batchPaths(untracked)) {
+    await runGitMutationOrThrow(worktreePath, ['clean', '-fd', '--', ...batch.map(literalPathspec)])
+  }
+}
+
+/**
+ * Refuses accepted files that vanished before anything recorded them. Staging
+ * skips what is missing, which is right only for a deletion Git knows about.
+ */
+async function assertAcceptedFilesExist(worktreePath: string, baseBranch: string, files: string[]): Promise<void> {
+  const present = new Set(filterStageableFiles(worktreePath, files))
+  const absent = files.filter(file => !present.has(file))
+  if (absent.length === 0) return
+  const mergeBase = runGit(worktreePath, ['merge-base', 'HEAD', resolveBaseBranchRef(worktreePath, baseBranch)])
+  const lost = await filterUnknownFiles(worktreePath, absent, mergeBase)
+  if (lost.length > 0) {
+    throw new Error(`Manual QA checkpoint cannot find accepted final-test files that were never committed: ${lost.join(', ')}`)
   }
 }
 
 async function commitExactFiles(worktreePath: string, files: string[], message: string): Promise<string | null> {
   const normalizedFiles = uniqueProjectPaths(files)
   if (normalizedFiles.length === 0) return null
-  const pathspecs = normalizedFiles.map(literalPathspec)
   // Staged and committed under an index snapshot, like the bead commit. `git
   // add` here writes the worktree's own index, and a commit that then threw
   // used to leave these paths staged for whatever committed next.
   const committed = await withGitIndexRollbackAsync(worktreePath, async () => {
-    // A deletion that is already staged or committed has nothing left to add;
-    // the commit below still names a staged one.
-    const stageable = filterStageableFiles(worktreePath, normalizedFiles)
-    if (stageable.length > 0) {
-      await runGitMutationOrThrow(worktreePath, ['add', '-f', '-A', '--', ...stageable.map(literalPathspec)])
+    await stageFiles(worktreePath, normalizedFiles, ['-f', '-A'])
+    const statuses = new Map<string, string>()
+    for (const batch of batchPaths(normalizedFiles)) {
+      const fields = parseGitPathListZ(runGitRaw(worktreePath, [
+        'diff', '--cached', '--name-status', '--no-renames', '-z', '--', ...batch.map(literalPathspec),
+      ]))
+      for (let index = 0; index + 1 < fields.length; index += 2) statuses.set(fields[index + 1]!, fields[index]!)
     }
-    const staged = parseGitPathListZ(runGitRaw(worktreePath, [
-      'diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...pathspecs,
-    ]))
+    const staged = [...statuses.keys()]
     if (staged.length === 0) return { keepIndex: false, value: false }
-    // `git commit` normally includes every path already staged in the worktree.
-    // Restrict the commit itself so unrelated staged application/runtime residue
-    // cannot leak into the clean Manual QA checkpoint before it is quarantined.
+    // `--only` reads each named path from disk again, so it cannot name a
+    // deleted file whose path a directory or a symlinked parent now occupies.
+    const occupied = staged.filter((file) => statuses.get(file) === 'D' && lstatSafe(join(worktreePath, file)))
+    const written = staged.filter((file) => statuses.get(file) !== 'D')
+    const impliedByReplacement = (file: string) => written.some((other) => (
+      other.startsWith(`${file}/`) || file.startsWith(`${other}/`)
+    ))
+    let selection: ReturnType<typeof pathspecInput>
+    if (occupied.every(impliedByReplacement)) {
+      // `git commit` normally includes every path already staged in the worktree.
+      // Restrict the commit itself so unrelated staged application/runtime residue
+      // cannot leak into the clean Manual QA checkpoint before it is quarantined.
+      const { args, input } = pathspecInput(staged.filter((file) => !occupied.includes(file)))
+      selection = { args: ['--only', ...args], input }
+    } else {
+      // Only the index can carry such a deletion when nothing committed takes its place.
+      const allStaged = parseGitPathListZ(runGitRaw(worktreePath, ['diff', '--cached', '--name-only', '--no-renames', '-z']))
+      if (allStaged.some((file) => !statuses.has(file))) {
+        throw new Error(`Manual QA cannot commit the deletion of ${occupied.join(', ')} while unrelated files are staged.`)
+      }
+      selection = { args: [] }
+    }
     await runGitMutationOrThrow(worktreePath, [
       '-c',
       'user.name=LoopTroop',
@@ -461,10 +504,8 @@ async function commitExactFiles(worktreePath: string, files: string[], message: 
       '--no-verify',
       '-m',
       message,
-      '--only',
-      '--',
-      ...staged.map(literalPathspec),
-    ])
+      ...selection.args,
+    ], { input: selection.input })
     return { keepIndex: true, value: true }
   })
   if (!committed) return null
@@ -495,6 +536,7 @@ export async function prepareManualQaCheckpoint(ticketId: string, version: numbe
   const resolution = resolveFinalTestCandidateFiles(ticketId)
   const audit = resolution.audit
   const candidateFiles = uniqueProjectPaths(resolution.candidateFiles)
+  await assertAcceptedFilesExist(paths.worktreePath, ticket.runtime.baseBranch, candidateFiles)
   const checkpointCommit = await commitExactFiles(
     paths.worktreePath,
     candidateFiles,
@@ -580,22 +622,24 @@ async function applyManualQaDriftDecision(
     const committedFiles = requestedFiles.filter(file => committedDrift.has(file))
     const addedFiles = committedFiles.filter(file => committedDrift.get(file) === 'A')
     const restorableFiles = committedFiles.filter(file => committedDrift.get(file) !== 'A')
-    if (restorableFiles.length > 0) {
-      await runGitMutationOrThrow(paths.worktreePath, [
-        'restore',
-        `--source=${baseline.head}`,
-        '--staged',
-        '--worktree',
-        '--',
-        ...restorableFiles.map(literalPathspec),
-      ])
-    }
+    // Removed before the restore: a file that replaced a directory shares its
+    // path with the originals the restore puts back.
     if (addedFiles.length > 0) {
       for (const file of addedFiles) {
         const target = resolve(paths.worktreePath, file)
         assertContainedEntry(paths.worktreePath, target)
         rmSync(target, { force: true, recursive: true })
       }
+    }
+    if (restorableFiles.length > 0) {
+      const { args, input } = pathspecInput(restorableFiles)
+      await runGitMutationOrThrow(paths.worktreePath, [
+        'restore',
+        `--source=${baseline.head}`,
+        '--staged',
+        '--worktree',
+        ...args,
+      ], { input })
     }
     await commitExactFiles(
       paths.worktreePath,

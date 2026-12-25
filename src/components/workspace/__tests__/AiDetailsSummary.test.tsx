@@ -46,6 +46,15 @@ describe('AiDetailsSummary', () => {
     expect(screen.getByText(/Partial provider data/)).toHaveTextContent('Cost 3/4')
   })
 
+  it('carries rounded seconds into the minutes', () => {
+    const summary = { ...details.summary, timingMs: { total: 119_700, average: 60_000, longest: 61_400 } }
+    render(
+      <AiDetailsSummary details={{ ...details, summary }} isLoading={false} isError={false} isFetching={false} scope="phase" onRetry={vi.fn()} />,
+    )
+    expect(screen.getByText('2m 0s')).toBeInTheDocument()
+    expect(screen.getByText('Avg 1m 0s · Longest 1m 1s')).toBeInTheDocument()
+  })
+
   it('renders empty and retry states', () => {
     const onRetry = vi.fn()
     const { rerender } = render(

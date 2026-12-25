@@ -138,6 +138,10 @@ export async function handlePutPrd(c: Context) {
   }
 
   const body = await c.req.json().catch(() => ({}))
+  // After the last await, so a fix that began while the body was arriving is seen; it would overwrite this save.
+  if (isCoverageFixInProgress(ticketId, 'prd')) {
+    return c.json({ error: 'Coverage gap fix is in progress' }, 409)
+  }
   const rawParsed = rawPrdSaveSchema.safeParse(body)
   if (rawParsed.success) {
     const planningLock = claimPlanningEdit(ticketId)

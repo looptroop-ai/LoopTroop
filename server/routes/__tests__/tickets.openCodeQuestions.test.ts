@@ -4,12 +4,13 @@ import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
 import { attachProject } from '../../storage/projects'
-import { createTicket } from '../../storage/tickets'
+import { createTicket, listNonTerminalTicketRefs } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
 import { MockOpenCodeAdapter, type OpenCodeAdapter } from '../../opencode/adapter'
 import { SessionManager } from '../../opencode/sessionManager'
 import { listSkipEvents } from '../../workflow/skipReceipts'
 import {
+  attachRequest,
   getPendingQuestionSummary,
   resetAllQuestionWindows,
 } from '../../workflow/questionWindows'
@@ -129,6 +130,75 @@ describe('ticketRouter OpenCode questions', () => {
     expect(payload.questions).toEqual([expect.objectContaining({ ticketId: ticket.id, requestId: 'req_aggregate' })])
     expect(payload.timers).toHaveProperty(ticket.id)
     expect(payload.errors).toBeUndefined()
+  })
+
+  it('keeps a question the stream delivered while the listing was running', async () => {
+    const { ticket, session } = await createTicketWithQuestion()
+    adapter.mockQuestions = []
+    const questionsPath = `/api/tickets/${encodeURIComponent(ticket.id)}/opencode/questions`
+    // OpenCode took its snapshot just before the model asked.
+    const listPendingQuestions = vi.spyOn(adapter, 'listPendingQuestions').mockImplementationOnce(async () => {
+      attachRequest({
+        ticketId: ticket.id,
+        sessionId: session.id,
+        requestId: 'req_mid_listing',
+        memberId: null,
+        phase: 'CODING',
+        phaseAttempt: 1,
+        windowMs: 60_000,
+        questions: QUESTIONS,
+      })
+      return []
+    })
+    try {
+      const res = await app.request(questionsPath)
+      const body = await res.json() as { questions: Array<{ requestId: string }> }
+      expect(body.questions.map((question) => question.requestId)).toEqual(['req_mid_listing'])
+      expect(getPendingQuestionSummary(ticket.id)?.requestIds).toEqual(['req_mid_listing'])
+
+      // The next listing had its chance to see it, so it decides again.
+      await app.request(questionsPath)
+      expect(getPendingQuestionSummary(ticket.id)).toBeNull()
+    } finally {
+      listPendingQuestions.mockRestore()
+    }
+  })
+
+  it('asks a bounded number of tickets at once and keeps the ticket order', async () => {
+    const { ticket: first } = await createTicketWithQuestion('req_0')
+    const ticketIds = [first.id]
+    for (let index = 1; index < 12; index += 1) {
+      const ticket = createTicket({ projectId: first.projectId, title: `Ticket ${index}` })
+      const session = await new SessionManager(adapter).createSessionForPhase(ticket.id, 'CODING', 1, 'anthropic/claude')
+      adapter.mockQuestions.push({ id: `req_${index}`, sessionID: session.id, questions: QUESTIONS } as (typeof adapter.mockQuestions)[number])
+      ticketIds.push(ticket.id)
+    }
+    const requestIdByTicket = new Map(ticketIds.map((ticketId, index) => [ticketId, `req_${index}`]))
+    let running = 0
+    let mostRunning = 0
+    let calls = 0
+    const questions = adapter.mockQuestions
+    const listPendingQuestions = vi.spyOn(adapter as OpenCodeAdapter, 'listPendingQuestions')
+      .mockImplementation(async (_projectPath, _signal, sessionId) => {
+        running += 1
+        mostRunning = Math.max(mostRunning, running)
+        // Later calls answer sooner, so completion order is not ticket order.
+        await new Promise((resolve) => setTimeout(resolve, 30 - calls++))
+        running -= 1
+        return questions.filter((question) => question.sessionID === sessionId)
+      })
+    try {
+      const res = await app.request('/api/opencode/questions')
+      const body = await res.json() as { questions: Array<{ ticketId: string; requestId: string }>; timers: Record<string, unknown> }
+      const expectedOrder = listNonTerminalTicketRefs()
+      expect(body.questions.map((question) => question.ticketId)).toEqual(expectedOrder)
+      expect(body.questions.map((question) => question.requestId))
+        .toEqual(expectedOrder.map((ticketId) => requestIdByTicket.get(ticketId)))
+      expect(Object.keys(body.timers)).toEqual(expectedOrder)
+      expect(mostRunning).toBe(8)
+    } finally {
+      listPendingQuestions.mockRestore()
+    }
   })
 
   it('keeps a local question when a later session listing fails', async () => {

@@ -28,8 +28,9 @@ function formatDuration(value: number | null): string {
   if (value < 1_000) return `${Math.round(value)}ms`
   const seconds = value / 1_000
   if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainder = Math.round(seconds % 60)
+  const wholeSeconds = Math.round(seconds)
+  const minutes = Math.floor(wholeSeconds / 60)
+  const remainder = wholeSeconds % 60
   return `${minutes}m ${remainder}s`
 }
 

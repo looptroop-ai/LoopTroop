@@ -128,6 +128,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
   const [isExistingStateConfirmOpen, setIsExistingStateConfirmOpen] = useState(false)
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false)
   const restorePrefillKeyRef = useRef<string | null>(null)
+  const isPrefillJustAppliedRef = useRef(false)
+  const prefilledDraftRef = useRef<string | null>(null)
   const profileDefaultsAppliedRef = useRef(isEditing || !!profile)
   const projectBaselineRef = useRef<string | null>(null)
   const projectInitialValuesRef = useRef({
@@ -192,7 +194,9 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
       if (!data.existingProject || !data.repoRoot) return
       const currentRestoreDraft = projectRestoreSnapshot(draftSnapshotRef.current)
       const baselineRestoreDraft = projectRestoreSnapshot(projectBaselineRef.current ?? projectInitialDraftRef.current)
-      if (currentRestoreDraft !== baselineRestoreDraft) return
+      // An untouched prefill from another folder is not a draft; keeping it would restore
+      // this project under that one's name and short name.
+      if (currentRestoreDraft !== baselineRestoreDraft && currentRestoreDraft !== prefilledDraftRef.current) return
       profileDefaultsAppliedRef.current = true
       applySavedIdentity(data.existingProject)
       applySavedAiSettings(data.existingProject)
@@ -200,6 +204,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
       setExistingStateAction('restore')
       setIsExistingStateConfirmOpen(false)
       restorePrefillKeyRef.current = data.repoRoot
+      isPrefillJustAppliedRef.current = true
     }
     const timer = setTimeout(() => {
       fetch(`/api/projects/check-git?path=${encodeURIComponent(folder)}`)
@@ -228,6 +233,13 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
       clearTimeout(timer)
     }
   }, [folder, isEditing, profileGitHookPolicy, profileManualQaEnabled])
+
+  // Runs in the commit that rendered the prefilled values, so the snapshot holds exactly those.
+  useEffect(() => {
+    if (!isPrefillJustAppliedRef.current) return
+    isPrefillJustAppliedRef.current = false
+    prefilledDraftRef.current = projectRestoreSnapshot(draftSnapshotRef.current)
+  }, [gitInfo])
 
   useEffect(() => {
     if (!profile || !canApplyProfileDefaults(profileDefaultsAppliedRef.current, isEditing, restorePrefillKeyRef.current)) return

@@ -119,6 +119,7 @@ async function getTicketPendingOpenCodeQuestions(ticketId: string) {
 
   const sessions = listOpenCodeSessionsForTicket(ticketId, ['active'])
   const sessionsById = new Map(sessions.map((session) => [session.sessionId, session]))
+  const knownBeforeListing = new Set(getTicketQuestionState(ticketId).requests.map((request) => request.requestId))
 
   try {
     const adapter = getOpenCodeAdapter()
@@ -142,9 +143,14 @@ async function getTicketPendingOpenCodeQuestions(ticketId: string) {
     // A failed listing is not evidence that that session resolved its questions,
     // but successful sessions are still authoritative for their own rows. With
     // no active sessions, preserve the previous all-prune behavior.
+    // A question the stream delivered while the listing ran is missing from it
+    // without being resolved. Pruning it would also bar it from coming back.
+    const arrivedMeanwhile = getTicketQuestionState(ticketId).requests
+      .map((request) => request.requestId)
+      .filter((requestId) => !knownBeforeListing.has(requestId))
     reconcileAgainstPending(
       ticketId,
-      new Set(live.map((request) => request.id)),
+      new Set([...live.map((request) => request.id), ...arrivedMeanwhile]),
       sessions.length > 0 ? successfullyListedSessionIds : undefined,
     )
 
@@ -230,21 +236,36 @@ async function resolveQuestionSessionDirectory(
   return directory
 }
 
+/** Tickets asked at once, so one slow OpenCode answer does not hold up every ticket after it. */
+const LIST_ALL_CONCURRENCY = 8
+
 export async function handleListAllOpenCodeQuestions(c: Context) {
   const questions: NonNullable<Awaited<ReturnType<typeof getTicketPendingOpenCodeQuestions>>> = []
   const timers: Record<string, AiQuestionTimerState> = {}
   const errors: Array<{ ticketId: string; message: string }> = []
 
-  for (const ticketId of listNonTerminalTicketRefs()) {
-    try {
-      const ticketQuestions = await getTicketPendingOpenCodeQuestions(ticketId)
-      if (ticketQuestions?.length) {
-        questions.push(...ticketQuestions)
-        const timer = getTicketQuestionState(ticketId).timer
-        if (timer) timers[ticketId] = timer
+  const ticketIds = listNonTerminalTicketRefs()
+  const listed: Array<{ questions: typeof questions | null; timer: AiQuestionTimerState | null } | { error: string }> = []
+  let nextTicket = 0
+  await Promise.all(Array.from({ length: Math.min(LIST_ALL_CONCURRENCY, ticketIds.length) }, async () => {
+    while (nextTicket < ticketIds.length) {
+      const index = nextTicket++
+      const ticketId = ticketIds[index]!
+      try {
+        const ticketQuestions = await getTicketPendingOpenCodeQuestions(ticketId)
+        listed[index] = { questions: ticketQuestions, timer: getTicketQuestionState(ticketId).timer }
+      } catch (err) {
+        listed[index] = { error: getErrorMessage(err) }
       }
-    } catch (err) {
-      errors.push({ ticketId, message: getErrorMessage(err) })
+    }
+  }))
+  for (const [index, result] of listed.entries()) {
+    const ticketId = ticketIds[index]!
+    if ('error' in result) {
+      errors.push({ ticketId, message: result.error })
+    } else if (result.questions?.length) {
+      questions.push(...result.questions)
+      if (result.timer) timers[ticketId] = result.timer
     }
   }
 

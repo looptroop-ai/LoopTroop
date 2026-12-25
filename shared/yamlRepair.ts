@@ -724,6 +724,9 @@ function isValidYamlDoubleQuotedEscape(value: string, slashIndex: number): boole
   return false
 }
 
+/** `key: plain` or `- plain`: a value that opens no quote, flow collection, block scalar or node property. */
+const PLAIN_VALUE_LINE = /^\s*(?:(?:-\s+)*[A-Za-z_][\w-]*\s*:\s+|(?:-\s+)+(?![A-Za-z_][\w-]*\s*:(?:\s|$)))(?!-\s|["'[{&!|>#])\S/
+
 /**
  * Escape invalid backslash sequences inside YAML double-quoted scalars.
  *
@@ -741,7 +744,8 @@ export function repairYamlDoubleQuotedInvalidEscapes(yaml: string): string {
   let insideDoubleQuote = false
   let blockScalarBaseIndent = -1
 
-  for (const line of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex]!
     const trimmed = line.trim()
     const indent = getLineIndent(line)
 
@@ -753,6 +757,8 @@ export function repairYamlDoubleQuotedInvalidEscapes(yaml: string): string {
       blockScalarBaseIndent = -1
     }
 
+    // In a plain value (`don't`, `grep "\\d" file`) quotes and backslashes are text.
+    const quotesAreText = !insideSingleQuote && !insideDoubleQuote && PLAIN_VALUE_LINE.test(line)
     let repairedLine = ''
 
     for (let index = 0; index < line.length; index += 1) {
@@ -763,6 +769,11 @@ export function repairYamlDoubleQuotedInvalidEscapes(yaml: string): string {
           repairedLine += line.slice(index)
           break
         }
+      }
+
+      if (quotesAreText) {
+        repairedLine += char
+        continue
       }
 
       if (char === '\'' && !insideDoubleQuote) {
@@ -782,8 +793,15 @@ export function repairYamlDoubleQuotedInvalidEscapes(yaml: string): string {
         continue
       }
 
-      if (char === '\\' && insideDoubleQuote && !isValidYamlDoubleQuotedEscape(line, index)) {
-        repairedLine += '\\\\'
+      if (char === '\\' && insideDoubleQuote) {
+        if (!isValidYamlDoubleQuotedEscape(line, index)) {
+          repairedLine += '\\\\'
+          continue
+        }
+        // Consume the escaped character too, or the second half of `\\\\` is read as
+        // a new escape and `"\\\\d"` gains a third backslash.
+        index += 1
+        repairedLine += `\\${line[index] ?? ''}`
         continue
       }
 
@@ -791,6 +809,14 @@ export function repairYamlDoubleQuotedInvalidEscapes(yaml: string): string {
     }
 
     result.push(repairedLine)
+
+    // A quote left open before the next entry was never closed. Reading on would
+    // take the following values, block scalars included, for quoted text.
+    if ((insideSingleQuote || insideDoubleQuote)
+      && looksLikeYamlStructuralLine(findNextSignificantLine(lines, lineIndex + 1) ?? '', indent)) {
+      insideSingleQuote = false
+      insideDoubleQuote = false
+    }
 
     if (!insideSingleQuote && !insideDoubleQuote) {
       if (isBlockScalarHeaderLine(repairedLine)) {
@@ -827,6 +853,11 @@ export function repairYamlDoubleQuotedScalarInnerQuotes(yaml: string): string {
 
     const afterClosing = value.slice(closingQuoteIndex + 1)
     if (!/^\s*(?:#.*)?$/.test(afterClosing)) return null
+
+    // `"a" | "b"` and `"Foo" maps to "Bar"` open and close two fragments. Their outer
+    // quotes are text, which the fragment and union repairs keep.
+    if (/^"(?:[^"\\]|\\.)*[^\s"\\]"\s/.test(value) && /\s"[^\s"](?:[^"\\]|\\.)*$/.test(value.slice(0, closingQuoteIndex))) return null
+    if (YAML_UNION_SCALAR_PATTERN.test(value.slice(0, closingQuoteIndex + 1))) return null
 
     const body = value.slice(1, closingQuoteIndex)
     let repairedBody = ''
@@ -1512,7 +1543,9 @@ export function repairYamlFreeTextScalars(yaml: string): string {
       continue
     }
 
-    const prefix = freeTextMatch[1]!
+    // With only trailing spaces after the colon, the pattern gives one of them to
+    // the value, leaving a prefix that would emit `free_text:""`.
+    const prefix = freeTextMatch[1]!.endsWith(':') ? `${freeTextMatch[1]!} ` : freeTextMatch[1]!
     const value = freeTextMatch[2]!
     const blockScalarValueMatch = value.match(BLOCK_SCALAR_VALUE_PATTERN)
     if (blockScalarValueMatch?.[1]) {
@@ -1557,6 +1590,11 @@ export function repairYamlFreeTextScalars(yaml: string): string {
     // comment as part of the answer, and made this path disagree with every
     // document that parses without repair, where js-yaml drops the comment.
     const { value: scalarValue, comment } = splitYamlValueAndComment(value)
+    // An empty or explicit YAML null means no answer; quoting it would invent the text "null".
+    if (/^(?:~|null|Null|NULL)?$/.test(scalarValue)) {
+      result.push(line)
+      continue
+    }
     result.push(`${prefix}${JSON.stringify(scalarValue)}${comment ? ` ${comment}` : ''}`)
   }
 
@@ -2249,9 +2287,13 @@ export function stripCodeFences(content: string): string {
   const trimmed = content.trim()
   const openMatch = trimmed.match(/^```(?:yaml|yml|jsonl|json)?\s*\n/i)
   if (!openMatch) return content
-  const closeMatch = trimmed.match(/\n\s*```\s*$/)
-  if (!closeMatch) return content
-  return trimmed.slice(openMatch[0].length, closeMatch.index!)
+  // `trimmed` ends at the fence. An unanchored `\n\s*` is quadratic on blank runs.
+  if (!trimmed.endsWith('```')) return content
+  const beforeFence = trimmed.slice(0, -3)
+  const bodyEnd = beforeFence.trimEnd().length
+  const closeOffset = beforeFence.slice(bodyEnd).indexOf('\n')
+  if (closeOffset < 0) return content
+  return trimmed.slice(openMatch[0].length, bodyEnd + closeOffset)
 }
 
 /**
@@ -2597,6 +2639,7 @@ function collectInlineKeyMatches(text: string): Array<{
     sequenceMarkerStart?: number
   }> = []
   let quote: '"' | '\'' | null = null
+  let insideComment = false
 
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index]!
@@ -2620,6 +2663,7 @@ function collectInlineKeyMatches(text: string): Array<{
       continue
     }
 
+    if (char === '#' && (index === 0 || /\s/.test(text[index - 1]!))) insideComment = true
     if (!isInlineKeyStart(text, index)) continue
 
     let cursor = index + 1
@@ -2634,6 +2678,8 @@ function collectInlineKeyMatches(text: string): Array<{
     if (text[colonCursor] !== ':') continue
     const afterColon = text[colonCursor + 1]
     if (afterColon !== undefined && !/\s/.test(afterColon)) continue
+    // `questions: # note: two` holds one key and a comment, not two keys.
+    if (insideComment) return []
 
     let valueStart = colonCursor + 1
     while (valueStart < text.length && /\s/.test(text[valueStart]!)) {
@@ -2881,7 +2927,8 @@ export function repairYamlPlainScalarColons(yaml: string): string {
   const SAFE_VALUE_START = /^["'[{>|&*!#]/
   let blockScalarBaseIndent = -1
 
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!
     const trimmed = line.trim()
 
     // Blank / comment lines pass through
@@ -2953,7 +3000,10 @@ export function repairYamlPlainScalarColons(yaml: string): string {
         continue
       }
 
+      // A bare `- options:` is a mapping too when a deeper line holds its value.
       const looksLikeListItemMapping = /^[A-Za-z_][\w_-]*\s*:\s+/.test(value)
+        || (/^[A-Za-z_][\w_-]*\s*:$/.test(value)
+          && getLineIndent(findNextSignificantLine(lines, index + 1) ?? '') > getLineIndent(line))
 
       if (SAFE_VALUE_START.test(value)) {
         result.push(line)

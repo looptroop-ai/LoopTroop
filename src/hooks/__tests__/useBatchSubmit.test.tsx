@@ -263,6 +263,16 @@ describe('useBatchSubmit draft restore', () => {
       } }))
     })
 
+    it('does not overwrite it when the page stays open after its leave-time save was refused', async () => {
+      const view = await renderIntoConflict('1:T-conflict-stay')
+      type(view, 'mine')
+      act(() => { window.dispatchEvent(new Event('beforeunload')) })
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+      type(view, 'mine, continued')
+      await settle()
+      expect(view.row.data).toEqual(otherTab)
+    })
+
     it('does not overwrite it on the next keystroke, and keeps the typed answer on screen', async () => {
       const view = await renderIntoConflict('1:T-conflict-type')
       type(view, 'mine')

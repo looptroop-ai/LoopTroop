@@ -7,6 +7,7 @@ import {
   useApprovalDraftRestore,
   useApprovalEditMode,
   useDebouncedApprovalUiState,
+  UI_STATE_FLUSH_ERROR_EVENT,
 } from '../approvalHooks'
 import { createTestQueryClient } from '@/test/renderHelpers'
 
@@ -144,6 +145,18 @@ describe('useDebouncedApprovalUiState', () => {
       act(() => { window.dispatchEvent(new Event('pagehide')) })
       hook.unmount()
       expect(fetchSpy).not.toHaveBeenCalled()
+    })
+
+    it('does not overwrite it when the page stays open after its leave-time save was refused', async () => {
+      const saveUiState = vi.fn().mockResolvedValue({ conflict: false })
+      const { result, rerender } = renderHook((props: HarnessProps) => useHarness(props), { initialProps: { snapshot: { value: 'mine' }, saveUiState } })
+      act(() => {
+        window.dispatchEvent(new CustomEvent(UI_STATE_FLUSH_ERROR_EVENT, { detail: { ticketId: '1:T-42', scope: 'approval_prd', conflict: true } }))
+      })
+      expect(result.current.autosave.state).toBe('conflict')
+      rerender({ snapshot: { value: 'mine, continued' }, saveUiState })
+      await advance()
+      expect(saveUiState).not.toHaveBeenCalled()
     })
 
     it('saves again once the conflict is cleared', async () => {

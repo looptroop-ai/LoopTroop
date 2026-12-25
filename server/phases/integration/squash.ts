@@ -33,21 +33,22 @@ function preRewriteRef(operation: RewriteOperation, mergeBase: string): string {
  * Call it before anything reads or changes the worktree: until then HEAD is the
  * merge base and the ticket's work looks as if it never happened.
  */
-export async function recoverInterruptedRewrite(worktreePath: string, operation: RewriteOperation): Promise<boolean> {
+export async function recoverInterruptedRewrite(worktreePath: string): Promise<boolean> {
   const runGit = (args: string[]) => runSquashGit(worktreePath, args)
   const refs = (await runGit(['for-each-ref', '--format=%(refname)', `${PRE_REWRITE_REF_ROOT}/`])).split('\n').filter(Boolean)
   if (refs.length === 0) return false
 
-  const current = preRewriteRef(operation, await runGit(['rev-parse', 'HEAD']))
-  const recovered = refs.includes(current)
-  if (recovered) {
+  // Either one: a ticket can come back to the squash after its filter was cut short. The filter runs last.
+  const head = await runGit(['rev-parse', 'HEAD'])
+  const operation = (['filter', 'squash'] as const).find((candidate) => refs.includes(preRewriteRef(candidate, head)))
+  if (operation) {
     // The squash never touched the files, so only the branch and index go back.
     // The filter emptied them: `--keep` brings them back and refuses, changing
     // nothing, if that would overwrite an edit made since.
-    await runGit(['reset', operation === 'squash' ? '--mixed' : '--keep', current])
+    await runGit(['reset', operation === 'squash' ? '--mixed' : '--keep', preRewriteRef(operation, head)])
   }
   for (const ref of refs) await runGit(['update-ref', '-d', ref])
-  return recovered
+  return operation !== undefined
 }
 
 /**
@@ -138,7 +139,7 @@ export async function prepareSquashCandidate(
   const runGit = (args: string[]) => runSquashGit(worktreePath, args)
 
   try {
-    await recoverInterruptedRewrite(worktreePath, 'squash')
+    await recoverInterruptedRewrite(worktreePath)
     const baseBranchRef = resolveBaseBranchRef(worktreePath, baseBranch)
     preSquashHead = await runGit(['rev-parse', 'HEAD'])
     const mergeBase = await runGit(['merge-base', 'HEAD', baseBranchRef])
@@ -261,7 +262,7 @@ export async function rewriteCandidateCommitWithFiles(
   const runGit = (args: string[]) => runSquashGit(worktreePath, args)
 
   try {
-    await recoverInterruptedRewrite(worktreePath, 'filter')
+    await recoverInterruptedRewrite(worktreePath)
     preRewriteHead = await runGit(['rev-parse', 'HEAD'])
     const candidateFiles = excludePendingOpencodeConfig(worktreePath, uniqueCandidatePaths(worktreePath, includedFiles))
 

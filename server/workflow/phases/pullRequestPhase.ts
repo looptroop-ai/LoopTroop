@@ -1260,7 +1260,7 @@ export async function handleCreatePullRequest(
 
       throwIfAborted(signal, ticketId)
 
-      if (await recoverInterruptedRewrite(worktreePath, 'filter')) {
+      if (await recoverInterruptedRewrite(worktreePath)) {
         emitPhaseLog(ticketId, context.externalId, 'CREATING_PULL_REQUEST', 'info',
           'Restored the ticket branch after an interrupted candidate rewrite.', { source: 'system', audience: 'all' })
       }

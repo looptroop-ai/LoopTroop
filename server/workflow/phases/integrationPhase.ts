@@ -67,7 +67,7 @@ export async function handleIntegration(
   if (signal?.aborted) throw new CancelledError(ticketId)
 
   // Before anything below reads or restores files against HEAD.
-  if (await recoverInterruptedRewrite(paths.worktreePath, 'squash')) {
+  if (await recoverInterruptedRewrite(paths.worktreePath)) {
     emitPhaseLog(ticketId, context.externalId, 'INTEGRATING_CHANGES', 'info',
       'Restored the ticket branch after an interrupted squash.', { source: 'system', audience: 'all' })
   }

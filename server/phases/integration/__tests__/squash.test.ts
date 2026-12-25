@@ -610,6 +610,15 @@ describe.runIf(process.platform !== 'win32')('a rewrite cut short by the end of 
     expect(records(repoDir)).toBe('')
   }, 60_000)
 
+  it('squashes the whole ticket when the run after a cut-short filter is a squash', async () => {
+    const repoDir = repoManager.createRepo()
+    const { candidate, mergeBase } = makeFilterBranch(repoDir)
+    interruptAt('commit', filterCall(repoDir, mergeBase, candidate))
+
+    expect(await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).toMatchObject({ success: true, preSquashHead: candidate })
+    expect(git(repoDir, ['diff', '--name-status', 'main', 'HEAD']).split('\n')).toContain('A\tjunk.log')
+  }, 60_000)
+
   it.each(['README.md', 'src.ts'])('never overwrites %s when it was edited after the crash', async (file) => {
     const repoDir = repoManager.createRepo()
     const { candidate, mergeBase } = makeFilterBranch(repoDir)
@@ -638,15 +647,14 @@ describe('recoverInterruptedRewrite', () => {
     git(repoDir, ['commit', '-m', 'later work'])
     const later = git(repoDir, ['rev-parse', 'HEAD'])
     record('squash', mergeBase)
-    expect(await recoverInterruptedRewrite(repoDir, 'squash')).toBe(false)
+    expect(await recoverInterruptedRewrite(repoDir)).toBe(false)
     expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(later)
     expect(records(repoDir)).toBe('')
 
-    // Written by the other operation, or for another merge base.
+    // Written for another merge base.
     git(repoDir, ['reset', '-q', '--hard', mergeBase])
-    record('filter', mergeBase)
     record('squash', later)
-    expect(await recoverInterruptedRewrite(repoDir, 'squash')).toBe(false)
+    expect(await recoverInterruptedRewrite(repoDir)).toBe(false)
     expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(mergeBase)
     expect(records(repoDir)).toBe('')
   })
@@ -672,7 +680,7 @@ describe('recoverInterruptedRewrite', () => {
     const other = resolve(repoDir, '.looptroop-other')
     git(repoDir, ['worktree', 'add', '-q', '-b', 'other', other, mergeBase])
 
-    expect(await recoverInterruptedRewrite(other, 'squash')).toBe(false)
+    expect(await recoverInterruptedRewrite(other)).toBe(false)
     expect(git(other, ['rev-parse', 'HEAD'])).toBe(mergeBase)
     expect(records(repoDir)).not.toBe('')
   })
@@ -714,6 +722,19 @@ describe('squashing paths that changed kind', () => {
 
     expect(await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).toMatchObject({ success: true })
     expect(files(repoDir)).toHaveLength(151)
+  })
+
+  it('keeps the removal of a submodule', async () => {
+    const repoDir = repoManager.createRepo()
+    const commit = git(repoDir, ['rev-parse', 'HEAD'])
+    git(repoDir, ['update-index', '--add', '--cacheinfo', `160000,${commit},vendor/lib`])
+    git(repoDir, ['commit', '-m', 'seed'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    git(repoDir, ['rm', '-q', '--cached', 'vendor/lib'])
+    git(repoDir, ['commit', '-m', 'work'])
+
+    expect(await prepareSquashCandidate(repoDir, 'main', 'Title', BRANCH)).toMatchObject({ success: true })
+    expect(files(repoDir)).toEqual(['D\tvendor/lib'])
   })
 
   it('accepts selected files that the ticket itself added and removed again', async () => {

@@ -28,7 +28,7 @@ import {
 } from '@/hooks/useManualQA'
 import { cn } from '@/lib/utils'
 import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
-import { flushTicketUiStateSnapshot } from '@/components/workspace/approvalHooks'
+import { flushTicketUiStateSnapshot, UI_STATE_FLUSH_ERROR_EVENT } from '@/components/workspace/approvalHooks'
 import { ArtifactProcessingNotice } from '@/components/workspace/artifactViewers/ArtifactProcessingNotice'
 import { CollapsibleSection } from '@/components/workspace/artifactViewers/CollapsibleSection'
 import { useTicketArtifacts } from '@/hooks/useTicketArtifacts'
@@ -395,6 +395,17 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       window.removeEventListener('beforeunload', flush)
     }
   }, [persistDraft])
+
+  useEffect(() => {
+    const reportFlushConflict = (event: Event) => {
+      const detail = (event as CustomEvent<{ ticketId?: string; scope?: string; conflict?: boolean }>).detail
+      if (detail?.ticketId !== ticket.id || detail.scope !== scope || !detail.conflict) return
+      conflictRef.current = true
+      setSaveState('conflict')
+    }
+    window.addEventListener(UI_STATE_FLUSH_ERROR_EVENT, reportFlushConflict)
+    return () => window.removeEventListener(UI_STATE_FLUSH_ERROR_EVENT, reportFlushConflict)
+  }, [scope, ticket.id])
 
   const flushOnLeaveRef = useRef(() => {})
   useEffect(() => {

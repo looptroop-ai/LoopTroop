@@ -85,10 +85,10 @@ function isCurrentUiStateWrite(ticketId: string, scope: string, generation: numb
   return fallbackUiStateWriteGenerations.get(uiStateWriteKey(ticketId, scope)) === generation
 }
 
-function reportUiStateFlushError(ticketId: string, scope: string, message: string, writeGeneration: number): void {
+function reportUiStateFlushError(ticketId: string, scope: string, message: string, writeGeneration: number, conflict?: true): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(UI_STATE_FLUSH_ERROR_EVENT, {
-    detail: { ticketId, scope, message, writeGeneration },
+    detail: { ticketId, scope, message, writeGeneration, conflict },
   }))
 }
 
@@ -191,7 +191,10 @@ export function flushTicketUiStateSnapshot<T>(
       revision: typeof result.revision === 'number' ? result.revision : current?.revision ?? expectedRevision,
       clientRevision: typeof result.clientRevision === 'number' ? result.clientRevision : current?.clientRevision ?? expectedRevision,
     }))
-    if (result.conflict !== true) reportUiStateFlushSuccess(ticketId, scope, JSON.stringify(data), writeGeneration)
+    // An editor can still be open: a page may survive `pagehide` or a refused `beforeunload`. The answer
+    // taught it the newer revision, so without this its next save would overwrite the other draft.
+    if (result.conflict === true) reportUiStateFlushError(ticketId, scope, 'A newer draft was saved in another tab.', writeGeneration, true)
+    else reportUiStateFlushSuccess(ticketId, scope, JSON.stringify(data), writeGeneration)
   }
 
   if (typeof fetch === 'function') {
@@ -432,7 +435,7 @@ export function useDebouncedApprovalUiState<T>({
 
   useEffect(() => {
     const reportFlushError = (event: Event) => {
-      const detail = (event as CustomEvent<{ ticketId?: string; scope?: string; writeGeneration?: number }>).detail
+      const detail = (event as CustomEvent<{ ticketId?: string; scope?: string; writeGeneration?: number; conflict?: boolean }>).detail
       if (detail?.ticketId === ticketId && detail.scope === scope
         && (typeof detail.writeGeneration !== 'number' || isCurrentUiStateWrite(ticketId, scope, detail.writeGeneration))) {
         // The failed keepalive may be the only persistence attempt made by a
@@ -440,7 +443,8 @@ export function useDebouncedApprovalUiState<T>({
         // later edit or retry cannot silently treat that draft as saved.
         lastSavedSnapshotRef.current = ''
         lastFlushedSnapshotRef.current = null
-        setState('error')
+        if (detail.conflict) gateRef.current.conflict = true
+        setState(detail.conflict ? 'conflict' : 'error')
       }
     }
     window.addEventListener(UI_STATE_FLUSH_ERROR_EVENT, reportFlushError)

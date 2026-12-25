@@ -156,7 +156,7 @@ export function useBatchSubmit(ticketId: string) {
 
   useEffect(() => {
     const reportFlushError = (event: Event) => {
-      const detail = (event as CustomEvent<{ ticketId?: string; scope?: string; writeGeneration?: number }>).detail
+      const detail = (event as CustomEvent<{ ticketId?: string; scope?: string; writeGeneration?: number; conflict?: boolean }>).detail
       if (detail?.ticketId !== ticketId || detail.scope !== INTERVIEW_DRAFTS_SCOPE) return
       if (typeof detail.writeGeneration === 'number'
         && !isCurrentTicketUiStateWrite(ticketId, INTERVIEW_DRAFTS_SCOPE, detail.writeGeneration)) return
@@ -164,11 +164,12 @@ export function useBatchSubmit(ticketId: string) {
       // unmounted. Do not let a remount treat its optimistic cache entry as a
       // confirmed baseline; leave the draft available for the normal retry.
       lastSavedSnapshotRef.current = ''
-      setAutosaveState('error')
+      if (detail.conflict) enterConflict()
+      else setAutosaveState('error')
     }
     window.addEventListener(UI_STATE_FLUSH_ERROR_EVENT, reportFlushError)
     return () => window.removeEventListener(UI_STATE_FLUSH_ERROR_EVENT, reportFlushError)
-  }, [ticketId])
+  }, [enterConflict, ticketId])
 
   // Restore persisted drafts once on mount / ticket change.
   useEffect(() => {

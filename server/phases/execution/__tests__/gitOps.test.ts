@@ -395,6 +395,24 @@ describe('commitBeadChanges', () => {
     expect(status(dir)).toBe('')
   })
 
+  it('reports a deletion it cannot commit without taking other staged files along', async () => {
+    const dir = makeFreshRepo()
+    writeFileSync(join(dir, 'config'), 'x\n')
+    writeFileSync(join(dir, '.gitignore'), '*.secret\n')
+    commitAll(dir, 'seed')
+    rmSync(join(dir, 'config'))
+    mkdirSync(join(dir, 'config'))
+    writeFileSync(join(dir, 'config', 'my.secret'), 'PASSWORD')
+    writeFileSync(join(dir, 'opencode.json'), '{}')
+    execFileSync('git', ['-C', dir, 'add', 'opencode.json'])
+    const before = headSha(dir)
+
+    const result = await commitBeadChanges(dir, 'b', 'Move config', { excludePaths: ['opencode.json'] })
+
+    expect(result).toMatchObject({ committed: false, error: expect.stringContaining('opencode.json') })
+    expect(headSha(dir)).toBe(before)
+  })
+
   it.runIf(process.platform !== 'win32')('commits a directory that became a symlink and a symlink that became a directory', async () => {
     const dir = makeFreshRepo()
     mkdirSync(join(dir, 'dir'))

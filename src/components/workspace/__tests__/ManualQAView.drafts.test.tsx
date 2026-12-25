@@ -184,4 +184,20 @@ describe('Manual QA drafts shared with another tab', () => {
     expect(requests).toEqual(['saved'])
     expect(server.data).toMatchObject({ results: { 'item-1': { status: 'pass' } } })
   })
+
+  it('protects the other draft when the page stays open after its leave-time save conflicted', async () => {
+    open()
+    await settle()
+    saveFromOtherTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    act(() => { window.dispatchEvent(new Event('beforeunload')) })
+    await settle()
+    expect(screen.getByRole('button', { name: /reload latest draft/i })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fail' }))
+    await settle(DRAFT_AUTOSAVE_DEBOUNCE_MS * 2)
+
+    expect(requests).toEqual(['conflict'])
+    expect(server.data).toEqual(OTHER_TAB)
+  })
 })

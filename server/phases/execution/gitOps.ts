@@ -57,14 +57,18 @@ function inspectWorktreeEntry(worktreePath: string, file: string): WorktreeEntry
   }
 }
 
-/** The given files that are in the index as exactly that path, submodules left out. */
-export function filterIndexedFiles(worktreePath: string, files: readonly string[]): string[] {
+/** The given files that are in the index as exactly that path. */
+export function filterIndexedFiles(
+  worktreePath: string,
+  files: readonly string[],
+  { includeSubmodules = true }: { includeSubmodules?: boolean } = {},
+): string[] {
   const indexed = new Set<string>()
   for (const paths of batchPaths(files)) {
     const batch = paths.map(literalPathspec)
     const listed = runGitSyncOrThrow(worktreePath, ['ls-files', '--stage', '-z', '--', ...batch], { trimOutput: false })
     for (const record of parseGitPathListZ(listed)) {
-      if (!record.startsWith('160000 ')) indexed.add(record.slice(record.indexOf('\t') + 1))
+      if (includeSubmodules || !record.startsWith('160000 ')) indexed.add(record.slice(record.indexOf('\t') + 1))
     }
   }
   return files.filter((file) => indexed.has(file))
@@ -100,7 +104,8 @@ export async function stageFiles(worktreePath: string, files: readonly string[],
 /** Stages the deletion of replaced files that nothing added since has pushed out of the index, and returns them. */
 async function stageReplacedFiles(worktreePath: string, files: readonly string[]): Promise<string[]> {
   const replaced = files.filter((file) => inspectWorktreeEntry(worktreePath, file) === 'replaced')
-  const stale = filterIndexedFiles(worktreePath, replaced)
+  // A submodule that is not checked out is a plain directory too, and nothing replaced it.
+  const stale = filterIndexedFiles(worktreePath, replaced, { includeSubmodules: false })
   for (const batch of batchPaths(stale)) {
     await runGitMutationOrThrow(worktreePath, ['rm', '--cached', '-q', '--', ...batch.map(literalPathspec)])
   }
@@ -308,10 +313,13 @@ export async function commitBeadChanges(
       // A deletion no path can name is committed from the index as it stands,
       // which is only safe when nothing else is staged there.
       const committable = new Set(committableFiles)
-      const commitsWholeIndex = stagedByIndexOnly.some((file) => isReplacedByDirectory(worktreePath, file))
-        && listStagedFiles(worktreePath).every((file) => committable.has(file))
-      if (!commitsWholeIndex && filesToCommit.length === 0) {
-        return { keepIndex: false, value: { hasStagedChanges: false } }
+      const commitsWholeIndex = filesToCommit.length === 0
+        || stagedByIndexOnly.some((file) => isReplacedByDirectory(worktreePath, file))
+      if (commitsWholeIndex) {
+        const unrelated = listStagedFiles(worktreePath).filter((file) => !committable.has(file))
+        if (unrelated.length > 0) {
+          return { keepIndex: false, value: { error: `cannot commit a file that a directory replaced while other files are staged: ${unrelated.join(', ')}` } }
+        }
       }
       const commitPaths = commitsWholeIndex ? { args: [] } : pathspecInput(filesToCommit)
       const commitResult = await runGitMutationSafe(worktreePath, [

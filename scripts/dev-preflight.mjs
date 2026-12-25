@@ -149,4 +149,4 @@ if (result.error) {
   console.error(`[dev-preflight] Failed to start TypeScript preflight: ${result.error.message}`)
   process.exit(1)
 }
-process.exit(result.status ?? 0)
+process.exit(result.status ?? 1)

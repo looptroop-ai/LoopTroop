@@ -184,4 +184,30 @@ describe('Manual QA drafts shared with another tab', () => {
     expect(requests).toEqual(['saved'])
     expect(server.data).toMatchObject({ results: { 'item-1': { status: 'pass' } } })
   })
+
+  it('does not put back older results when a newer view saved before the submission failed', async () => {
+    let failSubmit = () => {}
+    const respond = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((url, init) => (init?.method && !String(url).endsWith('/ui-state')
+      ? new Promise((_, reject) => { failSubmit = () => reject(new Error('offline')) })
+      : respond(url, init)))
+    const view = open()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit QA' }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Fail' }))
+    view.unmount()
+
+    open()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Fail' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    await settle(DRAFT_AUTOSAVE_DEBOUNCE_MS)
+    expect(server.data).toMatchObject({ results: { 'item-1': { status: 'pass' } } })
+    failSubmit()
+    await settle()
+
+    expect(server.data).toMatchObject({ results: { 'item-1': { status: 'pass' } } })
+  })
 })

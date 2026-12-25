@@ -455,6 +455,18 @@ function cleanRecoveredQuestion(rawQuestion: string): { question: string; carryI
   return { question: normalized }
 }
 
+/** Whether the quote left open by `text` closes on the line at `start` or below it, before another field. */
+function closesBeforeNextField(text: string, lines: string[], start: number): boolean {
+  let merged = text
+  for (let index = start; index < lines.length; index += 1) {
+    const line = lines[index]!.trim()
+    if (index > start && line && looksLikeYamlBoundary(line)) return false
+    merged = `${merged} ${line}`
+    if (!hasUnclosedQuote(merged)) return true
+  }
+  return false
+}
+
 function repairInterviewCandidate(candidate: string): string {
   const repairedLines: string[] = []
   const inlineSequenceRepaired = repairYamlInlineSequenceParents(candidate)
@@ -501,10 +513,10 @@ function repairInterviewCandidate(candidate: string): string {
         if (
           /^-\s*(?:id|phase|category|section|stage|question|prompt|text|content)\s*:/i.test(nextLine)
           || /^-\s*(foundation|structure|assembly)\s*$/i.test(nextLine)
-          // Unless it closes the open quote: `stage: planning or review?"` is the question's own text.
+          // Unless the open quote closes there or below: `stage: planning or review?"` is the question's own text.
           // Right after a swallowed `id:` the pair is fused into the question, which cleanRecoveredQuestion undoes.
           || (/^(?:phase|category|section|stage)\s*:/i.test(nextLine)
-            && (hasUnclosedQuote(`${merged} ${nextLine}`)
+            && (!closesBeforeNextField(merged, rawLines, index + 1)
               || /^[a-z]+\s*:\s*["']?(?:foundation|structure|assembly)["']?\s*(?:,\s*)?(?:#.*)?$/i.test(nextLine))
             && !/\sid:\s*Q\d+$/i.test(merged))
           || nextLine.startsWith('```')

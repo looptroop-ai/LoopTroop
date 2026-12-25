@@ -18,14 +18,15 @@ export function resolveProjectTicketContainedPath(
   }
   const ticketRelative = join('.looptroop', 'worktrees', externalId, '.ticket')
   // Reads preserve the absent-artifact response; writes may create its parents.
-  const options = { allowMissingParents: true }
-  const worktree = resolveContainedPath(projectRoot, join('.looptroop', 'worktrees', externalId), options)
-  const ticketRoot = resolveContainedPath(projectRoot, ticketRelative, options)
-  if (escapesRoot(worktree, ticketRoot)) throw new ContainedPathError('Ticket directory must stay within its worktree')
   // Removal acts on the directory entry itself: resolving a final link before
   // recursive rm could delete the directory it points to, including the ticket.
   const checkedRelative = kind === 'remove' ? dirname(relativePath) : relativePath
-  const target = resolveContainedPath(projectRoot, join(ticketRelative, checkedRelative), options)
+  // One walk: its trail holds the canonical worktree (3 components) and ticket root (4).
+  const trail: string[] = []
+  const target = resolveContainedPath(projectRoot, join(ticketRelative, checkedRelative), { allowMissingParents: true, trail })
+  const worktree = trail[2]!
+  const ticketRoot = trail[3]!
+  if (escapesRoot(worktree, ticketRoot)) throw new ContainedPathError('Ticket directory must stay within its worktree')
   if (escapesRoot(ticketRoot, target)) throw new ContainedPathError('File path must stay within the ticket directory')
   if (kind === 'remove') {
     const name = basename(relativePath)

@@ -41,20 +41,22 @@ export function getExternalTargetFiles(targetFiles: unknown, worktreePath: strin
         continue
       }
       const next = `${candidate}${candidate.endsWith(sep) ? '' : sep}${part}`
-      try {
-        candidate = cachedRealpath(next, realpaths)
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (!['ENOENT', 'ENOTDIR'].includes(code ?? '')) return true
-        if (code === 'ENOENT') {
-          try {
-            if (lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) return true
-          } catch {
-            return true
-          }
+      // `candidate` is already canonical, so a component that is not a link needs one
+      // lstat; realpath would walk every ancestor of the worktree again.
+      let resolved = realpaths.get(next)
+      if (resolved === undefined) {
+        try {
+          const stats = lstatSync(next, { throwIfNoEntry: false })
+          if (!stats) return isOutsideRoot(candidate)
+          resolved = stats.isSymbolicLink() ? realpathSync(next) : next
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code === 'ENOTDIR') return isOutsideRoot(candidate)
+          return true
         }
-        return isOutsideRoot(candidate)
+        realpaths.set(next, resolved)
       }
+      candidate = resolved
     }
     return isOutsideRoot(candidate)
   })

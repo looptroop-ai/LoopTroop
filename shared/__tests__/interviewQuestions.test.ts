@@ -265,6 +265,12 @@ describe('shared interview question parsing', () => {
     ])
   })
 
+  it('keeps a custom phase that follows a question missing its closing quote', () => {
+    expect(parseInterviewQuestions([
+      'questions:', '  - id: Q01', '    question: "What is it?', '    phase: Discovery',
+    ].join('\n'))).toEqual([{ id: 'Q01', phase: 'Discovery', question: 'What is it?' }])
+  })
+
   it('does not merge the next question when items start with their phase', () => {
     expect(parseInterviewQuestions([
       'questions:',

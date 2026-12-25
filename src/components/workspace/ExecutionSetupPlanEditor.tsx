@@ -472,7 +472,7 @@ function CommandRecordEditor<T extends { id: string; command: CommandSpec; purpo
     if (!currentItem || !targetItem) return
     next[index] = targetItem
     next[target] = currentItem
-    setLayout(layout + 1)
+    setLayout((current) => current + 1)
     onChange(next)
   }
   return (
@@ -493,7 +493,7 @@ function CommandRecordEditor<T extends { id: string; command: CommandSpec; purpo
             <input aria-label={`${title} ${index + 1} id`} value={item.id} disabled={disabled} onChange={(event) => updateItem(index, { id: event.target.value } as Partial<T>)} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-xs" placeholder="Stable id" />
             <Button type="button" variant="ghost" size="sm" aria-label={`Move ${title} ${index + 1} up`} disabled={disabled || index === 0} onClick={() => move(index, -1)} className="h-7 w-7 p-0">↑</Button>
             <Button type="button" variant="ghost" size="sm" aria-label={`Move ${title} ${index + 1} down`} disabled={disabled || index === items.length - 1} onClick={() => move(index, 1)} className="h-7 w-7 p-0">↓</Button>
-            <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${title} ${index + 1}`} disabled={disabled} onClick={() => { setLayout(layout + 1); onChange(items.filter((_, itemIndex) => itemIndex !== index)) }} className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive">×</Button>
+            <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${title} ${index + 1}`} disabled={disabled} onClick={() => { setLayout((current) => current + 1); onChange(items.filter((_, itemIndex) => itemIndex !== index)) }} className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive">×</Button>
           </div>
           {extraField ? (
             <input aria-label={`${title} ${index + 1} ${extraField.label}`} value={String(item[extraField.key] ?? '')} disabled={disabled} onChange={(event) => updateItem(index, { [extraField.key]: event.target.value } as Partial<T>)} className="w-full rounded-md border border-input bg-background px-2 py-1 text-xs" placeholder={extraField.placeholder} />

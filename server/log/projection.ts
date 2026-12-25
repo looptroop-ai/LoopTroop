@@ -475,9 +475,9 @@ async function performLogProjectionCatchUp(ticketId: string) {
       statements.setCursor.run(context.localTicketId, channel, 0)
     }
     let from = start > size ? 0 : start
-    // Live appends made while an older tail is being read leave their lines to this catch-up,
-    // so read again until nothing complete is left.
-    for (;;) {
+    // Live appends made while an older tail is being read leave their lines to this catch-up, so
+    // read again. Bounded, because a busy log can keep growing; the next read takes the rest.
+    for (let pass = 0; pass < 5; pass += 1) {
       const indexedOffset = await readTailCooperatively(ticketId, channel, path, from, storage)
       statements.advanceCursor.run(context.localTicketId, channel, indexedOffset)
       if (indexedOffset <= from || !path || !existsSync(path) || statSync(path).size <= indexedOffset) break

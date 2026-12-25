@@ -422,7 +422,10 @@ function hasUnclosedQuote(value: string): boolean {
 function closeUnclosedQuote(value: string): string {
   const opener = value[0]
   if ((opener !== '"' && opener !== '\'') || !hasUnclosedQuote(value)) return value
-  return value.length > 1 && value.endsWith(opener) ? value : `${value}${opener}`
+  // An escaped quote at the end is text, not the closing quote.
+  const endsClosed = value.length > 1 && value.endsWith(opener)
+    && countUnescapedQuotes(value, opener) > countUnescapedQuotes(value.slice(0, -1), opener)
+  return endsClosed ? value : `${value}${opener}`
 }
 
 function looksLikeYamlBoundary(line: string): boolean {
@@ -496,10 +499,11 @@ function repairInterviewCandidate(candidate: string): string {
           continue
         }
         if (
-          /^-\s*id\s*:/i.test(nextLine)
+          /^-\s*(?:id|phase|category|section|stage|question|prompt|text|content)\s*:/i.test(nextLine)
           || /^-\s*(foundation|structure|assembly)\s*$/i.test(nextLine)
+          // Only a known phase name: `stage: planning or review?` can be the question's own text.
           // Right after a swallowed `id:` the pair is fused into the question, which cleanRecoveredQuestion undoes.
-          || (/^(?:phase|category|section|stage)\s*:/i.test(nextLine) && !/\sid:\s*Q\d+$/i.test(merged))
+          || (/^(?:phase|category|section|stage)\s*:\s*["']?(?:foundation|structure|assembly)["']?\s*,?\s*(?:#.*)?$/i.test(nextLine) && !/\sid:\s*Q\d+$/i.test(merged))
           || nextLine.startsWith('```')
         ) {
           break

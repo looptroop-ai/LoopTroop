@@ -37,6 +37,17 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The board and ticket pages load two to three times faster with many tickets.
 - AI answers that contain code blocks, quoted text over several lines or backslashes are read without changing their content.
 - Retries keep the model variant you selected.
+- `looptroop stop` no longer leaves setup and test commands running, and tickets that were working continue after the next start instead of showing an error.
+- Retrying two tickets of one project at the same moment no longer runs both.
+- A typing mistake in `config.json` no longer costs you the other settings in it.
+- Exporting a long AI or activity log takes about a second instead of six to eight, and its first page opens twice as fast.
+- Approving workspace inputs with many files no longer freezes the server.
+- Moving an epic or a setup command keeps it open and keeps what you were typing.
+- The board loads with more than 50 projects.
+- Renaming a file only by letter case works on macOS and Windows.
+- Long logs open without freezing the page, including the log of a single bead.
+- The setup plan you approve shows its commands instead of `[object Object]`.
+- A ticket open in two tabs no longer loses the newer draft after a refresh or reconnect.
 
 ### Performance
 
@@ -75,6 +86,13 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Startup no longer rewrites the `state.yaml` of tickets that have not changed.
 - The coding view no longer re-reads the whole diff for its artifact chips on every streamed line (up to 74 ms per line on an 8 MB diff).
 - Checking for the GitHub CLI before remote git calls no longer blocks the server.
+- AI and activity log exports choose and order their rows once and read the entries in slices (25,000 AI rows: 6.4 s to about 1 s, 25,142 activity rows: 8.4 s to 1.0-1.5 s). First pages of these views read rows and totals in one query (588 ms to about 300 ms, and 1,253 ms to about 600 ms, on a 50,000-line ticket). Older pages are as large as the first one.
+- Workspace input approval reads each checkout once per input instead of starting several Git processes per file (1,000 files: 49 s to 0.8 s).
+- Large OpenCode 2.x events are scanned once instead of again for every network chunk (15 MB in 16 KB chunks: 11.6 s to 0.1 s).
+- The assistant's project fingerprint checks each folder once per walk instead of every parent folder per file (30,000 files, first question: 10.8 s to 6.8 s).
+- Logs with more than 200 rows no longer draw every row before switching to the virtual list, and the bead log now uses that list too (5,000 rows in a test DOM: 5.9 s to about 0.1-0.2 s for the full and phase logs, 10.7 s to 0.1 s for a bead).
+- Open interview, PRD and beads drafts no longer render again for every streamed log line.
+- The command guard resolves each protected folder once per command (`rm` with 5,000 paths: 4.9 s to 0.8 s), and long runs of backslashes no longer slow it down.
 
 ### Changed
 
@@ -134,6 +152,40 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Opening a folder on Windows no longer reports a failure after Explorer opened it: Explorer exits with code 1 even on success.
 - With browser storage blocked, deleting a ticket finishes its cleanup and automatic recovery reloads the page. Both used to throw.
 - Log durations no longer read "1m 60s".
+- Stopping the server ends running setup, final-test and hook-validation commands with all their processes. Work interrupted by the stop is no longer recorded as a failure, so the ticket resumes at the next start instead of waiting in `BLOCKED_ERROR`.
+- After a crash between a bead's failure and the ticket's error, the ticket blocks with that failure instead of starting the next bead on top of the leftover changes.
+- Retry, Continue and the approvals that start coding hold the project's single execution slot from the check on, so two tickets cannot both pass it.
+- Editing the plan of a blocked ticket clears its old error message.
+- `config.json` is left alone when it cannot be read, instead of being replaced with only the install channel. A file saved with a byte order mark is accepted.
+- `looptroop logs | head` ends quietly instead of printing an `EPIPE` stack trace.
+- `npm run diagnose:stall` counts TIME-WAIT sockets on Linux; it always reported 0.
+- A second save of the same tab is no longer taken for another tab's draft, which stopped autosave or dropped the last text typed before leaving. Returning to an interview, approval pane or Manual QA no longer lets an old cached draft overwrite a newer one.
+- Manual QA results cannot be clicked before the saved draft has loaded, evidence whose upload finished after leaving the view is part of the submission, and a changed skip reason no longer shows as saved.
+- Canceling a ticket while Manual QA prepares its submission no longer creates fix beads or tickets.
+- A Beads save refused because a coverage fix is running keeps the draft and shows the reason, instead of offering to reload a file that has not changed.
+- An open title field follows a rename made in another tab until you type in it.
+- Escape in the assistant's conversation menu or rename dialog no longer closes the assistant, and a scroll made right after opening a conversation is kept.
+- Saving a prompt keeps its "Saved" note and warnings, and prompt files with Windows line endings no longer open as changed.
+- Valid interview answers are read exactly as written. Repairs used to edit lines inside quoted questions, and took `2-factor` or `10:30` at the start of a question for numbering.
+- A coverage answer for beads is found when the model quotes the current plan first, and lists such as `Conflict: long text` keep their wording.
+- A failed or canceled "Fix gaps with AI" on a PRD leaves the PRD unchanged.
+- The final-test retry prompt lists the planned commands instead of `[object Object]`.
+- Bead commits, the squash and the pull request's file filter handle renames that change only letter case. The squash keeps executable bits where Git does not track them, and signed commits no longer make a removed file count as unknown.
+- Git hooks installed as symbolic links are found.
+- Bead and pull request diffs read the same whatever prefixes the user's Git config sets, and bead diffs show non-ASCII file names.
+- A setup plan regeneration that cannot stop the running sessions, and a plan save on a ticket being canceled, answer with the reason.
+- A failed read of an OpenCode 1.x conversation is reported instead of looking like an empty one, and a refused OpenCode 2.x event stream no longer hangs.
+- The setup plan view lists the commands of each step instead of `[object Object]`.
+- Diffs count and show changed lines whose own text starts with `--` or `++`, such as SQL comments, and the line numbers after them are right.
+- Approval panes and Manual QA open after 10 seconds when the saved draft cannot be read, instead of staying locked.
+- Commentary typed for a setup plan regeneration is kept when the saved draft loads after it.
+- Bead details are current when you return to the coding view.
+- Interview answers typed before the saved ones have loaded are kept.
+- With a ticket open in two tabs, a refresh or reconnect no longer lets one tab overwrite newer interview answers, approval drafts or Manual QA results saved in the other. Unsaved text stays on screen as a conflict. Manual QA also cannot submit older results over newer ones.
+- The board shows all projects when the project it was filtered by has been deleted.
+- Arrow keys move between the options of the Git hook and folder-ignore settings.
+- A server stop ends within about ten seconds even when a command, a client or OpenCode does not react. Unfinished requests are given 3.5 seconds, and processes that are dead but not yet collected, as in a container without an init, no longer hold it up.
+- A stop during PRD or beads refinement, or while a pull request is being checked, no longer records a failed attempt.
 
 ### Security
 
@@ -141,6 +193,9 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Command logs hide user names, passwords and tokens embedded in URLs.
 - Workspace inputs refuse every spelling of the `.git`, `.looptroop` and `.ticket` folders, such as `././.git` or `.GIT`.
 - The two sign-in routes that answer before validation limit the size of a request like all other routes.
+- The command guard reads `cp` and `mv` both as the GNU tools and as their PowerShell aliases and blocks when either reading reaches a protected path. It also sees through `!`, `builtin` and `coproc`, and checks every redirection that can write: `>& file`, `<>` and the zsh forms such as `>!`.
+- Another website can no longer use up the API request limit of a signed-in browser by loading API addresses as images or frames.
+- `DELETE` requests have the same body size limit as other requests.
 
 ## 0.6.5 (2026-11-24)
 

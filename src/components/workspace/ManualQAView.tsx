@@ -277,6 +277,8 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   const decisionInFlightRef = useRef(false)
   // Saves the draft of a view that was left during a decision, for a decision that then fails.
   const saveAfterFailedDecisionRef = useRef<(() => void) | null>(null)
+  // The revision that decision was made on. Opening another round moves `latestDraftRevisionRef`.
+  const decisionRevisionRef = useRef(0)
   // The revision the results on screen are based on. A read that finds a newer one does not move it.
   const latestDraftRevisionRef = useRef(0)
   // What the round reported after a failed evidence or drift action. Only those may send it: they carry no results.
@@ -470,7 +472,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       if (decisionInFlightRef.current) {
         saveAfterFailedDecisionRef.current = () => {
           // A view opened since may have saved newer results.
-          if (getTicketUiStateRevision(ticket.id, scope) === latestDraftRevisionRef.current) save()
+          if (getTicketUiStateRevision(ticket.id, scope) === decisionRevisionRef.current) save()
         }
       }
       else if (!submit.isPending && !skip.isPending) save()
@@ -730,8 +732,10 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     const clickedEvidence = evidence
     const clickedRound = round
     decisionInFlightRef.current = true
+    decisionRevisionRef.current = latestDraftRevisionRef.current
     try {
       const saved = await persistDraft(false, clickedDraft)
+      decisionRevisionRef.current = saved.revision
       const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, withStoredEvidence(clickedDraft, clickedEvidence), saved.revision)
       await submit.mutateAsync({ ...mutationBase(resumableActionId('submit'), saved.revision), draft: canonicalDraft })
     } catch (error) {
@@ -767,8 +771,10 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     const clickedRound = round
     setDraft(skippedDraft)
     decisionInFlightRef.current = true
+    decisionRevisionRef.current = latestDraftRevisionRef.current
     try {
       const saved = await persistDraft(false, skippedDraft)
+      decisionRevisionRef.current = saved.revision
       const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, withStoredEvidence(skippedDraft, clickedEvidence), saved.revision)
       await skip.mutateAsync({ ...mutationBase(resumableActionId('skip'), saved.revision), reason: skipReason.trim() || undefined, draft: canonicalDraft })
       setSkipOpen(false)

@@ -181,6 +181,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Commentary typed for a setup plan regeneration is kept when the saved draft loads after it.
 - Bead details are current when you return to the coding view.
 - A draft kept after a failed save on leaving no longer overwrites a newer one from another tab.
+- Manual QA edits made during a submission are kept when you open another round and the submission then fails.
 - Git calls with many long paths stay under the Windows command-line limit.
 - Interview answers typed before the saved ones have loaded are kept.
 - With a ticket open in two tabs, a refresh or reconnect no longer lets one tab overwrite newer interview answers, approval drafts or Manual QA results saved in the other. Unsaved text stays on screen as a conflict. Manual QA also cannot submit older results over newer ones.

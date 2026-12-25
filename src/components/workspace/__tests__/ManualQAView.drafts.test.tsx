@@ -27,6 +27,7 @@ const round = {
   draftRevision: 0,
 } as unknown as ManualQaRound
 let currentRound = round
+let index = { activeVersion: 1, versions: [{ version: 1, status: 'waiting', artifactAvailable: true, phaseAttempt: 1 }] }
 
 vi.mock('@/hooks/useTicketArtifacts', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/useTicketArtifacts')>(),
@@ -37,11 +38,11 @@ vi.mock('@/hooks/useProfile', () => ({ useProfile: () => ({ data: undefined }) }
 vi.mock('../CollapsiblePhaseLogSection', () => ({ CollapsiblePhaseLogSection: () => null }))
 vi.mock('@/hooks/useManualQA', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/hooks/useManualQA')>(),
-  useManualQaIndex: () => ({
-    data: { activeVersion: 1, versions: [{ version: 1, status: 'waiting', artifactAvailable: true, phaseAttempt: 1 }] },
+  useManualQaIndex: () => ({ data: index, refetch: vi.fn() }),
+  useManualQaRound: (_ticketId: string, version: number) => ({
+    data: version === currentRound.version ? currentRound : { ...round, version, status: 'complete' },
     refetch: vi.fn(),
   }),
-  useManualQaRound: () => ({ data: currentRound, refetch: vi.fn() }),
 }))
 
 import { UI_STATE_READ_TIMEOUT_MS } from '../approvalHooks'
@@ -211,6 +212,36 @@ describe('Manual QA drafts shared with another tab', () => {
 
     expect(requests).toEqual(['conflict'])
     expect(server.data).toEqual(OTHER_TAB)
+  })
+
+  it('keeps the results when the user opens an older round during a submission that then fails', async () => {
+    const singleRound = index
+    index = { activeVersion: 2, versions: [{ ...index.versions[0]!, status: 'complete' }, { ...index.versions[0]!, version: 2 }] }
+    currentRound = { ...round, version: 2 }
+    let failSubmit = () => {}
+    const respond = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((url, init) => {
+      if (!init?.method && String(url).includes('v1')) return Promise.resolve(Response.json({ exists: true, data: { results: {} }, revision: 7, clientRevision: null, updatedAt: null }))
+      return init?.method && !String(url).endsWith('/ui-state')
+        ? new Promise((_, reject) => { failSubmit = () => reject(new Error('offline')) })
+        : respond(url, init)
+    })
+    try {
+      open()
+      await settle()
+      fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Submit QA' }))
+      await settle()
+      fireEvent.click(screen.getByRole('button', { name: 'Fail' }))
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: '1' } })
+      await settle()
+      failSubmit()
+      await settle()
+
+      expect(server.data).toMatchObject({ results: { 'item-1': { status: 'fail' } } })
+    } finally {
+      index = singleRound
+    }
   })
 
   it('does not put back older results when a newer view saved before the submission failed', async () => {

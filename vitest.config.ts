@@ -172,6 +172,7 @@ const serverIntegrationTests = [
   'server/phases/execution/__tests__/opencodeStepsConfig.test.ts',
   'server/phases/finalTest/__tests__/fileEffectsAudit.test.ts',
   'server/storage/__tests__/paths.test.ts',
+  'server/storage/__tests__/projectRemovalWindowsRetry.test.ts',
   // Real Git/database work and module mocks require isolated workers.
   'server/cli/__tests__/logsCommand.test.ts',
   'server/cli/__tests__/commandsCoverage.test.ts',
@@ -183,6 +184,7 @@ const serverIntegrationTests = [
   'server/routes/__tests__/tickets.manualQaContainment.test.ts',
   'server/cli/__tests__/cliUpdate.test.ts',
   'server/git/__tests__/github.test.ts',
+  'server/git/__tests__/githubRealGit.test.ts',
   'server/git/__tests__/push.test.ts',
   'server/git/__tests__/repository.test.ts',
   'server/io/__tests__/atomicIO.test.ts',
@@ -345,6 +347,8 @@ const serverIntegrationTests = [
   'tests/wireContract.test.ts',
   // These policy tests launch shell or Node child processes.
   'tests/ciGatePolicy.test.ts',
+  'tests/devPreflightHook.test.ts',
+  'tests/diagnoseRuntimeStall.test.ts',
   'tests/gitHooks.test.ts',
   'tests/thirdPartyNotices.test.ts',
   'tests/workflowPolicy.test.ts',

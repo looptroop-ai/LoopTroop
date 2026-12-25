@@ -77,6 +77,7 @@ describe('OpenCode v1 transport direct behavior', () => {
     const messages = vi.fn()
       .mockResolvedValueOnce({ data: [{ info: { id: 'message-1', role: 'assistant', time: { created: 1_700_000_000_000 } }, parts: [{ type: 'text', text: 'Hello' }] }] })
       .mockResolvedValueOnce({ data: {} })
+      .mockResolvedValueOnce({ error: {}, response: { status: 503 } })
     const client = {
       session: { create, update, get, list, messages },
     }
@@ -110,6 +111,7 @@ describe('OpenCode v1 transport direct behavior', () => {
       { id: 'message-1', role: 'assistant', content: 'Hello', timestamp: '2023-11-14T22:13:20.000Z' },
     ])
     await expect(sdk.getSessionMessages('session-1')).resolves.toEqual([])
+    await expect(sdk.getSessionMessages('session-1')).rejects.toThrow('HTTP 503')
     expect(messages).toHaveBeenCalledWith({ sessionID: 'session-1', directory: '/workspace', limit: expect.any(Number) }, expect.any(Object))
   })
 

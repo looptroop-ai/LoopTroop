@@ -1383,7 +1383,8 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
       if (connectTimeout.timedOut()) throw connectTimeout.signal.reason;
       throw error;
     }
-    connectTimeout.dispose();
+    // A refusal keeps the deadline until its body is read: that body can stall too.
+    if (response.ok || signal?.aborted) connectTimeout.dispose();
 
     if (signal?.aborted || connectTimeout.timedOut()) {
       await response.body?.cancel().catch(() => undefined);
@@ -1393,7 +1394,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
 
     if (!response.ok) {
       signal?.removeEventListener("abort", abortFromCaller);
-      throw await httpResponseError(response, true, signal);
+      throw await httpResponseError(response, true, signal).finally(connectTimeout.dispose);
     }
     if (
       !response.headers
@@ -1808,19 +1809,24 @@ async function* parseSse(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let lastCharacter = "";
+  let heldCarriageReturn = false;
   try {
     while (true) {
       const chunk = await reader.read();
-      buffer += decoder.decode(chunk.value, { stream: !chunk.done });
-      if (buffer.length > 16 * 1024 * 1024)
+      let text = decoder.decode(chunk.value, { stream: !chunk.done });
+      if (heldCarriageReturn) text = `\r${text}`;
+      if (buffer.length + text.length > 16 * 1024 * 1024)
         throw new Error("OpenCode v2 sent an event larger than 16 MiB");
-      const endsWithCarriageReturn = !chunk.done && buffer.endsWith("\r");
-      if (endsWithCarriageReturn) buffer = buffer.slice(0, -1);
-      buffer = buffer.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-      if (endsWithCarriageReturn) buffer += "\r";
-      if (chunk.done && buffer) buffer += "\n\n";
+      heldCarriageReturn = !chunk.done && text.endsWith("\r");
+      if (heldCarriageReturn) text = text.slice(0, -1);
+      text = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+      if (chunk.done && (buffer || text)) text += "\n\n";
 
-      let boundary = buffer.indexOf("\n\n");
+      // Search only the new text: touching the whole buffer on every chunk made one large event quadratic.
+      const found = (lastCharacter + text).indexOf("\n\n");
+      let boundary = found < 0 ? -1 : buffer.length - lastCharacter.length + found;
+      buffer += text;
       while (boundary >= 0) {
         const block = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 2);
@@ -1842,6 +1848,7 @@ async function* parseSse(
         boundary = buffer.indexOf("\n\n");
       }
       if (chunk.done) return;
+      lastCharacter = buffer && (text.slice(-1) || lastCharacter);
     }
   } finally {
     try {

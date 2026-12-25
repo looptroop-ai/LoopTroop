@@ -653,6 +653,141 @@ describe('getPermissionGuardRejection', () => {
   })
 
   it.each([
+    'cp -Filter *.txt a.txt .git/config',
+    'cp -Filter a.txt -Destination .git/config',
+    'cp -Path a.txt -Filter *.txt -Destination .git/config',
+    'cp -LiteralP a.txt .git/config',
+    'cp -Pat a.txt .git/config',
+    'cp -PAT a.txt .git/config',
+    'cp -Lit:a.txt .git/config',
+    'cp -Lit: a.txt .git/config',
+    'cp -l a.txt .git/config',
+    'cp -Filt:*.txt a.txt .git/config',
+    'cp -Destination:.git/config -Filter:*.txt -Path:a.txt',
+    'cp -Filter *.txt -Desti .git/config a.txt',
+    'cp a.txt .git/config -ErrorAction Stop',
+    'cp a.txt .git/config -ea Stop',
+    'Copy-Item a.txt .git/config -Exclude notes.md',
+    'Copy-Item -Force a.txt .git/config -Credential nobody',
+    'cp -rf a.txt -Lit b.txt -Destination .git/config',
+    'mv -Filter x a.txt .git/config',
+    'mv -LiteralP a.txt .git/config',
+    'mv -Pat .git/config a.txt',
+    'mv -Path a.txt,.git/config -Destination out',
+    'Move-Item a.txt .git/config -ErrorAction SilentlyContinue',
+    // The GNU reading of the same letters stays checked.
+    'cp -Lit .git file',
+    'cp -Pat .git file',
+    'cp -Filter:*.txt -Destination .git/config a.txt',
+    'cp -Rt .git a',
+    'cp -rt.git a',
+    'cp -T a .git/config',
+    'cp -St a .git/config',
+    'mv -ft .git a',
+    'ln -sfnT a .git/hooks',
+    'ln -st .git a',
+    'install -Dt .git a',
+    'install -mt a .git/config',
+  ])('checks the destination of %s in both the GNU and the PowerShell reading', (command) => {
+    expect(shell(command)).toContain('Git metadata')
+  })
+
+  it('keeps the word after `>!` as an argument, as bash does', () => {
+    expect(shell('git >! reset --hard')).toContain('discard local work')
+    expect(shell('rm >! -rf .git')).toContain('Git metadata')
+  })
+
+  it('checks thousands of targets and backslashes without rescanning them', () => {
+    const started = performance.now()
+    expect(shell(`rm ${'src/a '.repeat(3_000)}.git/config`)).toContain('Git metadata')
+    expect(shell(`echo ${'\\\\a'.repeat(100_000)}`)).toBeNull()
+    // About 0.3 s now and 10 s before; the limit leaves room for a slow machine.
+    expect(performance.now() - started).toBeLessThan(5_000)
+  })
+
+  it('checks the destination past every PowerShell parameter abbreviation, in any case', () => {
+    // Each parameter with its shortest unambiguous abbreviation length.
+    const withValue = { LiteralPath: 1, Path: 3, Filter: 2, Include: 3, Exclude: 2, Credential: 2, ErrorAction: 6,
+      WarningAction: 8, InformationAction: 12, ErrorVariable: 6, WarningVariable: 8, InformationVariable: 12,
+      OutVariable: 4, OutBuffer: 4, PipelineVariable: 2 }
+    const blocked = (command: string) => expect(shell(command), command).not.toBeNull()
+    for (const cmdlet of ['cp', 'mv', 'Copy-Item', 'Move-Item']) {
+      for (const [name, shortest] of Object.entries(withValue)) {
+        for (let length = shortest; length <= name.length; length += 1) {
+          for (const typed of [name.slice(0, length), name.slice(0, length).toLowerCase(), name.slice(0, length).toUpperCase()]) {
+            const source = name.endsWith('Path') ? '' : ' a.txt'
+            blocked(`${cmdlet} -${typed} x${source} .git/config`)
+            blocked(`${cmdlet} -${typed}:x${source} .git/config`)
+            blocked(`${cmdlet} a.txt -Destination .git/config -${typed} x`)
+            if (source) blocked(`${cmdlet} a.txt .git/config -${typed} x`)
+          }
+        }
+      }
+      for (const typed of ['Des', 'dest', 'DESTIN', 'Destination']) {
+        blocked(`${cmdlet} -${typed} .git/config -Path a.txt`)
+        blocked(`${cmdlet} -Filter x -${typed}:.git/config a.txt`)
+      }
+    }
+  })
+
+  it.each([
+    'cp -Filter *.txt a.txt out/b.txt',
+    'cp -Filter *.txt src -Destination out',
+    'cp -Path src -Filter *.txt -Destination out',
+    'cp -Pat a.txt -Destination out',
+    'cp -Lit a.txt b.txt',
+    'cp -Lit *.txt out',
+    'cp -Filter:*.txt src out',
+    'cp -Pat *.txt -Destination out',
+    'cp -LiteralP a.txt b.txt',
+    'cp a.txt b.txt -ErrorAction Stop',
+    'cp -Filter *.ts src out -Recurse',
+    'cp -t out a.txt .git/description',
+    'cp -rt out .git/description',
+    'cp -L .git/description out',
+    'cp -Rt out a',
+    'cp -T a out',
+    'mv -Filter x a.txt out',
+    'mv -v a.txt b.txt',
+    'ln -st out a',
+    'install -m 755 -t out a',
+  ])('allows %s inside the worktree', (command) => {
+    expect(shell(command)).toBeNull()
+  })
+
+  it.each([
+    'echo x >& .git/config',
+    'echo x >&.git/config',
+    'echo x 1<> .git/HEAD',
+    'exec 3<>.git/config',
+    'echo x >>& .git/config',
+    'echo x >! .git/config',
+    'echo x >>! .git/config',
+    'echo x >>| .git/config',
+    'echo x &>! .git/config',
+    'echo x >&| .git/config',
+    'echo x >&2/../.git/config',
+    'echo x >! >.git/config',
+    'echo x >!.git/config',
+    'cp a.txt .git/config >!out',
+    'echo x {fd}>.git/config',
+    '! rm -rf .git',
+    'builtin eval "rm -rf .git"',
+    'coproc rm -rf .git',
+  ])('sees the target of %s', (command) => {
+    expect(shell(command)).toContain('Git metadata')
+  })
+
+  it.each(['npm test >& out.log', 'npm test >&2', 'npm test 2>&1 | tee out.log', 'exec 3>&-', '! grep -q foo src/a.ts',
+    'npm test >& 2', 'npm test 2>&1; echo done', '& { npm test 2>&1}', 'cat < .git/HEAD', 'cat <.git/config', 'cat <&3', 'cat <<< "a > b"',
+    'exec 3<>/dev/tcp/localhost/80', 'echo x 1<> out.log', 'echo x >! out.log', 'echo x >>| out.log',
+    'cat > src/a.tsx <<EOF\nconst a = <T,>(x: T) => !x\n<>\nEOF'])(
+    'still allows %s', (command) => {
+      expect(shell(command)).toBeNull()
+    },
+  )
+
+  it.each([
     ['.', 'managed ticket worktree'],
     ['..', 'managed ticket worktree'],
     ['*', 'managed'],

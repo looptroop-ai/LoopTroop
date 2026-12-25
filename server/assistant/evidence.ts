@@ -652,19 +652,16 @@ async function projectSourceFingerprint(
     abortIfNeeded(signal)
     const relativeDirectory = pending.pop()
     if (relativeDirectory === undefined) continue
-    let directoryPath = root
-    if (relativeDirectory) {
-      try {
-        const safe = resolveSafeSourcePath(root, relativeDirectory)
-        if (!safe.stats.isDirectory()) return null
-        directoryPath = safe.path
-      } catch {
-        return null
-      }
+    let directory: { path: string; stats: BigIntStats }
+    try {
+      directory = resolveSafeSourcePath(root, relativeDirectory)
+    } catch {
+      return null
     }
+    if (!directory.stats.isDirectory()) return null
     let entries
     try {
-      entries = await readdir(directoryPath, { withFileTypes: true })
+      entries = await readdir(directory.path, { withFileTypes: true })
     } catch {
       return null
     }
@@ -677,29 +674,24 @@ async function projectSourceFingerprint(
       const child = relativeDirectory ? join(relativeDirectory, entry.name) : entry.name
       const key = child.split(sep).join('/')
       let stats: BigIntStats
-      if (entry.isSymbolicLink()) {
-        try {
-          stats = await lstat(join(directoryPath, entry.name), { bigint: true })
-        } catch {
-          return null
-        }
-        if (!stats.isSymbolicLink()) return null
-        fingerprints.push(fileFingerprint(key, stats))
-        continue
-      }
-      let safe: { path: string; stats: BigIntStats }
       try {
-        safe = resolveSafeSourcePath(root, child)
+        // The directory is checked before and after its entries, so one lstat each is enough.
+        stats = lstatSync(join(directory.path, entry.name), { bigint: true })
       } catch {
         return null
       }
-      stats = safe.stats
+      if (stats.isSymbolicLink() !== entry.isSymbolicLink()) return null
       fingerprints.push(fileFingerprint(key, stats))
       if (!stats.isDirectory()) continue
       const reason = localSourceReason(child)
       if (reason && reason !== 'unsupported_file') continue
       if (gitSelection && !gitSelection.directories.has(key)) continue
       pending.push(child)
+    }
+    try {
+      if (!sameFileIdentity(directory.stats, resolveSafeSourcePath(root, relativeDirectory).stats)) return null
+    } catch {
+      return null
     }
   }
   fingerprints.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
@@ -813,14 +805,13 @@ async function readSourceFileNoFollow(sourceRoot: string, relativePath: string, 
     const opened = fstatSync(fd, { bigint: true })
     const after = resolveSafeSourcePath(sourceRoot, relativePath)
     if (!opened.isFile() || !after.stats.isFile() || !sameFileIdentity(opened, after.stats) || opened.size > BigInt(maxBytes)) return null
-    const buffer = Buffer.alloc(maxBytes + 1)
+    const buffer = Buffer.alloc(Number(opened.size) + 1)
     let bytesRead = 0
     while (bytesRead < buffer.length) {
       const read = readSync(fd, buffer, bytesRead, buffer.length - bytesRead, bytesRead)
       if (read === 0) break
       bytesRead += read
     }
-    if (bytesRead > maxBytes) return null
     const afterRead = fstatSync(fd, { bigint: true })
     if (!sameFileIdentity(opened, afterRead) || opened.size !== afterRead.size || BigInt(bytesRead) !== opened.size) return null
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead))

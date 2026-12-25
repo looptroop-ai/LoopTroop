@@ -108,7 +108,8 @@ function getInterviewContentCandidates(content: string): string[] {
   addCandidate(candidates, seen, trimmed)
 
   for (const source of [stripped, trimmed]) {
-    const fencedMatches = source.matchAll(/```(?:yaml|yml)?\s*([\s\S]*?)\s*```/gi)
+    // addCandidate trims, so the pattern does not: `\s*` around the lazy group is cubic on blank runs.
+    const fencedMatches = source.matchAll(/```(?:yaml|yml)?([\s\S]*?)```/gi)
     for (const match of fencedMatches) {
       addCandidate(candidates, seen, stripTranscriptPrefixes(match[1] ?? ''))
       addCandidate(candidates, seen, match[1] ?? '')
@@ -410,8 +411,18 @@ function countUnescapedQuotes(value: string, quote: '"' | '\''): number {
   return count
 }
 
+/** An opening quote decides; other quote characters (`"What's next?"`) are text. */
 function hasUnclosedQuote(value: string): boolean {
+  const opener = value[0]
+  if (opener === '"' || opener === '\'') return countUnescapedQuotes(value, opener) % 2 === 1
   return countUnescapedQuotes(value, '"') % 2 === 1 || countUnescapedQuotes(value, '\'') % 2 === 1
+}
+
+/** Closes the quote a value opened. A plain scalar opened none, so its apostrophe stays text. */
+function closeUnclosedQuote(value: string): string {
+  const opener = value[0]
+  if ((opener !== '"' && opener !== '\'') || !hasUnclosedQuote(value)) return value
+  return value.length > 1 && value.endsWith(opener) ? value : `${value}${opener}`
 }
 
 function looksLikeYamlBoundary(line: string): boolean {
@@ -475,15 +486,22 @@ function repairInterviewCandidate(candidate: string): string {
       }
     }
 
-    if (/^(question|prompt|text|content)\s*:/i.test(trimmed) && hasUnclosedQuote(trimmed)) {
-      let merged = trimmed
+    const questionKey = trimmed.match(/^(?:question|prompt|text|content)\s*:\s*/i)?.[0]
+    if (questionKey && hasUnclosedQuote(trimmed.slice(questionKey.length))) {
+      let merged = trimmed.slice(questionKey.length)
       while (hasUnclosedQuote(merged) && index + 1 < rawLines.length) {
         const nextLine = rawLines[index + 1]?.trim() ?? ''
         if (!nextLine) {
           index += 1
           continue
         }
-        if (/^-\s*id\s*:/i.test(nextLine) || /^-\s*(foundation|structure|assembly)\s*$/i.test(nextLine) || nextLine.startsWith('```')) {
+        if (
+          /^-\s*id\s*:/i.test(nextLine)
+          || /^-\s*(foundation|structure|assembly)\s*$/i.test(nextLine)
+          // Right after a swallowed `id:` the pair is fused into the question, which cleanRecoveredQuestion undoes.
+          || (/^(?:phase|category|section|stage)\s*:/i.test(nextLine) && !/\sid:\s*Q\d+$/i.test(merged))
+          || nextLine.startsWith('```')
+        ) {
           break
         }
 
@@ -492,16 +510,13 @@ function repairInterviewCandidate(candidate: string): string {
       }
 
       // Close the unclosed quote if we broke at a structural boundary
-      if (hasUnclosedQuote(merged)) {
-        merged = merged + '"'
-      }
+      merged = closeUnclosedQuote(merged)
 
-      const mergedQuestion = merged.replace(/^(question|prompt|text|content)\s*:\s*/i, '')
-      const recovered = cleanRecoveredQuestion(mergedQuestion)
+      const recovered = cleanRecoveredQuestion(merged)
       if (recovered.carryId) {
         carryIdForNextItem = recovered.carryId
       }
-      line = `${line.match(/^\s*/)?.[0] ?? ''}${merged}`
+      line = `${line.match(/^\s*/)?.[0] ?? ''}${questionKey}${merged}`
     }
 
     repairedLines.push(line)
@@ -603,9 +618,7 @@ function parseLooseQuestionLines(content: string): InterviewQuestionPreview[] {
         if (!hasUnclosedQuote(rawQuestion)) break
       }
       // Close the unclosed quote if we broke at a boundary
-      if (hasUnclosedQuote(rawQuestion)) {
-        rawQuestion = rawQuestion + '"'
-      }
+      rawQuestion = closeUnclosedQuote(rawQuestion)
 
       const recovered = cleanRecoveredQuestion(rawQuestion)
       currentQuestion = recovered.question

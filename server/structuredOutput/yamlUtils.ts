@@ -47,7 +47,8 @@ export function collectStructuredCandidates(
 
   // Rescanning identical text could only find candidates `seen` already holds.
   for (const source of stripped === raw ? [raw] : [raw, stripped]) {
-    for (const match of source.matchAll(/```(?:yaml|yml|jsonl|json)?\s*([\s\S]*?)\s*```/gi)) {
+    // addCandidate trims, so the pattern does not: `\s*` around the lazy group is cubic on blank runs.
+    for (const match of source.matchAll(/```(?:yaml|yml|jsonl|json)?([\s\S]*?)```/gi)) {
       addCandidate(candidates, seen, stripTranscriptPrefixes(match[1] ?? ''))
       addCandidate(candidates, seen, match[1] ?? '')
     }
@@ -360,7 +361,7 @@ function escapeRegExp(value: string): string {
 function isExactTaggedEnvelope(rawContent: string, tag: string, candidate: string): boolean {
   const trimmed = rawContent.trim()
   const escapedTag = escapeRegExp(tag)
-  const match = trimmed.match(new RegExp(`^<${escapedTag}>\\s*([\\s\\S]*?)\\s*<\\/${escapedTag}>$`))
+  const match = trimmed.match(new RegExp(`^<${escapedTag}>([\\s\\S]*?)<\\/${escapedTag}>$`))
   if (!match) return false
 
   return (match[1] ?? '').trim() === candidate.trim()
@@ -642,7 +643,7 @@ function applyInlineRepairPipeline(candidate: string, options?: ParseYamlOrJsonC
 // The test suite hashes the complete yamlRepair/yamlUtils sources after
 // normalising this literal. Keeping only the resulting marker at runtime
 // makes cache invalidation work in bundled builds without reading source files.
-export const REPAIR_PIPELINE_VERSION = '52028b1a600133a3ed1521274c9cac6c9278fadf3e7693e83da1ccbfb8b9b728'
+export const REPAIR_PIPELINE_VERSION = 'd9273ba4dea2fe367fd52e7b2f1183de12dfed3db8ac1ee2726dc02f418c9e47'
 
 /** Parse or reuse a candidate while preserving per-call repairs and mutable result ownership. */
 export function parseYamlOrJsonCandidate(

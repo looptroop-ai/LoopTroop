@@ -538,4 +538,26 @@ describe('ExecutionSetupPlanEditor environment variables', () => {
 
     expect(latestEnv(onChange)).toEqual({ VARIABLE: 'one', VARIABLE_2: 'two', VARIABLE_3: 'three' })
   })
+
+  it.each([
+    ['step id', () => screen.getByDisplayValue('step-one')],
+    ['command id', () => screen.getByLabelText('Git Hook Validation Commands 1 id')],
+    ['workspace input path', () => screen.getByLabelText('Workspace input 1 path')],
+  ])('keeps focus while a %s is typed', (_name, getInput) => {
+    const command = { mode: 'process' as const, program: 'project', args: [], cwd: '.', env: {} }
+    const plan: ExecutionSetupPlan = {
+      ...buildPlan(),
+      workspaceInputs: [{ path: '.env', kind: 'file', sourceStatus: 'ignored', category: 'secret', reason: 'Needed.' }],
+      steps: [{ id: 'step-one', title: 'One', purpose: 'Prepare.', commands: [command], required: true, rationale: '', cautions: [] }],
+    }
+    const onChange = vi.fn()
+    const { rerender } = render(<ExecutionSetupPlanEditor plan={plan} onChange={onChange} />)
+    const input = getInput()
+    input.focus()
+    fireEvent.change(input, { target: { value: 'renamed' } })
+    rerender(<ExecutionSetupPlanEditor plan={latestPlan(onChange)} onChange={onChange} />)
+
+    expect(input).toHaveValue('renamed')
+    expect(input).toHaveFocus()
+  })
 })

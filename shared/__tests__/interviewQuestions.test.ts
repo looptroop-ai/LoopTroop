@@ -219,6 +219,44 @@ describe('shared interview question parsing', () => {
     expect(questions[0]?.question).toContain('before choosing?')
   })
 
+  it('keeps an apostrophe in an unquoted question without adding a closing quote', () => {
+    const onCandidateRepairApplied = vi.fn()
+    const content = [
+      'questions:',
+      '  - id: Q01',
+      '    phase: Foundation',
+      "    question: What's the main goal?",
+      '  - id: Q02',
+      '    phase: Structure',
+      '    question: "What\'s in scope?"',
+    ].join('\n')
+
+    expect(parseInterviewQuestions(content, { onCandidateRepairApplied }).map(({ question }) => question)).toEqual([
+      "What's the main goal?",
+      "What's in scope?",
+    ])
+    expect(onCandidateRepairApplied).not.toHaveBeenCalled()
+    expect(extractInterviewQuestionPreviews(`invalid: [wrapper\nquestion: What's the main goal?`)).toMatchObject([
+      { question: "What's the main goal?" },
+    ])
+  })
+
+  it.each(['"', "'"])('keeps the phase that follows a question missing its closing %s', (quote) => {
+    expect(parseInterviewQuestions([
+      'questions:',
+      '  - id: Q01',
+      `    question: ${quote}What is it?`,
+      '    phase: Foundation',
+    ].join('\n'))).toEqual([{ id: 'Q01', phase: 'Foundation', question: 'What is it?' }])
+  })
+
+  it('reads a long blank run after an unclosed fence in linear time', () => {
+    const start = performance.now()
+    extractInterviewQuestionPreviews(`\`\`\`${' \n'.repeat(1500)}x`)
+    // The cubic version took about 20 seconds at this size.
+    expect(performance.now() - start).toBeLessThan(5000)
+  })
+
   it('returns no previews for an empty nested question wrapper', () => {
     expect(extractInterviewQuestionPreviews(JSON.stringify({ result: { items: {} } }))).toEqual([])
   })

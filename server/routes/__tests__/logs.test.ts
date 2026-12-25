@@ -255,6 +255,59 @@ describe('ticket log projection API', () => {
     }
   })
 
+  it('recovers a line whose live indexing failed even after later lines were appended', async () => {
+    const { ticket } = createLogTestTicket()
+    const context = getTicketContext(ticket.id)
+    assert(context)
+    const query = () => queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 10 })
+    const append = (second: number, content: string) => appendLogEvent(
+      ticket.id, 'info', 'CODING', content, { timestamp: `2026-01-01T00:00:0${second}.000Z` }, 'system', 'CODING',
+    )
+    append(1, 'before')
+    await Promise.resolve()
+    expect((await query())?.entries.map(entry => entry.content)).toEqual(['before'])
+
+    const projectSqlite = getProjectDatabase(context.projectRoot).sqlite
+    projectSqlite.exec(`CREATE TEMP TRIGGER fail_one_line BEFORE INSERT ON execution_log_projection
+      WHEN NEW.entry_json LIKE '%unindexed%' BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END`)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      append(2, 'unindexed')
+      append(3, 'after')
+      await Promise.resolve()
+    } finally {
+      projectSqlite.exec('DROP TRIGGER fail_one_line')
+      warn.mockRestore()
+    }
+
+    expect((await query())?.entries.map(entry => entry.content)).toEqual(['before', 'unindexed', 'after'])
+    append(4, 'live again')
+    await Promise.resolve()
+    expect((await query())?.entries.map(entry => entry.content)).toEqual(['before', 'unindexed', 'after', 'live again'])
+  })
+
+  it('includes lines appended while a cold catch-up is reading the older tail', async () => {
+    const { ticket, paths } = createLogTestTicket()
+    const cold = Array.from({ length: 600 }, (_, index) => JSON.stringify({
+      timestamp: `2026-01-01T00:00:00.${String(index).padStart(3, '0')}Z`, type: 'info', ticketId: ticket.id,
+      phase: 'CODING', phaseAttempt: 1, status: 'CODING', source: 'system', message: `cold-${index}`,
+    })).join('\n') + '\n'
+    appendFileSync(paths.executionLogPath, cold)
+    const realStat = fsPromises.stat
+    const statSpy = vi.spyOn(fsPromises, 'stat').mockImplementationOnce(async (...args: Parameters<typeof fsPromises.stat>) => {
+      const stats = await realStat(...args)
+      appendLogEvent(ticket.id, 'info', 'CODING', 'appended live', { timestamp: '2026-01-01T00:00:05.000Z' }, 'system', 'CODING')
+      return stats
+    })
+    try {
+      const page = await queryLogPage(ticket.id, { scope: 'phase', phase: 'CODING', view: 'debug', limit: 1_000, includeTotals: true })
+      expect(page?.totalEntries).toBe(601)
+      expect(page?.entries.at(-1)?.content).toBe('appended live')
+    } finally {
+      statSpy.mockRestore()
+    }
+  })
+
   it('drops deleted logs even when the first line never reached the projection', async () => {
     const { ticket, paths } = createLogTestTicket()
     const context = getTicketContext(ticket.id)

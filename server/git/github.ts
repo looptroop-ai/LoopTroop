@@ -890,7 +890,9 @@ export function captureGitRecoveryReceipt(input: {
 
 export function ensureWorktreeClean(projectPath: string): void {
   const status = readWorktreeStatus(projectPath)
-  const hasUnexpectedUntracked = status.untrackedFiles.some((filePath) => !status.generatedNoiseFiles.includes(filePath))
+  // A set: an unignored `node_modules` is tens of thousands of paths, and searching a list for each took seconds.
+  const generatedNoise = new Set(status.generatedNoiseFiles)
+  const hasUnexpectedUntracked = status.untrackedFiles.some((filePath) => !generatedNoise.has(filePath))
   if (status.stagedFiles.length > 0 || status.unstagedFiles.length > 0 || hasUnexpectedUntracked) {
     throw new Error(`Worktree has uncommitted changes. ${formatWorktreeStatusDiagnostic(projectPath, status)}`)
   }

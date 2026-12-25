@@ -1,7 +1,7 @@
 import { createElement, useEffect } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { compareLogEntriesByTimestamp, compareTimestamps, formatLogLine, getServerLogCacheKey, mergeEntriesBatch, mergeEntry, normalizeLogRecord, normalizeStoredEntry, serverLogCache, SERVER_LOG_REFRESH_EVENT } from '@/context/logUtils'
+import { compareLogEntriesByTimestamp, compareTimestamps, formatLogLine, getServerLogCacheKey, mergeEntriesBatch, mergeEntry, normalizeLogRecord, serverLogCache, SERVER_LOG_REFRESH_EVENT } from '@/context/logUtils'
 import { LogProvider } from '@/context/LogContext'
 import { useLogActions, useLogs, useLogState } from '@/context/useLogContext'
 import { createJsonResponse } from '@/test/renderHelpers'
@@ -65,48 +65,8 @@ describe('formatLogLine', () => {
   })
 })
 
-describe('normalizeStoredEntry', () => {
-  it('restores legacy cached AI detail rows that are missing source and audience', () => {
-    const restored = normalizeStoredEntry({
-      id: 'legacy-ai-row',
-      entryId: 'legacy-ai-row',
-      line: '[MODEL] cached model output',
-      kind: 'text',
-      modelId: 'openai/gpt-5.4',
-      sessionId: 'session-1',
-      streaming: false,
-      op: 'append',
-    }, 'CODING')
-
-    expect(restored).toMatchObject({
-      source: 'model:openai/gpt-5.4',
-      audience: 'ai',
-      kind: 'text',
-      modelId: 'openai/gpt-5.4',
-      sessionId: 'session-1',
-    })
-  })
-
-  it('keeps model-attributed system milestones system-shaped', () => {
-    const restored = normalizeStoredEntry({
-      id: 'system-model-milestone',
-      entryId: 'system-model-milestone',
-      line: '[SYS] Coverage verification passed.',
-      kind: 'milestone',
-      modelId: 'openai/gpt-5.4',
-      streaming: false,
-      op: 'append',
-    }, 'VERIFYING_PRD_COVERAGE')
-
-    expect(restored).toMatchObject({
-      source: 'system',
-      audience: 'all',
-      kind: 'milestone',
-      modelId: 'openai/gpt-5.4',
-    })
-  })
-
-  it('preserves structured prompt timeout metadata from server records and cache', () => {
+describe('normalizeLogRecord', () => {
+  it('preserves structured prompt timeout metadata from server records', () => {
     const deadlineAt = '2026-05-25T10:20:00.000Z'
     const normalized = normalizeLogRecord({
       type: 'info',
@@ -125,9 +85,8 @@ describe('normalizeStoredEntry', () => {
       timeoutKind: 'ai_response',
       streaming: false,
     }, 'SCANNING_RELEVANT_FILES')
-    const restored = normalizeStoredEntry(normalized, 'SCANNING_RELEVANT_FILES')
 
-    expect(restored).toMatchObject({
+    expect(normalized).toMatchObject({
       timeoutMs: 1_200_000,
       deadlineAt,
       timeoutKind: 'ai_response',
@@ -136,7 +95,7 @@ describe('normalizeStoredEntry', () => {
     })
   })
 
-  it('preserves runtime model variants from live and restored log records', () => {
+  it('preserves runtime model variants from live log records', () => {
     const normalized = normalizeLogRecord({
       type: 'info',
       phase: 'CODING',
@@ -147,7 +106,6 @@ describe('normalizeStoredEntry', () => {
     }, 'CODING')
 
     expect(normalized.variant).toBe('high')
-    expect(normalizeStoredEntry(normalized, 'CODING').variant).toBe('high')
   })
 })
 

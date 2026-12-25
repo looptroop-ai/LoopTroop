@@ -360,8 +360,13 @@ export function queueProjectionAppend(ticketId: string, channel: PersistedLogCha
       // One ticket lookup per append: indexEntry takes the storage it would otherwise resolve again.
       const storage = ensureProjectionSchema(ticketId)
       if (!storage) return
+      const { context, statements } = storage
+      // Earlier lines are still unindexed (a failed append, a restart, a catch-up under way).
+      // Moving the cursor past them would hide them for good, so the next read indexes them all.
+      const cursor = statements.selectCursor.get(context.localTicketId, channel) as ProjectionCursor | undefined
+      if ((cursor?.indexed_offset ?? 0) < offset) return
       indexEntry(ticketId, channel, raw, offset, length, storage)
-      storage.statements.advanceCursor.run(storage.context.localTicketId, channel, offset + length)
+      statements.advanceCursor.run(context.localTicketId, channel, offset + length)
     } catch (error) {
       console.warn(`[logs] projection append deferred for ${logSafe(ticketId)}: ${logSafe(getErrorMessage(error))}`)
     }
@@ -469,9 +474,15 @@ async function performLogProjectionCatchUp(ticketId: string) {
       statements.deleteChannel.run(context.localTicketId, channel)
       statements.setCursor.run(context.localTicketId, channel, 0)
     }
-    // Resolved above with no await in between, so a second resolution would see the same state.
-    const indexedOffset = await readTailCooperatively(ticketId, channel, path, start > size ? 0 : start, storage)
-    statements.advanceCursor.run(context.localTicketId, channel, indexedOffset)
+    let from = start > size ? 0 : start
+    // Live appends made while an older tail is being read leave their lines to this catch-up,
+    // so read again until nothing complete is left.
+    for (;;) {
+      const indexedOffset = await readTailCooperatively(ticketId, channel, path, from, storage)
+      statements.advanceCursor.run(context.localTicketId, channel, indexedOffset)
+      if (indexedOffset <= from || !path || !existsSync(path) || statSync(path).size <= indexedOffset) break
+      from = indexedOffset
+    }
   }
 }
 

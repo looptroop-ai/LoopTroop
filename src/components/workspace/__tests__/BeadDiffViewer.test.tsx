@@ -9,6 +9,7 @@ import {
   parseDiffStats,
   serializeBeadCommitsDiffContent,
 } from '../diffUtils'
+import * as diffUtils from '../diffUtils'
 import { TEST } from '@/test/factories'
 
 function renderBeadDiffViewer() {
@@ -237,5 +238,24 @@ describe('BeadDiffViewer', () => {
     fireEvent.click(await screen.findByRole('button', { name: /src\/feature\.ts/i }))
 
     expect(screen.getByText(longLine)).toHaveClass('whitespace-pre-wrap', 'break-all')
+  })
+
+  it('does not diff an open file again when only its parent renders', async () => {
+    fetchSpy.mockResolvedValue(new Response(JSON.stringify({
+      captured: true,
+      diff: ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-old value', '+new value'].join('\n'),
+    }), { status: 200 }))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = () => (
+      <QueryClientProvider client={queryClient}>
+        <BeadDiffViewer ticketId={TEST.ticketId} beadId="bead-1" />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(view())
+    fireEvent.click(await screen.findByText('a.ts'))
+    const diffLines = vi.spyOn(diffUtils, 'computeLineNumbersWithWordDiff')
+    rerender(view())
+    expect(diffLines).not.toHaveBeenCalled()
+    diffLines.mockRestore()
   })
 })

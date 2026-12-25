@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ticket } from '@/hooks/useTickets'
 import type { InterviewDocument } from '@shared/interviewArtifact'
 import { makeTicket, TEST } from '@/test/factories'
-import { createJsonResponse, renderWithProviders } from '@/test/renderHelpers'
+import { createJsonResponse, createTestQueryClient, renderWithProviders } from '@/test/renderHelpers'
 import { ApprovalView } from '../ApprovalView'
 
 const mockUseInterviewQuestions = vi.fn()
@@ -2143,6 +2143,39 @@ describe('additional beads approval paths', () => {
     await waitFor(() => expect(fetchSpy.mock.calls.some(([input]) => String(input).endsWith('/beads/raw'))).toBe(true))
     expect(screen.queryByText('No beads artifact available yet.')).not.toBeInTheDocument()
     view.unmount()
+  })
+
+  it('restores a beads draft typed just before leaving when the pane is opened again', async () => {
+    const raw = '{"id":"B-1","title":"Original","status":"pending"}\n'
+    const edited = '{"id":"B-1","title":"Typed before leaving","status":"pending"}\n'
+    const contentSha256 = 'k'.repeat(64)
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/beads/raw')) {
+        return createBeadsRawResponse([{ id: 'B-1', title: 'Original', status: 'pending' }], { content: raw, contentSha256 })
+      }
+      if (url.endsWith('/ui-state') && init?.method === 'PUT') return new Promise<Response>(() => undefined)
+      if (url.endsWith('/artifacts') || url.endsWith('/attempts')) return createJsonResponse([])
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+    const ticket = makeTicket({ status: 'WAITING_BEADS_APPROVAL' })
+    const queryClient = createTestQueryClient()
+    const uiStateKey = ['ticket-ui-state', ticket.id, 'approval_beads']
+    queryClient.setQueryData(uiStateKey, {
+      scope: 'approval_beads',
+      exists: true,
+      data: { isEditMode: true, editTab: 'jsonl', jsonlDraft: raw, contentSha256 },
+      updatedAt: TEST.timestamp,
+    })
+    // The query answers from its cache first, which is what a remounted pane restores from.
+    mockUseTicketUIState.mockImplementation(() => ({ isSuccess: true, data: queryClient.getQueryData(uiStateKey) }))
+
+    const first = renderWithProviders(<ApprovalView ticket={ticket} artifactType="beads" />, { queryClient })
+    fireEvent.change(await screen.findByLabelText('YAML editor'), { target: { value: edited } })
+    first.unmount()
+
+    renderWithProviders(<ApprovalView ticket={ticket} artifactType="beads" />, { queryClient })
+    expect(await screen.findByLabelText('YAML editor')).toHaveValue(edited)
   })
 
   it('validates JSONL rows before sending a beads save', async () => {

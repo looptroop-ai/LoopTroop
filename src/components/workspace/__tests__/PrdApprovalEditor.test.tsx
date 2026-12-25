@@ -124,7 +124,6 @@ describe('PrdApprovalEditor', () => {
     fireEvent.click(secondEpicTrigger)
     fireEvent.change(epicEditor(secondEpicTrigger).getByLabelText('Epic ID'), { target: { value: 'EPIC-B' } })
     const updatedEpicTrigger = screen.getByRole('button', { name: /EPIC-B Untitled epic 0 stories/ })
-    fireEvent.click(updatedEpicTrigger)
     fireEvent.change(epicEditor(updatedEpicTrigger).getByLabelText('Title'), { target: { value: 'Second epic' } })
     const namedEpicTrigger = screen.getByRole('button', { name: /EPIC-B Second epic 0 stories/ })
     fireEvent.change(epicEditor(namedEpicTrigger).getByLabelText('Epic ID'), { target: { value: '' } })
@@ -242,5 +241,32 @@ describe('PrdApprovalEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: /EPIC-A Test epic 1 story/ }))
     expect(screen.getByLabelText('Objective')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Add User Story' })).toBeDisabled()
+  })
+
+  it('keeps the epic open and the field focused while an epic or story id is typed', () => {
+    render(<ControlledEditor initialDraft={buildPrdApprovalDraft(makePrdDocument({ epics: [] }))} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add Epic' }))
+    fireEvent.click(screen.getByRole('button', { name: /EPIC-1 Untitled epic/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add User Story' }))
+
+    for (const label of ['Epic ID', 'Story ID']) {
+      const input = screen.getByLabelText(label)
+      input.focus()
+      fireEvent.change(input, { target: { value: 'NEW' } })
+      expect(screen.getByLabelText(label)).toHaveValue('NEW')
+      expect(screen.getByLabelText(label)).toHaveFocus()
+    }
+  })
+
+  it('does not hand the open state of a removed epic to the next one', () => {
+    render(<ControlledEditor initialDraft={buildPrdApprovalDraft(makePrdDocument({ epics: [] }))} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add Epic' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Epic' }))
+    const first = screen.getByRole('button', { name: /EPIC-1 Untitled epic/ })
+    fireEvent.click(first)
+    fireEvent.click(epicEditor(first).getByRole('button', { name: 'Remove Epic' }))
+
+    expect(screen.queryByRole('button', { name: /EPIC-1 Untitled epic/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /EPIC-2 Untitled epic/ })).toHaveAttribute('aria-expanded', 'false')
   })
 })

@@ -1,3 +1,5 @@
+import { subscribe, unsubscribe } from 'node:diagnostics_channel'
+import type { Socket } from 'node:net'
 import { parseArgs } from 'node:util'
 import { APP_VERSION } from '../lib/appVersion'
 import { isSea } from '../lib/isSea'
@@ -213,7 +215,31 @@ async function finishWithUpdate(code: number, update: Promise<UpdateStatus | nul
   return code
 }
 
+/**
+ * Runs a command, then drops any connection attempt it gave up on.
+ *
+ * Aborting a `fetch` whose TCP connect never got an answer (a firewall that
+ * drops packets, or a loopback port that does not refuse) settles the promise,
+ * but the socket stays open until its own ten-second connect timeout. The
+ * command has printed everything by then and the terminal still waits for it.
+ */
 export async function main(argv: string[]): Promise<number> {
+  // These two return while the daemon keeps running in this process, and its
+  // connections are not leftovers.
+  if (argv[0] === DAEMON_ARGV || argv.includes('--foreground')) return runCli(argv)
+
+  const sockets = new Set<Socket>()
+  const track = (message: unknown): void => { sockets.add((message as { socket: Socket }).socket) }
+  subscribe('net.client.socket', track)
+  try {
+    return await runCli(argv)
+  } finally {
+    unsubscribe('net.client.socket', track)
+    for (const socket of sockets) if (socket.connecting) socket.destroy()
+  }
+}
+
+async function runCli(argv: string[]): Promise<number> {
   // Before `parseArgs`, and before anything else. Under npm this file is the
   // script Node was given; inside a single-file build it is the executable
   // itself, and in that case there is no second file to spawn — the binary has

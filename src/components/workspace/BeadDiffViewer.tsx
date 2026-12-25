@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Loader2, FileCode2, ChevronRight, ChevronDown } from 'lucide-react'
 import { parseDiffStats, parseFileDiffs, computeLineNumbersWithWordDiff, type FileDiff } from './diffUtils'
@@ -92,7 +92,8 @@ function DiffContent({ diff }: { diff: string }) {
   )
 }
 
-export function BeadDiffViewer({ ticketId, beadId }: BeadDiffViewerProps) {
+// CodingView renders again for every streamed log line; without memo each one re-diffs the open files.
+export const BeadDiffViewer = memo(function BeadDiffViewer({ ticketId, beadId }: BeadDiffViewerProps) {
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: getBeadDiffQueryKey(ticketId, beadId),
     queryFn: ({ signal }) => fetchBeadDiff(ticketId, beadId, signal),
@@ -151,4 +152,4 @@ export function BeadDiffViewer({ ticketId, beadId }: BeadDiffViewerProps) {
       </div>
     </div>
   )
-}
+})

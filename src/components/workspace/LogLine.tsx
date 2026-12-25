@@ -214,9 +214,9 @@ function renderStructuredLogLine(
         {tagText}
       </span>
       {introText}
-      {sections.map((section) => (
+      {sections.map((section, index) => (
         <span
-          key={`${section.label}-${section.content}`}
+          key={index}
           className={cn(
             'mt-2 block rounded-md border px-3 py-2 shadow-sm',
             STRUCTURED_SECTION_STYLES[section.kind].container,

@@ -221,6 +221,31 @@ describe('prepareSquashCandidate', () => {
     expect(commitMsg).toBe(`${BRANCH}: Single change`)
   })
 
+  it('squashes when the final test removed a file that an earlier bead had added', async () => {
+    const repoDir = repoManager.createRepo()
+    git(repoDir, ['checkout', '-b', BRANCH])
+    writeFileSync(resolve(repoDir, 'kept.txt'), 'kept')
+    writeFileSync(resolve(repoDir, 'dropped.txt'), 'dropped')
+    git(repoDir, ['add', 'kept.txt', 'dropped.txt'])
+    git(repoDir, ['commit', '-m', 'bead work'])
+    unlinkSync(resolve(repoDir, 'dropped.txt'))
+
+    const result = await prepareSquashCandidate(repoDir, 'main', 'Squash title', BRANCH, ['dropped.txt'])
+
+    expect(result).toMatchObject({ success: true })
+    expect(git(repoDir, ['show', '--pretty=', '--name-only', 'HEAD'])).toBe('kept.txt')
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('')
+  })
+
+  it('still fails when an explicitly selected file never existed', async () => {
+    const repoDir = repoManager.createRepo()
+    git(repoDir, ['checkout', '-b', BRANCH])
+
+    const result = await prepareSquashCandidate(repoDir, 'main', 'Squash title', BRANCH, ['missing.txt'])
+
+    expect(result.success).toBe(false)
+  })
+
   it('keeps a pending capped root config out of final candidate staging', async () => {
     const repoDir = repoManager.createRepo()
     const ticketDir = resolve(repoDir, '.ticket')

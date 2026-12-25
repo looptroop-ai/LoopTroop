@@ -173,8 +173,6 @@ const LOW_VALUE_GIT_PROBE_PATTERNS = [
   ' diff --cached --quiet',
 ] as const
 
-const AI_DETAIL_STORED_KINDS = new Set(['text', 'assistant', 'prompt', 'reasoning', 'tool', 'step', 'session', 'error'])
-
 function stringifyForLine(value: unknown, maxLen = 2000): string {
   if (typeof value === 'string') return value
   if (value == null) return ''
@@ -351,66 +349,6 @@ export function normalizeLogRecord(data: Record<string, unknown>, fallbackPhase:
     ...(timeoutKind ? { timeoutKind } : {}),
     streaming,
     op,
-  }
-}
-
-export function normalizeStoredEntry(entry: Partial<LogEntry>, fallbackStatus: string): LogEntry {
-  const rawKind = typeof entry.kind === 'string' ? entry.kind : undefined
-  const hasModelIdentity = Boolean(entry.modelId || entry.sessionId)
-  const shouldRestoreAiDetailShape = hasModelIdentity && rawKind != null && AI_DETAIL_STORED_KINDS.has(rawKind)
-  const source = String(entry.source ?? (shouldRestoreAiDetailShape ? (entry.modelId ? `model:${String(entry.modelId)}` : 'opencode') : 'system'))
-  const status = String(entry.status ?? fallbackStatus)
-  const line = String(entry.line ?? '')
-  const timestamp = entry.timestamp ? String(entry.timestamp) : undefined
-  const fingerprint = extractLogFingerprint(entry as Record<string, unknown>)
-  const timeoutMs = typeof entry.timeoutMs === 'number' && Number.isFinite(entry.timeoutMs)
-    ? entry.timeoutMs
-    : undefined
-  const deadlineAt = typeof entry.deadlineAt === 'string' && entry.deadlineAt
-    ? entry.deadlineAt
-    : undefined
-  const timeoutKind = deriveTimeoutKind(entry as Record<string, unknown>)
-  const phaseAttempt = normalizePhaseAttempt(entry.phaseAttempt)
-  const beadIteration = normalizePositiveNumber(entry.beadIteration)
-  const mirrorKey = typeof entry._logMirrorKey === 'string' ? entry._logMirrorKey : undefined
-  const mirrorOccurrence = typeof entry._logMirrorOccurrence === 'number' && Number.isSafeInteger(entry._logMirrorOccurrence)
-    ? entry._logMirrorOccurrence
-    : undefined
-  const audience = entry.audience === 'all' || entry.audience === 'ai' || entry.audience === 'debug'
-    ? entry.audience
-    : source === 'debug'
-      ? 'debug'
-      : source === 'opencode' || source.startsWith('model:')
-        ? 'ai'
-        : shouldRestoreAiDetailShape
-          ? 'ai'
-          : 'all'
-  const entryId = String(entry.entryId ?? entry.id ?? fallbackEntryId(status, source, timestamp, line))
-
-  return {
-    id: entryId,
-    ...(entry.type ? { type: entry.type } : {}),
-    entryId,
-    line,
-    source,
-    status,
-    ...(phaseAttempt !== undefined ? { phaseAttempt } : {}),
-    ...(timestamp ? { timestamp } : {}),
-    ...(fingerprint ? { fingerprint } : {}),
-    audience,
-    kind: String(rawKind ?? (audience === 'ai' ? 'text' : 'milestone')),
-    ...(entry.modelId ? { modelId: String(entry.modelId) } : {}),
-    ...(entry.variant ? { variant: String(entry.variant) } : {}),
-    ...(entry.sessionId ? { sessionId: String(entry.sessionId) } : {}),
-    ...(entry.beadId ? { beadId: String(entry.beadId) } : {}),
-    ...(beadIteration !== undefined ? { beadIteration } : {}),
-    ...(mirrorKey ? { _logMirrorKey: mirrorKey } : {}),
-    ...(mirrorOccurrence !== undefined ? { _logMirrorOccurrence: mirrorOccurrence } : {}),
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    ...(deadlineAt ? { deadlineAt } : {}),
-    ...(timeoutKind ? { timeoutKind } : {}),
-    streaming: Boolean(entry.streaming),
-    op: entry.op === 'upsert' || entry.op === 'finalize' ? entry.op : 'append',
   }
 }
 
@@ -726,13 +664,17 @@ export function clearPersistedTicketLogs(ticketId: string) {
 
   if (typeof window === 'undefined') return
 
-  const prefix = `${LOG_STORAGE_PREFIX}${ticketId}-`
-  const keysToRemove: string[] = []
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i)
-    if (key?.startsWith(prefix)) {
-      keysToRemove.push(key)
+  try {
+    const prefix = `${LOG_STORAGE_PREFIX}${ticketId}-`
+    const keysToRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key?.startsWith(prefix)) {
+        keysToRemove.push(key)
+      }
     }
+    keysToRemove.forEach(key => localStorage.removeItem(key))
+  } catch {
+    // Blocked storage must not fail the ticket deletion this cleanup follows.
   }
-  keysToRemove.forEach(key => localStorage.removeItem(key))
 }

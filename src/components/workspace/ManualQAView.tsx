@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, Download, FileUp, Link2, Loader2, RefreshCw, ShieldCheck, SkipForward, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -225,7 +226,8 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   const { data: round, isPending: roundLoading, error: roundError } = roundQuery
   const scope = version === null ? 'manual_qa_draft:none' : `manual_qa_draft:v${version}`
   const uiState = useTicketUIState<ManualQaDraft>(ticket.id, scope, version !== null)
-  const saveUiState = useSaveTicketUIState()
+  const queryClient = useQueryClient()
+  const { mutateAsync: saveUiState } = useSaveTicketUIState()
   const submit = useSubmitManualQa()
   const skip = useSkipManualQa()
   const includeDrift = useResolveManualQaDrift('include')
@@ -256,6 +258,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     revision: 0,
     confirmed: false,
   }))
+  const savedDraftRef = useRef<ManualQaDraft | null>(null)
   const latestDraftRevisionRef = useRef(0)
   const operationActionIdsRef = useRef(new Map<string, string>())
   const mutationIdentitiesRef = useRef(new Map<string, string>())
@@ -307,14 +310,15 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     setDraft(restored)
     setSkipReason(restored.skipReason ?? '')
     setDraftSourceKey(key)
-    setDirty(false)
+    // A draft flushed on leaving but not confirmed yet still has to be saved.
+    setDirty(uiState.data?.flushPending === true || uiState.data?.flushFailed === true)
     setSaveState('idle')
     setUploadedEvidence([])
     setRemovedEvidenceIds(new Set())
     setExpandedEvidenceItems(new Set())
     setOpenLinkEditors(new Set())
     setLastSavedAt(uiState.data?.updatedAt ? new Date(uiState.data.updatedAt) : null)
-  }, [draftSourceKey, round, uiState.data?.data, uiState.data?.updatedAt, uiState.isPending, version])
+  }, [draftSourceKey, round, uiState.data?.data, uiState.data?.flushFailed, uiState.data?.flushPending, uiState.data?.updatedAt, uiState.isPending, version])
 
   useEffect(() => {
     latestDraftRevisionRef.current = expectedDraftRevision
@@ -325,7 +329,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   }, [uiState.data?.updatedAt, version])
 
   const persistDraft = useCallback((keepalive = false, snapshot = draftRef.current) => {
-    if (!editable || version === null || !dirty) {
+    if (!editable || version === null || !dirty || saveState === 'conflict') {
       return saveState === 'conflict'
         ? Promise.reject(new Error('Manual QA draft conflict; reload the latest draft before continuing.'))
         : Promise.resolve({ draft: snapshot, revision: latestDraftRevisionRef.current })
@@ -334,11 +338,14 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     const current = snapshot
     const run = async () => {
       if (keepalive) {
-        flushTicketUiStateSnapshot(ticket.id, scope, current)
+        // The save this waited for may already hold the draft. Writing it again would move the
+        // revision a submission started by that save is about to send.
+        if (savedDraftRef.current !== current) flushTicketUiStateSnapshot(ticket.id, scope, current, { queryClient })
         return { draft: current, revision: latestDraftRevisionRef.current, confirmed: false }
       }
-      const saved = await saveUiState.mutateAsync({ ticketId: ticket.id, scope, data: current })
+      const saved = await saveUiState({ ticketId: ticket.id, scope, data: current })
       if (saved.conflict) throw new Error('Manual QA draft conflict')
+      savedDraftRef.current = current
       latestDraftRevisionRef.current = saved.revision
       if (saved.updatedAt) setLastSavedAt(new Date(saved.updatedAt))
       return { draft: current, revision: saved.revision, confirmed: true }
@@ -360,16 +367,17 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       confirmed: false,
     }))
     return pending
-  }, [dirty, editable, saveState, saveUiState, scope, ticket.id, version])
+  }, [dirty, editable, queryClient, saveState, saveUiState, scope, ticket.id, version])
 
   useEffect(() => {
-    if (!dirty || !editable) return
-    const timer = window.setTimeout(() => { void persistDraft() }, DRAFT_AUTOSAVE_DEBOUNCE_MS)
+    // After a conflict the retry would carry the newer revision and overwrite the other draft.
+    if (!dirty || !editable || saveState === 'conflict') return
+    const timer = window.setTimeout(() => { void persistDraft().catch(() => undefined) }, DRAFT_AUTOSAVE_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [dirty, editable, persistDraft])
+  }, [dirty, draft, editable, persistDraft, saveState])
 
   useEffect(() => {
-    const flush = () => { void persistDraft(true) }
+    const flush = () => { void persistDraft(true).catch(() => undefined) }
     window.addEventListener('pagehide', flush)
     window.addEventListener('beforeunload', flush)
     return () => {
@@ -377,6 +385,18 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       window.removeEventListener('beforeunload', flush)
     }
   }, [persistDraft])
+
+  const flushOnLeaveRef = useRef(() => {})
+  useEffect(() => {
+    flushOnLeaveRef.current = () => {
+      // A draft write now would move the revision the pending request was sent with.
+      if (submit.isPending || skip.isPending) return
+      void persistDraft(true).catch(() => undefined)
+    }
+  })
+  // Leaving the view or the round cancels the autosave timer above. Cleanups run before the
+  // effect that updates the ref, so this still saves under the scope being left.
+  useEffect(() => () => flushOnLeaveRef.current(), [scope])
 
   const updateResult = useCallback((itemId: string, patch: Partial<ManualQaItemResult>) => {
     setDraft((current) => {

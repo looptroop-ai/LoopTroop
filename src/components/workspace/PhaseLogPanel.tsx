@@ -722,6 +722,7 @@ export function PhaseLogPanel({
               shouldVirtualize && scrollParent ? (
                 <Virtuoso
                   data={virtualItems}
+                  computeItemKey={(_, item) => item.key}
                   customScrollParent={scrollParent}
                   data-testid="virtualized-log-list"
                   firstItemIndex={virtualFirstItemIndex}

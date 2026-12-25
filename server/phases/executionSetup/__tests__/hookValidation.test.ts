@@ -602,6 +602,23 @@ describe('runGitHookValidationCommands', () => {
     expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('before\n')
   })
 
+  it('reads the persisted index of a large repository without overflowing the stack', async () => {
+    const root = makeRepo()
+    writeInterruptedValidationMarker(root, {
+      indexBase64: Buffer.alloc(12 * 1024 * 1024, 7).toString('base64'),
+    })
+
+    const refused = await runGitHookValidationCommands({
+      commands: [],
+      worktreePath: root,
+      stopOnFirstFailure: true,
+      protectWorktree: false,
+      auditFileMutation: false,
+      nextTimeoutMs: () => 30_000,
+    })
+    expect(refused.recoveryFailure).toMatch(/valid Git index/)
+  })
+
   it.each([
     ['incomplete padding', 'A', /persisted index is not valid base64/],
     ['noncanonical bytes', 'AB==', /persisted index is not canonical base64/],

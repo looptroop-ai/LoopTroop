@@ -7,13 +7,6 @@ export interface BeadChecks {
   qualitative: string
 }
 
-export interface BeadCompletionMarker {
-  bead_id: string
-  status: 'done' | 'error'
-  checks: BeadChecks
-  reason?: string
-}
-
 export const BEAD_STATUS_MARKER = openTag(PROTOCOL_TAGS.BEAD_STATUS)
 export const BEAD_STATUS_END = closeTag(PROTOCOL_TAGS.BEAD_STATUS)
 export const REQUIRED_GATES: (keyof BeadChecks)[] = ['tests', 'lint', 'typecheck', 'qualitative']

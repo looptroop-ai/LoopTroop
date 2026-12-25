@@ -8,18 +8,8 @@ function scopeQuery(scope: AssistantScope): string {
   return params ? `?${params}` : ''
 }
 
-function sessionListQuery(scope: AssistantScope): string {
-  return scope.ticketId ? scopeQuery(scope) : '?scope=dashboard'
-}
-
 function scopeBody(scope: AssistantScope) {
   return scope.ticketId ? { ticketId: scope.ticketId } : {}
-}
-
-export async function fetchAssistantSessions(scope: AssistantScope, signal: AbortSignal): Promise<AssistantSessionSummary[]> {
-  const response = await fetch(`/api/chat/sessions${sessionListQuery(scope)}`, { signal })
-  await throwIfNotOk(response, 'Failed to load assistant conversations')
-  return await response.json() as AssistantSessionSummary[]
 }
 
 export async function fetchAssistantHistory(signal: AbortSignal): Promise<AssistantSessionSummary[]> {

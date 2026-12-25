@@ -217,6 +217,7 @@ describe('formatStreamEventDuration', () => {
     [59_999, '60.0s'],
     [60_000, '1m 0s'],
     [90_000, '1m 30s'],
+    [119_600, '2m 0s'],
     [3_600_000, '60m 0s'],
   ])('renders %ims as %s', (input, expected) => {
     expect(formatStreamEventDuration(input)).toBe(expected)

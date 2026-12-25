@@ -485,7 +485,7 @@ function CommandRecordEditor<T extends { id: string; command: CommandSpec; purpo
       </div>
       {items.length === 0 ? <div className="rounded border border-dashed border-border p-3 text-xs text-muted-foreground">{emptyLabel}</div> : null}
       {items.map((item, index) => (
-        <div key={`${item.id}-${index}`} className="space-y-2 rounded-md border border-border bg-muted/10 p-2">
+        <div key={index} className="space-y-2 rounded-md border border-border bg-muted/10 p-2">
           <div className="flex items-center gap-1">
             <input aria-label={`${title} ${index + 1} id`} value={item.id} disabled={disabled} onChange={(event) => updateItem(index, { id: event.target.value } as Partial<T>)} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-xs" placeholder="Stable id" />
             <Button type="button" variant="ghost" size="sm" aria-label={`Move ${title} ${index + 1} up`} disabled={disabled || index === 0} onClick={() => move(index, -1)} className="h-7 w-7 p-0">↑</Button>
@@ -539,7 +539,7 @@ function WorkspaceInputEditor({
         </div>
       ) : null}
       {items.map((item, index) => (
-        <div key={`${item.path}-${index}`} className="space-y-2 rounded-md border border-border bg-muted/10 p-2">
+        <div key={index} className="space-y-2 rounded-md border border-border bg-muted/10 p-2">
           <div className="flex items-center gap-2">
             <input
               aria-label={`Workspace input ${index + 1} path`}
@@ -982,7 +982,7 @@ export function ExecutionSetupPlanEditor({ plan, disabled, onChange }: Execution
         {plan.steps.map((step, index) => {
           const expanded = expandedIndex === index
           return (
-            <div key={step.id || index} id={`execution-setup-step-${index}`} className="rounded-lg border border-border bg-background">
+            <div key={index} id={`execution-setup-step-${index}`} className="rounded-lg border border-border bg-background">
               <button
                 type="button"
                 aria-expanded={expanded}

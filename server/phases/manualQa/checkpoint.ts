@@ -27,6 +27,7 @@ import {
   restoreTrackedFinalTestLocalFilesAsync,
   type FinalTestDirtyFile,
 } from '../finalTest/fileEffectsAudit'
+import { filterStageableFiles } from '../execution/gitOps'
 import { getTicketByRef, getTicketPaths } from '../../storage/tickets'
 import { appendManualQaEvent, readManualQaText } from './storage'
 import { safeAtomicWriteWithin } from '../../io/atomicWrite'
@@ -438,9 +439,14 @@ async function commitExactFiles(worktreePath: string, files: string[], message: 
   // add` here writes the worktree's own index, and a commit that then threw
   // used to leave these paths staged for whatever committed next.
   const committed = await withGitIndexRollbackAsync(worktreePath, async () => {
-    await runGitMutationOrThrow(worktreePath, ['add', '-f', '-A', '--', ...pathspecs])
+    // A deletion that is already staged or committed has nothing left to add;
+    // the commit below still names a staged one.
+    const stageable = filterStageableFiles(worktreePath, normalizedFiles)
+    if (stageable.length > 0) {
+      await runGitMutationOrThrow(worktreePath, ['add', '-f', '-A', '--', ...stageable.map(literalPathspec)])
+    }
     const staged = parseGitPathListZ(runGitRaw(worktreePath, [
-      'diff', '--cached', '--name-only', '-z', '--', ...pathspecs,
+      'diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...pathspecs,
     ]))
     if (staged.length === 0) return { keepIndex: false, value: false }
     // `git commit` normally includes every path already staged in the worktree.
@@ -457,7 +463,7 @@ async function commitExactFiles(worktreePath: string, files: string[], message: 
       message,
       '--only',
       '--',
-      ...pathspecs,
+      ...staged.map(literalPathspec),
     ])
     return { keepIndex: true, value: true }
   })

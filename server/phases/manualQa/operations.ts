@@ -1414,14 +1414,20 @@ export async function submitManualQa(input: {
     }
   }
 
+  const beadReceiptPath = getManualQaStoragePaths(paths.ticketDir, input.version).beadCreationReceiptPath
+  // The event below is rejected if a repeated submission records it with another
+  // time, so an interrupted attempt's receipt keeps its own.
+  const previousReceipt = JSON.parse(readManualQaText(paths.ticketDir, beadReceiptPath) ?? 'null') as { actionId?: unknown; createdAt?: unknown } | null
   const beadReceipt = {
     schemaVersion: MANUAL_QA_SCHEMA_VERSION,
     actionId: operationActionId,
     version: input.version,
     beadIds: journal.fixBeadIds,
-    createdAt: new Date().toISOString(),
+    createdAt: previousReceipt?.actionId === operationActionId && typeof previousReceipt.createdAt === 'string'
+      ? previousReceipt.createdAt
+      : new Date().toISOString(),
   }
-  writeManualQaText(paths.ticketDir, getManualQaStoragePaths(paths.ticketDir, input.version).beadCreationReceiptPath, JSON.stringify(beadReceipt, null, 2))
+  writeManualQaText(paths.ticketDir, beadReceiptPath, JSON.stringify(beadReceipt, null, 2))
   persistManualQaPhaseArtifact(input.ticketId, 'manual_qa_bead_creation_receipt', beadReceipt, operationActionId)
   if (journal.fixBeadIds.length > 0) {
     appendManualQaEvent(paths.ticketDir, {

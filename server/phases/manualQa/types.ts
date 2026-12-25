@@ -281,12 +281,10 @@ export const ManualQaEventSchema = z.object({
 }).strict()
 
 export type ManualQaPrdReference = z.infer<typeof ManualQaPrdReferenceSchema>
-export type ManualQaNotApplicablePrdReference = z.infer<typeof ManualQaNotApplicablePrdReferenceSchema>
 export type ManualQaChecklistItem = z.infer<typeof ManualQaChecklistItemSchema>
 export type ManualQaChecklist = z.infer<typeof ManualQaChecklistSchema>
 export type ManualQaEvidenceRef = z.infer<typeof ManualQaEvidenceRefSchema>
 export type ManualQaImprovementDraft = z.infer<typeof ManualQaImprovementDraftSchema>
-export type ManualQaEvidenceLink = z.infer<typeof ManualQaEvidenceLinkSchema>
 export type ManualQaItemResult = z.infer<typeof ManualQaItemResultSchema>
 export type ManualQaDraft = z.infer<typeof ManualQaDraftSchema>
 export type ManualQaResults = z.infer<typeof ManualQaResultsSchema>

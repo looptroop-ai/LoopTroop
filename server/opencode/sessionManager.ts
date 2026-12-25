@@ -491,24 +491,6 @@ export function listOpenCodeSessionsForTicket(ticketId: string, states: string[]
  */
 type StoredSessionPhase = string
 
-export function reactivateOpenCodeSessionForContinuation(
-  ticketId: string,
-  phase: StoredSessionPhase,
-  sessionId: string,
-): boolean {
-  const context = getTicketContext(ticketId)
-  if (!context) return false
-  const result = context.projectDb.update(opencodeSessions)
-    .set({ state: 'active', updatedAt: new Date().toISOString() })
-    .where(and(
-      eq(opencodeSessions.ticketId, context.localTicketId),
-      eq(opencodeSessions.phase, phase),
-      eq(opencodeSessions.sessionId, sessionId),
-    ))
-    .run()
-  return result.changes > 0
-}
-
 export class SessionManager {
   constructor(private adapter: OpenCodeAdapter) {}
 

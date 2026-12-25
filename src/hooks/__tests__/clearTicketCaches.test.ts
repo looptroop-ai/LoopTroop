@@ -94,6 +94,19 @@ describe('clearTicketCaches module-scope stores', () => {
     expect(getTicketUiStateRevision(otherTicketId, 'approval_prd')).toBe(9)
   })
 
+  it('finishes the cleanup when the browser refuses access to local storage', async () => {
+    const client = new QueryClient()
+    rememberTicketUiStateRevision(ticketId, 'approval_prd', 4)
+    vi.stubGlobal('window', { dispatchEvent: vi.fn() })
+    vi.stubGlobal('localStorage', new Proxy({}, {
+      get() { throw new DOMException('Access is denied', 'SecurityError') },
+    }))
+
+    await expect(clearTicketCaches(client, ticketId)).resolves.toBeUndefined()
+
+    expect(getTicketUiStateRevision(ticketId, 'approval_prd')).toBe(0)
+  })
+
   it('matches an id nested inside an object key part', async () => {
     // Every family names the id directly today. A future
     // `['artifact', { ticketId }]` would slip past a flat comparison, which is

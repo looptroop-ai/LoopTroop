@@ -7,6 +7,7 @@ import { runGitMutationOrThrow, runGitSync } from '../../git/runCommand'
 import { parseGitStatusPorcelainZ } from '../../git/statusPorcelain'
 import { classifyWorktreePath } from '../../git/worktreeChanges'
 import { getCommandLogContext } from '../../log/commandLogger'
+import { filterStageableFiles } from '../execution/gitOps'
 import {
   FINAL_TEST_FILE_EFFECTS_AUDIT_ARTIFACT,
   type FinalTestFileEffect,
@@ -415,37 +416,19 @@ export function resolveFinalTestCandidateFiles(ticketId: string): FinalTestCandi
   }
 }
 
-export function restoreTrackedFinalTestLocalFiles(
-  worktreePath: string,
-  audit: FinalTestFileEffectsAudit | undefined,
-): string[] {
-  if (!audit) return []
-  const producedByPath = new Map(audit.producedByFinalTesting.map((file) => [file.path, file]))
-  const trackedLocalOnlyFiles = uniqueNormalizedPaths(audit.localOnlyFiles)
-    .filter((file) => producedByPath.has(file) && !producedByPath.get(file)?.untracked)
-  if (trackedLocalOnlyFiles.length === 0) return []
-
-  const result = runGitSync(worktreePath, [
-    'restore',
-    '--staged',
-    '--worktree',
-    '--',
-    ...trackedLocalOnlyFiles.map(literalPathspec),
-  ])
-  if (!result.ok) {
-    throw new Error(`Failed to restore tracked local-only final-test file(s): ${result.errorDetail}`)
-  }
-  return trackedLocalOnlyFiles
-}
-
 export async function restoreTrackedFinalTestLocalFilesAsync(
   worktreePath: string,
   audit: FinalTestFileEffectsAudit | undefined,
 ): Promise<string[]> {
   if (!audit) return []
   const producedByPath = new Map(audit.producedByFinalTesting.map((file) => [file.path, file]))
-  const trackedLocalOnlyFiles = uniqueNormalizedPaths(audit.localOnlyFiles)
+  const localOnlyFiles = uniqueNormalizedPaths(audit.localOnlyFiles)
     .filter((file) => producedByPath.has(file) && !producedByPath.get(file)?.untracked)
+  // Manual QA and integration both restore, and restoring a file HEAD does not
+  // have removes it, so the second call must not name it again.
+  const isNewFile = (file: string) => ['A', 'R', 'C'].includes(producedByPath.get(file)?.indexStatus ?? '')
+  const remainingNewFiles = new Set(filterStageableFiles(worktreePath, localOnlyFiles.filter(isNewFile)))
+  const trackedLocalOnlyFiles = localOnlyFiles.filter((file) => !isNewFile(file) || remainingNewFiles.has(file))
   if (trackedLocalOnlyFiles.length === 0) return []
 
   await runGitMutationOrThrow(worktreePath, [

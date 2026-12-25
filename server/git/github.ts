@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { getCurrentBranch, GIT_FETCH_TIMEOUT_MS } from './repository'
 import { assertSafeRefName } from './ref'
 import { EXCLUDE_LOOPTROOP_DIR, literalPathspec, REPO_SCOPE_PATHSPECS } from './pathspecs'
+import { isCaseVariantOfSameFile } from './repoScopedPath'
 import { classifyWorktreePath } from './worktreeChanges'
 import { parseGitStatusPorcelainZ } from './statusPorcelain'
 import {
@@ -691,7 +692,7 @@ export function readGitDiff(projectPath: string, fromRef: string, toRef: string)
   ], { trimOutput: false })
   const patchResult = tryGit(
     projectPath,
-    ['diff', '--no-ext-diff', '--no-color', '--unified=0', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS],
+    ['diff', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', `${fromRef}..${toRef}`, '--', ...REPO_SCOPE_PATHSPECS],
     { maxBuffer: GIT_PATCH_MAX_BUFFER_BYTES },
   )
 
@@ -953,7 +954,11 @@ function isRecoverableFromHead(projectPath: string, blocking: string, operation:
   const isDirectory = lstatSync(resolve(projectPath, blocking), { throwIfNoEntry: false })?.isDirectory() ?? false
   const tracked = readGitForCheck(projectPath, ['ls-tree', '-r', '-z', 'HEAD', '--', literalPathspec(blocking)], operation)
     .split('\0').filter(Boolean)
-  if (tracked.length === 0) return false
+  if (tracked.length === 0) {
+    // A case-insensitive disk also finds a renamed file under its old name.
+    return !isDirectory && readGitForCheck(projectPath, ['ls-files', '-z', '--', `:(icase,literal)${blocking}`], operation)
+      .split('\0').some((path) => isCaseVariantOfSameFile(projectPath, blocking, path))
+  }
   if (!isDirectory) return tracked.some((record) => record.slice(record.indexOf('\t') + 1) === blocking)
   if (tracked.some((record) => record.startsWith('160000 '))) return false
   return readGitForCheck(projectPath, ['ls-files', '--others', '-z', '--', literalPathspec(blocking)], operation) === ''

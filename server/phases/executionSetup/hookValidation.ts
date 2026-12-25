@@ -117,6 +117,12 @@ function listUntrackedPaths(worktreePath: string): Set<string> | null {
   return new Set(result.stdout.toString('utf8').split('\0').filter(Boolean))
 }
 
+/** Tracked files missing from disk. The snapshot tree leaves them out, so no fingerprint covers them. */
+function listDeletedPaths(worktreePath: string): string | null {
+  const result = runGitBinarySync(worktreePath, ['ls-files', '--deleted', '-z'])
+  return result.ok ? result.stdout.toString('base64') : null
+}
+
 /** Files whose timestamps are this close to the scan may change again without a visibly newer one. */
 const RECENT_FILE_WINDOW_MS = 3_000
 
@@ -420,6 +426,7 @@ async function snapshotWorktree(worktreePath: string): Promise<WorktreeSnapshot 
   const paths = snapshotPaths.ok ? snapshotPaths.stdout.toString('utf8').split('\0').filter(Boolean) : null
   const recentSinceMs = Date.now() - RECENT_FILE_WINDOW_MS
   const fingerprint = paths && fingerprintFiles(identity.worktreePath, paths, recentSinceMs)
+  const deletedPaths = listDeletedPaths(identity.worktreePath)
   const index = untrackedPaths ? snapshotGitIndex(worktreePath) : null
   if (!index || !untrackedPaths) {
     index?.dispose()
@@ -436,6 +443,8 @@ async function snapshotWorktree(worktreePath: string): Promise<WorktreeSnapshot 
     temporaryDirectory,
     untrackedPaths,
     filesUnchanged: () => fingerprint !== null
+      && deletedPaths !== null
+      && listDeletedPaths(identity.worktreePath) === deletedPaths
       && fingerprintFiles(identity.worktreePath, paths!, recentSinceMs) === fingerprint,
     index,
   }

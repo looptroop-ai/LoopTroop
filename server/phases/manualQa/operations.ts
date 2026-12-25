@@ -88,6 +88,8 @@ import {
 import { getErrorMessage } from '@shared/typeGuards'
 import { readPhaseRetryNote, expirePhaseRetryNote } from '../../workflow/retryNotes'
 import { isCancellationError } from '../../lib/abort'
+import { CancelledError, throwIfAborted } from '../../council/types'
+import { isTicketCancellationPending } from '../../workflow/phases/state'
 
 export interface ManualQaMutationGuard {
   actionId: string
@@ -1136,6 +1138,17 @@ export async function resumeFailedManualQaSubmission(
   expirePhaseRetryNote(ticketId, 'WAITING_MANUAL_QA')
 }
 
+/**
+ * A submission waits on the model and the provider. A ticket canceled meanwhile
+ * must not gain beads or improvement tickets; the route passes no signal, so
+ * the ticket itself is asked.
+ */
+function assertManualQaNotCanceled(ticketId: string, signal?: AbortSignal): void {
+  throwIfAborted(signal, ticketId)
+  const status = getTicketByRef(ticketId)?.status
+  if (!status || status === 'CANCELED' || isTicketCancellationPending(ticketId)) throw new CancelledError(ticketId)
+}
+
 export async function submitManualQa(input: {
   ticketId: string
   version: number
@@ -1247,6 +1260,7 @@ export async function submitManualQa(input: {
       modelId: ticket.lockedMainImplementer,
       modelVariant: ticket.lockedMainImplementerVariant,
     })
+  assertManualQaNotCanceled(input.ticketId, input.signal)
   persistManualQaModelCapabilitySnapshot(paths.ticketDir, modelCapability)
   const coverage = readManualQaCoverage(paths.ticketDir, input.version)
   if (failed.length > 0 && existingSummary?.outcome !== 'failed') {
@@ -1292,6 +1306,8 @@ export async function submitManualQa(input: {
         { version: input.version, content: candidateContent },
         operationActionId,
       )
+      // After the candidates are stored, so an interrupted run can reuse the model's work.
+      assertManualQaNotCanceled(input.ticketId, input.signal)
       fixBeads = hydrateManualQaFixBeads({
         candidates,
         groups: fixGroups,
@@ -1558,6 +1574,7 @@ export async function skipManualQa(input: {
       modelId: ticket.lockedMainImplementer,
       modelVariant: ticket.lockedMainImplementerVariant,
     })
+  assertManualQaNotCanceled(input.ticketId)
   persistManualQaModelCapabilitySnapshot(ticketDir, modelCapability)
   const summary = buildManualQaSummary({
     checklist,

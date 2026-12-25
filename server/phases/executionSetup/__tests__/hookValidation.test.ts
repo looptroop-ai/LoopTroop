@@ -605,6 +605,23 @@ describe('runGitHookValidationCommands', () => {
     expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('before\n')
   })
 
+  it('deletes again a deleted tracked file the hook writes back', async () => {
+    const root = makeRepo()
+    rmSync(join(root, 'tracked.txt'))
+
+    const run = await runGitHookValidationCommands({
+      commands: [hookCommand('regenerate', `node -e "require('fs').writeFileSync('tracked.txt', 'again')"`)],
+      worktreePath: root,
+      stopOnFirstFailure: true,
+      protectWorktree: true,
+      auditFileMutation: true,
+      nextTimeoutMs: () => 30_000,
+    })
+
+    expect(run).toMatchObject({ refused: false, restoreFailure: null })
+    expect(existsSync(join(root, 'tracked.txt'))).toBe(false)
+  })
+
   it('recovers an unchanged interrupted snapshot without rewriting LF files under autocrlf', async () => {
     const root = makeRepo()
     execFileSync('git', ['-C', root, 'config', 'core.autocrlf', 'true'])

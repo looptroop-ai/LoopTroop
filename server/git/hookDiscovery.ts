@@ -39,11 +39,21 @@ function managerHintForPath(path: string): string | undefined {
   return undefined
 }
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
 function listHookFiles(directory: string): string[] {
   if (!existsSync(directory)) return []
   try {
     return readdirSync(directory, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && !entry.name.endsWith('.sample') && STANDARD_HOOKS.has(entry.name))
+      .filter((entry) => !entry.name.endsWith('.sample') && STANDARD_HOOKS.has(entry.name)
+        // Git runs a hook through a symbolic link, the usual way to install one kept in the repository.
+        && (entry.isFile() || (entry.isSymbolicLink() && isFile(resolve(directory, entry.name)))))
       .map((entry) => resolve(directory, entry.name))
   } catch {
     return []

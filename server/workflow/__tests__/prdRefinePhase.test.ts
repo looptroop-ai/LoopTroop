@@ -9,7 +9,7 @@ import {
   parsePrdRefinedArtifact,
   validatePrdRefinementOutput,
 } from '../../phases/prd/refined'
-import { phaseIntermediate } from '../phases/state'
+import { beginRuntimeShutdown, endRuntimeShutdown, phaseIntermediate } from '../phases/state'
 import {
   TEST,
   makeInterviewYaml,
@@ -33,7 +33,8 @@ vi.mock('../../opencode/factory', () => ({
   isMockOpenCodeMode: () => false,
 }))
 
-vi.mock('../../council/refiner', () => ({
+vi.mock('../../council/refiner', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../council/refiner')>(),
   refineDraft: refineDraftMock,
 }))
 
@@ -520,6 +521,34 @@ describe('handlePrdRefine', () => {
     return { ticket, context, paths, winnerId, interviewContent, fullAnswersContent, winnerDraftContent, refinement }
   }
 
+  it('does not record a refinement cut off by a server stop as failed', async () => {
+    const { ticket, context, paths } = await createInitializedTestTicket(repoManager)
+    const winnerId = TEST.councilMembers[0]
+    const interviewContent = makeInterviewYaml({ ticket_id: ticket.externalId })
+    writeFileSync(`${paths.ticketDir}/interview.yaml`, interviewContent, 'utf-8')
+    phaseIntermediate.set(`${ticket.id}:prd`, {
+      phase: 'prd',
+      worktreePath: paths.worktreePath,
+      winnerId,
+      drafts: [{ memberId: winnerId, outcome: 'completed', content: buildPrdContent(ticket.externalId), duration: 1 }],
+      fullAnswers: [{ memberId: winnerId, outcome: 'completed', content: interviewContent, duration: 1, questionCount: 1 }],
+      memberOutcomes: { [winnerId]: 'completed' },
+      contextBuilder: () => [],
+    })
+    refineDraftMock.mockImplementationOnce(async () => {
+      beginRuntimeShutdown()
+      // The council refiner adds the attempts to every error, a cancellation included.
+      throw Object.assign(new Error('Operation cancelled'), { __loopTroopRawAttempts: [{ attempt: 1, stage: 'refine', outcome: 'rejected', rawResponse: '' }] })
+    })
+    try {
+      await expect(handlePrdRefine(ticket.id, context, vi.fn(), new AbortController().signal)).rejects.toThrow()
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(refineDraftMock).toHaveBeenCalledOnce()
+    expect(getLatestPhaseArtifact(ticket.id, 'prd_refined', 'REFINING_PRD')).toBeUndefined()
+  })
+
   it('repairs a refined required command cwd written as the absolute worktree path', async () => {
     const { ticket, context, paths } = await createInitializedTestTicket(repoManager)
     const winnerId = TEST.councilMembers[0]
@@ -847,6 +876,36 @@ describe('handlePrdRefine', () => {
       candidateVersion: 2,
       status: 'clean',
     }))
+  })
+
+  it('leaves the PRD as it was when the audit of an extra fix fails', async () => {
+    const { ticket, context, paths, winnerId } = await setupCoverageTest()
+    const coverageGap = 'Document the approval response when the retry limit is reached.'
+    insertPhaseArtifact(ticket.id, {
+      phase: 'VERIFYING_PRD_COVERAGE',
+      artifactType: 'prd_coverage',
+      content: JSON.stringify({ winnerId, status: 'gaps', gaps: [coverageGap], finalCandidateVersion: 1 }),
+    })
+    const prdBefore = readFileSync(`${paths.ticketDir}/prd.yaml`, 'utf-8')
+    const revision = {
+      session: { id: 'prd-extra-fix-revision', projectPath: paths.worktreePath },
+      response: buildValidCoverageRevisionOutput(ticket.externalId, coverageGap),
+      messages: [],
+    }
+    const fix = () => performCoverageExtraFix({ ticketId: ticket.id, context, domain: 'prd', signal: new AbortController().signal })
+
+    runOpenCodePromptMock.mockResolvedValueOnce(revision).mockRejectedValueOnce(new Error('provider went away'))
+    await expect(fix()).rejects.toThrow('provider went away')
+    expect(readFileSync(`${paths.ticketDir}/prd.yaml`, 'utf-8')).toBe(prdBefore)
+    expect(getLatestPhaseArtifact(ticket.id, 'prd_coverage_revision', 'WAITING_PRD_APPROVAL')).toBeUndefined()
+
+    runOpenCodePromptMock.mockResolvedValueOnce(revision).mockResolvedValueOnce({
+      session: { id: 'prd-extra-fix-audit', projectPath: paths.worktreePath },
+      response: ['status: clean', 'gaps: []', 'follow_up_questions: []'].join('\n'),
+      messages: [],
+    })
+    await expect(fix()).resolves.toMatchObject({ status: 'clean', changed: true, extraFixNumber: 1 })
+    expect(readFileSync(`${paths.ticketDir}/prd.yaml`, 'utf-8')).not.toBe(prdBefore)
   })
 
   it('fails PRD coverage clearly when the winner Full Answers artifact is unavailable', async () => {

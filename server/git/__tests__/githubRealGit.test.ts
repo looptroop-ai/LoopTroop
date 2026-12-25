@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { makeTempDir, pinGitLineEndings, removeTempDir } from '../../test/tempDir'
@@ -82,6 +82,29 @@ describe('rewrite protection on a real repository', () => {
     expect(checkRewrite(repo)).toThrow('Local files would be overwritten by the rewrite: swap')
   })
 
+  it('allows a case-only rename on a disk that finds the file under both names', () => {
+    const repo = createRepo('Docs/a')
+    git(repo, 'rm', '-q', '-r', 'Docs')
+    write(repo, 'docs/A')
+    commitAll(repo)
+    git(repo, 'config', 'core.ignoreCase', 'true')
+    // Stands in for the case-insensitive disk, where these are one file.
+    if (!existsSync(resolve(repo, 'Docs/a'))) {
+      mkdirSync(resolve(repo, 'Docs'))
+      linkSync(resolve(repo, 'docs/A'), resolve(repo, 'Docs/a'))
+    }
+    expect(checkRewrite(repo)).not.toThrow()
+  })
+
+  it.runIf(process.platform === 'linux')('refuses to replace an untracked file whose name differs from a tracked one only in case', () => {
+    const repo = createRepo('Notes')
+    git(repo, 'rm', '-q', 'Notes')
+    write(repo, 'NOTES')
+    commitAll(repo)
+    write(repo, 'Notes', 'local')
+    expect(checkRewrite(repo)).toThrow('Local files would be overwritten by the rewrite: Notes')
+  })
+
   it('refuses to replace a directory that contains a submodule', () => {
     const repo = createRepo('swap')
     swap(repo, () => {
@@ -141,6 +164,7 @@ describe('branches and diffs on a real repository', () => {
     const plain = readGitDiff(repo, 'main', 'ticket')
     git(repo, 'config', 'color.ui', 'always')
     git(repo, 'config', 'diff.external', 'false')
+    git(repo, 'config', 'diff.noprefix', 'true')
     expect(readGitDiff(repo, 'main', 'ticket')).toEqual(plain)
     expect(plain.patch).toContain('+added')
     expect(readFileSync(resolve(repo, 'added'), 'utf8')).toBe('added')

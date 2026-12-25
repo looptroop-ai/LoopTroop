@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { afterAll, describe, expect, it } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { createFixtureRepoManager } from '../../../test/fixtureRepo'
 import { applyOpencodeStepsConfig, restoreOpencodeStepsConfig } from '../../execution/opencodeStepsConfig'
-import { prepareSquashCandidate, recoverInterruptedRewrite, rewriteCandidateCommitWithFiles } from '../squash'
+import { filterUnknownFiles, prepareSquashCandidate, recoverInterruptedRewrite, rewriteCandidateCommitWithFiles } from '../squash'
+import { withCommandLoggingAsync } from '../../../log/commandLogger'
 import { TEST } from '../../../test/factories'
 
 const BRANCH = TEST.externalId
@@ -75,6 +76,40 @@ async function rewriteSrcOnly(repoDir: string, mergeBase: string, candidate: str
 }
 
 describe('prepareSquashCandidate', () => {
+  it('keeps an executable bit the file system cannot report', async () => {
+    const repoDir = repoManager.createRepo()
+    git(repoDir, ['config', 'core.fileMode', 'false'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    writeFileSync(resolve(repoDir, 'run.sh'), '#!/bin/sh\n')
+    git(repoDir, ['add', 'run.sh'])
+    git(repoDir, ['update-index', '--chmod=+x', 'run.sh'])
+    git(repoDir, ['commit', '-m', 'add script'])
+    // Changed since the commit, so the squash also has to take it from disk.
+    writeFileSync(resolve(repoDir, 'run.sh'), '#!/bin/sh\necho hi\n')
+
+    expect(await prepareSquashCandidate(repoDir, 'main', 'Script', BRANCH)).toMatchObject({ success: true })
+
+    expect(git(repoDir, ['ls-tree', 'HEAD', 'run.sh'])).toMatch(/^100755 /)
+    expect(git(repoDir, ['show', 'HEAD:run.sh'])).toContain('echo hi')
+  })
+
+  it.runIf(process.platform === 'linux')('keeps a case-only rename made on a case-insensitive disk', async () => {
+    const repoDir = repoManager.createRepo()
+    git(repoDir, ['config', 'core.ignoreCase', 'true'])
+    writeFileSync(resolve(repoDir, 'Notes.md'), 'notes\n')
+    git(repoDir, ['add', 'Notes.md'])
+    git(repoDir, ['commit', '-m', 'notes'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    git(repoDir, ['mv', '-f', 'Notes.md', 'NOTES.md'])
+    git(repoDir, ['commit', '-m', 'rename'])
+    // Such a disk answers to both names with the same file.
+    linkSync(resolve(repoDir, 'NOTES.md'), resolve(repoDir, 'Notes.md'))
+
+    expect(await prepareSquashCandidate(repoDir, 'main', 'Rename', BRANCH)).toMatchObject({ success: true, commitHash: expect.any(String) })
+
+    expect(git(repoDir, ['diff', '--name-status', '--no-renames', 'main', 'HEAD']).split('\n')).toEqual(['A\tNOTES.md', 'D\tNotes.md'])
+  })
+
   it.runIf(process.platform !== 'win32')('async squash keeps opaque POSIX filenames intact', async () => {
     const repoDir = repoManager.createRepo()
     git(repoDir, ['checkout', '-b', BRANCH])
@@ -821,6 +856,60 @@ describe('filtering a candidate in which paths changed kind', () => {
       ...Object.keys(before).map((path) => `D\t${path}`),
     ].sort())
     expect(git(repoDir, ['status', '--porcelain'])).toBe('')
+  })
+
+  it('knows files from signed commits when Git is set to show signatures', async () => {
+    const repoDir = repoManager.createRepo()
+    const base = git(repoDir, ['rev-parse', 'HEAD'])
+    // An SSH signature Git cannot verify is enough: Git reports "No signature" without running a program.
+    const signHead = () => {
+      const signed = git(repoDir, ['cat-file', 'commit', 'HEAD'])
+        .replace(/^(committer .*)$/m, '$1\ngpgsig -----BEGIN SSH SIGNATURE-----\n \n x\n -----END SSH SIGNATURE-----')
+      const commit = execFileSync('git', ['-C', repoDir, 'hash-object', '-t', 'commit', '-w', '--stdin'], { encoding: 'utf8', input: `${signed}\n` }).trim()
+      git(repoDir, ['reset', '--hard', commit])
+    }
+    writeFileSync(resolve(repoDir, 'temporary.txt'), 'x')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'add'])
+    signHead()
+    git(repoDir, ['rm', 'temporary.txt'])
+    git(repoDir, ['commit', '-m', 'remove'])
+    signHead()
+    git(repoDir, ['config', 'gpg.ssh.program', 'looptroop-no-such-program'])
+    git(repoDir, ['config', 'log.showSignature', 'true'])
+
+    expect(await filterUnknownFiles(repoDir, ['temporary.txt', 'invented.txt'], base)).toEqual(['invented.txt'])
+  })
+
+  it('replaces a directory with a file when only the file was selected', async () => {
+    const repoDir = repoManager.createRepo()
+    const { mergeBase, candidate } = makeKindChange(repoDir, 'swap', { 'swap/a.ts': 'a' }, { swap: 'x' })
+
+    expect(await rewriteCandidateCommitWithFiles(repoDir, mergeBase, candidate, 'Title', BRANCH, ['swap']))
+      .toMatchObject({ success: true })
+
+    expect(git(repoDir, ['diff', '--name-status', '--no-renames', mergeBase, 'HEAD']).split('\n').sort()).toEqual(['A\tswap', 'D\tswap/a.ts'])
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('')
+  })
+
+  it('filters hundreds of files without an oversized command line', async () => {
+    const repoDir = repoManager.createRepo()
+    const mergeBase = git(repoDir, ['rev-parse', 'HEAD'])
+    git(repoDir, ['checkout', '-b', BRANCH])
+    const files = Array.from({ length: 250 }, (_, index) => `src/file-${index}.ts`)
+    writeTree(repoDir, Object.fromEntries([...files, 'junk.log'].map((path) => [path, path])))
+    git(repoDir, ['add', '-A'])
+    git(repoDir, ['commit', '-m', 'candidate'])
+    const commands: string[] = []
+
+    await withCommandLoggingAsync('1:TEST', BRANCH, 'CREATING_PULL_REQUEST', async () => {
+      expect(await rewriteCandidateCommitWithFiles(repoDir, mergeBase, git(repoDir, ['rev-parse', 'HEAD']), 'Title', BRANCH, files))
+        .toMatchObject({ success: true })
+    }, (_phase, _type, content) => { commands.push(content) })
+
+    expect(commands.length).toBeGreaterThan(5)
+    for (const command of commands) expect(command.split('\n')[0]!.split(':(literal)').length - 1).toBeLessThanOrEqual(200)
+    expect(git(repoDir, ['diff', '--name-only', mergeBase, 'HEAD']).split('\n')).toHaveLength(250)
   })
 
   it('still refuses when the merge base would write over an ignored file', async () => {

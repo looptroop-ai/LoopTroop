@@ -255,8 +255,8 @@ export function matchProcess(
 }
 
 /**
- * Whether every member of a process group is dead but not reaped. Signal 0 still
- * finds those, and the PID 1 of a container without an init never reaps orphans.
+ * Whether every member of a process group is dead, reaped or not. Signal 0 still
+ * finds the unreaped, and the PID 1 of a container without an init never reaps orphans.
  */
 export function groupHasOnlyZombies(groupId: number): boolean {
   if (process.platform !== 'linux') return false
@@ -271,5 +271,12 @@ export function groupHasOnlyZombies(groupId: number): boolean {
     if (state !== 'Z' && state !== 'X') return false
     found = true
   }
-  return found
+  if (found) return true
+  // Not one member seen: they were reaped since the caller asked, or cannot be read.
+  try {
+    process.kill(-groupId, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
 }

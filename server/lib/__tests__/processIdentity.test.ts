@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { matchProcess, readProcessStartToken, type ProcessIdentityDeps } from '../processIdentity'
+import { groupHasOnlyZombies, matchProcess, readProcessStartToken, type ProcessIdentityDeps } from '../processIdentity'
 
 /**
  * A /proc/<pid>/stat line with `startTime` at field 22, where the kernel puts it.
@@ -170,5 +171,14 @@ describe('matchProcess', () => {
 
     // A platform that cannot answer must not be mistaken for a match.
     expect(matchProcess(9, token ?? undefined, linuxDeps({})).kind).toBe('unknown')
+  })
+})
+
+describe.runIf(process.platform === 'linux')('groupHasOnlyZombies', () => {
+  it('counts a group whose last member was reaped just before the scan as gone', () => {
+    // No process can have this id, as when the caller's own probe came a moment earlier.
+    expect(groupHasOnlyZombies(2_000_000_000)).toBe(true)
+    const ownGroup = Number(readFileSync('/proc/self/stat', 'utf8').split(') ')[1]!.split(' ')[2])
+    expect(groupHasOnlyZombies(ownGroup)).toBe(false)
   })
 })

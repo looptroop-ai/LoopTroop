@@ -370,6 +370,11 @@ async function runCli(argv: string[]): Promise<number> {
     }
     case 'logs': {
       const { logsCommand } = await import('./logsCommand')
+      // `looptroop logs | head`: the reader closing the pipe is not a failure.
+      process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code === 'EPIPE') process.exit(0)
+        throw error
+      })
       return logsCommand({
         follow: values.follow === true,
         ...(values.lines === undefined ? {} : { lines: Number(values.lines) }),

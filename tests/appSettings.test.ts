@@ -191,6 +191,34 @@ describe('appSettings', () => {
       expect(readSettingsFile(configDir)).toEqual({})
     })
 
+    it.each([
+      ['a trailing comma', '{"port": 4300, "logLevel": "debug",}'],
+      ['a non-object', '["port", 4000]'],
+    ])('never overwrites a file it cannot merge into: %s', (_name, content) => {
+      const configDir = makeConfigDir()
+      writeFileSync(getSettingsPath(configDir), content)
+
+      expect(() => writeSettingsFile({ logLevel: 'info' }, configDir)).toThrow()
+      expect(readFileSync(getSettingsPath(configDir), 'utf8')).toBe(content)
+    })
+
+    it('still writes over an empty file', () => {
+      const configDir = makeConfigDir()
+      writeFileSync(getSettingsPath(configDir), '\n')
+      writeSettingsFile({ port: 4300 }, configDir)
+
+      expect(readSettingsFile(configDir)).toEqual({ port: 4300 })
+    })
+
+    it('reads and keeps settings saved with a byte order mark', () => {
+      const configDir = makeConfigDir()
+      writeFileSync(getSettingsPath(configDir), '\uFEFF{"port": 4300}')
+
+      expect(readSettingsFile(configDir)).toEqual({ port: 4300 })
+      writeSettingsFile({ logLevel: 'debug' }, configDir)
+      expect(readSettingsFile(configDir)).toEqual({ port: 4300, logLevel: 'debug' })
+    })
+
     it('returns an empty object when no file exists', () => {
       expect(readSettingsFile(makeConfigDir())).toEqual({})
     })

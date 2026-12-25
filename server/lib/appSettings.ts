@@ -129,6 +129,15 @@ function parseEnum<T extends string>(value: unknown, allowed: readonly T[]): T |
   return allowed.includes(normalized) ? normalized : null
 }
 
+/** The settings object in `raw`, or null when it is valid JSON but not an object. Throws on invalid JSON. */
+function parseSettings(raw: string): SettingsFile | null {
+  // Windows PowerShell 5.1 and older Notepads save UTF-8 with a byte order mark, which JSON.parse refuses.
+  const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ''))
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+    ? parsed as SettingsFile
+    : null
+}
+
 /**
  * Reads `config.json`. A malformed or unreadable file is treated as absent
  * rather than fatal: the daemon must still start so `doctor` can report why.
@@ -142,10 +151,7 @@ export function readSettingsFile(configDir = resolveAppConfigDir()): SettingsFil
   }
 
   try {
-    const parsed: unknown = JSON.parse(raw)
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? parsed as SettingsFile
-      : {}
+    return parseSettings(raw) ?? {}
   } catch {
     console.warn(`[config] Ignoring malformed ${getSettingsPath(configDir)}; using defaults.`)
     return {}
@@ -155,11 +161,21 @@ export function readSettingsFile(configDir = resolveAppConfigDir()): SettingsFil
 /**
  * Merges a patch into `config.json`, preserving keys this version does not know
  * about so a newer LoopTroop's settings survive a downgrade.
+ *
+ * Throws, and writes nothing, when the file has content this cannot read: one
+ * stray comma would otherwise cost the user every setting in it.
  */
 export function writeSettingsFile(patch: SettingsFile, configDir = resolveAppConfigDir()): void {
-  const existing = readSettingsFile(configDir)
-  const merged = { ...existing, ...patch }
   const settingsPath = getSettingsPath(configDir)
+  let raw = ''
+  try {
+    raw = readFileSync(settingsPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  const existing = raw.trim() === '' ? {} : parseSettings(raw)
+  if (existing === null) throw new Error(`${settingsPath} is not a JSON object; leaving it as it is.`)
+  const merged = { ...existing, ...patch }
 
   ensureSecureDir(configDir)
   // Dirname-relative writing is safe here: config.json is constant under trusted configDir.

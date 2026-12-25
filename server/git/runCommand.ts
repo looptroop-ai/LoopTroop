@@ -186,8 +186,8 @@ async function stopActiveChildrenNow(): Promise<void> {
 
 /**
  * Lets the shutdown drain stop a command this module did not start. The callback
- * resolves once the command is gone or cannot be stopped; call the result when
- * the command has ended by itself.
+ * resolves once the command is gone and rejects while part of it still runs; call
+ * the result when the command has ended by itself.
  */
 export function registerActiveCommandStop(stop: () => Promise<void>): () => void {
   activeCommandStops.add(stop)
@@ -203,6 +203,8 @@ export function stopActiveCommands(): Promise<void> {
     } finally {
       await stops
     }
+    const failed = (await stops).find((result) => result.status === 'rejected')
+    if (failed) throw failed.reason
   })().finally(() => { stoppingActiveChildren = null })
   return stoppingActiveChildren
 }

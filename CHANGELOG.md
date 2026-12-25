@@ -188,6 +188,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The board shows all projects when the project it was filtered by has been deleted.
 - Arrow keys move between the options of the Git hook and folder-ignore settings.
 - A server stop ends within about ten seconds even when a command, a client or OpenCode does not react. Unfinished requests are given 3.5 seconds, and processes that are dead but not yet collected, as in a container without an init, no longer hold it up.
+- On macOS, stopping, canceling or timing out a setup or test command also ends processes it started that ignore the request to stop.
 - A stop during PRD or beads refinement, or while a pull request is being checked, no longer records a failed attempt.
 
 ### Security

@@ -729,7 +729,11 @@ describe('executeCommand', () => {
     await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow(), 10_000)
   }, 30_000)
 
-  it('leaves nothing of a running command behind the shutdown drain', async () => {
+  it.each([
+    ['this platform', undefined],
+    // Its process groups cannot be captured; the signals themselves work the same on any POSIX host.
+    ...(process.platform === 'win32' ? [] : [['macOS', 'macos'] as const]),
+  ] as const)('leaves nothing of a running command behind the shutdown drain on %s', async (_name, platform) => {
     const repository = makeRepo()
     const pidFile = join(repository, 'grandchild.pid')
     // The grandchild holds no pipe and ignores SIGTERM where that exists, so the
@@ -743,7 +747,7 @@ describe('executeCommand', () => {
       `, pidFile],
       cwd: '.',
       env: {},
-    }, { repoRoot: repository, signal: new AbortController().signal })
+    }, { repoRoot: repository, signal: new AbortController().signal, ...(platform ? { platform } : {}) })
     await vi.waitFor(() => expect(existsSync(pidFile) && readFileSync(pidFile, 'utf8')).toMatch(/^\d+$/), 10_000)
     const grandchild = Number(readFileSync(pidFile, 'utf8'))
     // Long enough for the executor's periodic scan to have seen the grandchild.
@@ -751,8 +755,7 @@ describe('executeCommand', () => {
 
     try {
       await stopActiveCommands()
-      // Only Linux can prove the group is still ours once its leader is gone.
-      if (process.platform === 'linux') expect(() => process.kill(grandchild, 0)).toThrow()
+      if (process.platform !== 'win32') await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow())
       expect((await pending).exitCode).not.toBe(0)
     } finally {
       try { process.kill(grandchild, 'SIGKILL') } catch { /* already gone */ }

@@ -397,9 +397,28 @@ export async function executeCommand(
     })
     child.on('close', finish)
 
+    // Without a captured group (macOS), the escalation ends with the leader and a
+    // descendant that ignores SIGTERM would survive. A group id cannot be reused while
+    // the group has members, so watching it from the leader's exit on keeps it ours.
+    const killLeftGroup = (forceAt: number) => {
+      const watch = setInterval(() => {
+        if (hasLiveGroup(child.pid, platform)) {
+          if (Date.now() < forceAt) return
+          try { process.kill(-child.pid!, 'SIGKILL') } catch { /* already gone */ }
+        }
+        clearInterval(watch)
+      }, 50)
+      watch.unref()
+    }
+
     const stop = () => {
       if (settled || abandonHandle) return
       if (timeoutHandle) clearTimeout(timeoutHandle)
+      if (platform !== 'windows' && capturedGroup === null && input.spawnProcess === undefined
+        && child.exitCode === null && child.signalCode === null) {
+        const forceAt = Date.now() + FORCE_KILL_DELAY_MS
+        child.once('exit', () => killLeftGroup(forceAt))
+      }
       // Killing the tree is a request, not a guarantee, so stopping has to
       // be able to end without one. `close` fires only once every pipe is
       // closed, and a grandchild that outlives `taskkill` keeps them open —
@@ -425,6 +444,9 @@ export async function executeCommand(
       const deadline = Date.now() + FORCE_KILL_DELAY_MS + PROCESS_ABANDON_GRACE_MS
       while ((!settled || hasLiveGroup(child.pid, platform)) && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      if (hasLiveGroup(child.pid, platform)) {
+        throw new Error(`Processes started by command ${child.pid} are still running, so shutdown is incomplete.`)
       }
       unregisterStop()
     })

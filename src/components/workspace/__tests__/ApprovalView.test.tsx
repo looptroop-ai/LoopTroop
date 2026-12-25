@@ -1610,6 +1610,26 @@ describe('Approval surfaces on a failed request', () => {
     expect(screen.getByLabelText('YAML editor')).toHaveValue(later)
   })
 
+  it('waits for the refetch of a cached draft, which another tab may have replaced', async () => {
+    const state = (jsonlDraft: string, query: object) => ({
+      ...query,
+      data: { scope: 'approval_beads', exists: true, data: { isEditMode: true, editTab: 'jsonl', jsonlDraft, contentSha256: 'e'.repeat(64) }, updatedAt: TEST.timestamp },
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => (String(input).endsWith('/beads/raw')
+      ? createBeadsRawResponse([{ id: 'B-1', title: 'One', status: 'pending' }], { contentSha256: 'e'.repeat(64) })
+      : createJsonResponse([])))
+    mockUseTicketUIState.mockReturnValue(state('cached', { isSuccess: true, isFetching: true }))
+    const ticket = makeTicket({ status: 'WAITING_BEADS_APPROVAL' })
+    const { rerender } = renderApprovalView(ticket, 'beads')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+    expect(screen.queryByLabelText('YAML editor')).not.toBeInTheDocument()
+
+    // Even a refetch that failed: the cached copy is then the best one there is.
+    mockUseTicketUIState.mockReturnValue(state('latest', { isSuccess: false, isError: true, isFetching: false }))
+    rerender(<ApprovalView ticket={{ ...ticket }} artifactType="beads" />)
+    expect(await screen.findByLabelText('YAML editor')).toHaveValue('latest')
+  })
+
   it('keeps the refused beads draft when reloading the file fails', async () => {
     mockUseTicketUIState.mockReturnValue({
       isSuccess: true,
@@ -1626,7 +1646,7 @@ describe('Approval surfaces on a failed request', () => {
       }
       if (url.endsWith('/artifacts') || url.endsWith('/attempts')) return createJsonResponse([])
       if (url.endsWith('/beads') && init?.method === 'PUT') {
-        return Promise.resolve(new Response(JSON.stringify({ error: 'Conflict' }), { status: 409 }))
+        return Promise.resolve(new Response(JSON.stringify({ error: 'Conflict', currentContentSha256: 'f'.repeat(64) }), { status: 409 }))
       }
       throw new Error(`Unexpected fetch: ${url}`)
     })
@@ -1643,6 +1663,33 @@ describe('Approval surfaces on a failed request', () => {
 
     expect(screen.getByLabelText('YAML editor')).toHaveValue(draft)
     expect(screen.getByRole('button', { name: 'Reload file' })).toBeInTheDocument()
+  })
+
+  it('keeps the draft and offers no reload when a save is refused because a coverage fix is running', async () => {
+    mockUseTicketUIState.mockReturnValue({
+      isSuccess: true,
+      data: { scope: 'approval_beads', exists: true, data: { isEditMode: true, editTab: 'jsonl' }, updatedAt: TEST.timestamp },
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/beads/raw')) {
+        return createBeadsRawResponse([{ id: 'B-1', title: 'One', status: 'pending' }], { contentSha256: 'e'.repeat(64) })
+      }
+      if (url.endsWith('/artifacts') || url.endsWith('/attempts')) return createJsonResponse([])
+      if (url.endsWith('/beads') && init?.method === 'PUT') {
+        return Promise.resolve(new Response(JSON.stringify({ error: 'Coverage gap fix is in progress' }), { status: 409 }))
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+    renderApprovalView(makeTicket({ status: 'WAITING_BEADS_APPROVAL' }), 'beads')
+
+    const draft = '{"id":"B-1","title":"Edited","status":"pending"}\n'
+    fireEvent.change(await screen.findByLabelText('YAML editor'), { target: { value: draft } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+
+    expect(await screen.findByText('Failed to save beads (HTTP 409: Coverage gap fix is in progress)')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload file' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('YAML editor')).toHaveValue(draft)
   })
 
   it('offers a way back when the server refuses a save built on a stale read', async () => {
@@ -1669,7 +1716,7 @@ describe('Approval surfaces on a failed request', () => {
       if (url.endsWith('/attempts')) return createJsonResponse([])
       if (url === `/api/tickets/${encodeURIComponent(TEST.ticketId)}/beads` && init?.method === 'PUT') {
         return Promise.resolve(new Response(
-          JSON.stringify({ error: 'Conflict', details: 'A newer beads revision is already stored.' }),
+          JSON.stringify({ error: 'Conflict', details: 'A newer beads revision is already stored.', currentContentSha256: 'f'.repeat(64) }),
           { status: 409, headers: { 'Content-Type': 'application/json' } },
         ))
       }

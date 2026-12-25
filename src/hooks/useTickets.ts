@@ -24,6 +24,8 @@ import {
   clearTicketUiStateRevisions,
   createTicketUiStateActionId,
   getTicketUiStateRevision,
+  isUnseenTicketUiStateRead,
+  recordSentTicketUiState,
   rememberTicketUiStateRevision,
 } from '@/lib/ticketUiStateRevision'
 import type { GitHookPolicy } from '@/lib/executionSetupPlan'
@@ -500,8 +502,10 @@ async function saveTicketUIState(
   data: unknown,
   fetchImpl: typeof fetch = fetch,
   deletionEpoch = getTicketUiStateDeletionEpoch(ticketId),
+  isResend = false,
 ): Promise<SaveTicketUIStateResponse> {
   const expectedRevision = getTicketUiStateRevision(ticketId, scope)
+  const checkOwnWrite = recordSentTicketUiState(ticketId, scope, expectedRevision, data)
   const res = await fetchImpl(apiTicketPath(ticketId, 'ui-state'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -523,6 +527,11 @@ async function saveTicketUIState(
   // revision returned by this request rather than the predecessor's value.
   if (getTicketUiStateDeletionEpoch(ticketId) === deletionEpoch) {
     rememberTicketUiStateRevision(ticketId, scope, result.revision)
+    if (res.status === 409) {
+      const ownWrite = checkOwnWrite(result)
+      if (ownWrite === 'stored') return { ...result, success: true, conflict: false }
+      if (ownWrite === 'behind' && !isResend) return saveTicketUIState(ticketId, scope, data, fetchImpl, deletionEpoch, true)
+    }
   }
   return result
 }
@@ -634,9 +643,8 @@ async function settleTicketUiStateSaves(ticketId: string): Promise<void> {
 /**
  * Reopens the door after a delete that did not happen.
  *
- * The abandoned-save stamp is deliberately left behind: saves that were already
- * queued when the delete began were abandoned either way, and anything enqueued
- * from here carries a higher stamp.
+ * The abandoned-save stamp goes too: the ticket is still there, so saves queued
+ * when the delete began may still be stored.
  */
 export function releaseClosingTicket(ticketId: string): void {
   closingTickets.delete(ticketId)
@@ -945,7 +953,9 @@ export function useTicketUIState<T = unknown>(ticketId: string, scope: string, e
       // The server revision is still useful even when its document is not: a
       // later retry must fence against what the GET observed, while the
       // unconfirmed local payload remains the editor's source of truth.
-      rememberTicketUiStateRevision(ticketId, scope, payload.revision)
+      if (!isUnseenTicketUiStateRead(ticketId, scope, payload)) {
+        rememberTicketUiStateRevision(ticketId, scope, payload.revision)
+      }
       // A save confirmed while this read was in flight is newer than what the read saw.
       const isSavedDuringRead = cached !== undefined
         && cached.ticketId === ticketId

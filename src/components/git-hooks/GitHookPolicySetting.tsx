@@ -4,6 +4,7 @@ import {
   type GitHookPolicyOverride,
 } from '@/lib/gitHookPolicySetting'
 import { cn } from '@/lib/utils'
+import { handleRadioGroupKeyDown } from '@/components/settings/radioGroupNavigation'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { DEFAULT_GIT_HOOK_POLICY } from '@shared/gitHookPolicy'
 
@@ -55,6 +56,7 @@ export function GitHookPolicySetting({
         className="inline-flex rounded-md border border-input bg-muted/30 p-0.5"
         role="radiogroup"
         aria-label="Git hook policy"
+        onKeyDown={handleRadioGroupKeyDown}
       >
         {OPTIONS.map((option) => {
           const selected = option.value === selectedValue
@@ -66,6 +68,7 @@ export function GitHookPolicySetting({
                   role="radio"
                   aria-label={option.label}
                   aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
                   data-state={selected ? 'checked' : 'unchecked'}
                   disabled={disabled}
                   onClick={() => onChange(option.value)}

@@ -26,6 +26,7 @@ import {
   useApprovalPaneState,
   useApprovalEditMode,
   useLoadedContentHash,
+  useUiStateRead,
 } from './approvalHooks'
 import { requestWorkspacePhaseNavigation } from '@/lib/workspaceNavigation'
 import { apiTicketPath } from '@/lib/apiPaths'
@@ -354,7 +355,9 @@ export function ExecutionSetupPlanApprovalPane({
   const queryClient = useQueryClient()
   const { mutateAsync: saveUiState } = useSaveTicketUIState()
   const uiStateScope = 'approval_execution_setup'
-  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = useTicketUIState<ExecutionSetupPlanApprovalUiState>(ticket.id, uiStateScope, true)
+  const uiStateQuery = useTicketUIState<ExecutionSetupPlanApprovalUiState>(ticket.id, uiStateScope, true)
+  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = uiStateQuery
+  const uiStateRead = useUiStateRead(ticket.id, uiStateScope, uiStateQuery)
   const persistedUiStateFlushMeta = persistedUiState as typeof persistedUiState & {
     flushPending?: boolean
     flushFailed?: boolean
@@ -508,8 +511,12 @@ export function ExecutionSetupPlanApprovalPane({
     // `!readOnly` because an archived attempt shows this pane with editing
     // disabled. Restoring into it would spend the one-shot on a view that
     // cannot use the draft; the effect above re-arms it when the attempt ends.
-    ready: isUiStateSuccess && !readOnly,
+    //
+    // Not while it is refetching either: the cached copy may be older than a draft another tab
+    // saved, and that read makes the next autosave current, so it would overwrite the newer draft.
+    ready: !uiStateRead.isReading && (isUiStateSuccess || persistedUiState !== undefined) && !readOnly,
     persisted: persistedUiState?.data,
+    persistedSource: { ticketId: ticket.id, scope: uiStateScope, revision: persistedUiState?.revision },
     restoredDraftRef,
     restoredSnapshotRef,
     lastSavedSnapshotRef,
@@ -533,7 +540,8 @@ export function ExecutionSetupPlanApprovalPane({
       setEditTab(nextEditTab)
       setStructuredDraft(nextStructuredDraft ?? null)
       setRawDraft(nextRawDraft)
-      setCommentary(nextCommentary)
+      // The regenerate dialog can already be open while the draft loads.
+      setCommentary((current) => current || nextCommentary)
 
       return {
         isEditMode: nextEditMode,
@@ -545,7 +553,7 @@ export function ExecutionSetupPlanApprovalPane({
       }
     },
   })
-  const canStartEditing = draftRestored || isUiStateError
+  const canStartEditing = draftRestored || isUiStateError || uiStateRead.timedOut
 
   useEffect(() => {
     if (!readOnly) return

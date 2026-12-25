@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest'
 import { renderWithProviders } from '@/test/renderHelpers'
 import { ExecutionSetupPlanView, ExecutionSetupReportView } from '../executionSetupViews'
 
-const defaultStep = {
+const defaultStep: {
+  id: string
+  title: string
+  purpose: string
+  commands: unknown[]
+  required: boolean
+  rationale: string
+  cautions: string[]
+} = {
   id: 'prepare-runtime',
   title: 'Prepare runtime',
   purpose: 'Prepare the workspace runtime.',
@@ -58,6 +66,21 @@ describe('ExecutionSetupPlanView', () => {
 
     expect(screen.getByText(/git_hooks\.policy: unknown value/i)).toBeInTheDocument()
     expect(screen.getByText(/safe fallback values/i)).toBeInTheDocument()
+  })
+
+  it('shows the commands of a setup step as they will run', () => {
+    renderWithProviders(<ExecutionSetupPlanView content={buildRawPlan({
+      steps: [{
+        ...defaultStep,
+        commands: [
+          { mode: 'process', program: 'npm', args: ['ci', '--prefix', 'my app'] },
+          { mode: 'shell', shell: 'posix', script: 'make deps && make build' },
+        ],
+      }],
+    })} />)
+
+    const commands = screen.getByText(/make deps/)
+    expect(commands.textContent).toBe("npm ci --prefix 'my app'\nmake deps && make build")
   })
 
   it.each([

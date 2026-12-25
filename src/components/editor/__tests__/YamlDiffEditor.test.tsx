@@ -120,4 +120,13 @@ describe('YamlDiffEditor', () => {
     act(() => editorFrom(root!, 'b').dispatch({ changes: { from: 0, insert: 'a' } }))
     expect(editorFrom(root, 'b').state.doc.toString()).toBe('ab')
   })
+
+  it('does not report a text set from outside as an edit', () => {
+    const onChange = vi.fn()
+    const view = render(<YamlDiffEditor original="" modified="" onChange={onChange} />)
+    view.rerender(<YamlDiffEditor original="" modified={'name: server\r\n'} onChange={onChange} />)
+
+    expect(editorFrom(view.container, 'b').state.doc.toString()).toBe('name: server\n')
+    expect(onChange).not.toHaveBeenCalled()
+  })
 })

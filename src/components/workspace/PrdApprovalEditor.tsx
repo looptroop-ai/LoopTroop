@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -10,6 +9,7 @@ import {
 } from '@/lib/prdDocument'
 import { CollapsibleSection } from './artifactViewers/CollapsibleSection'
 import { CommandSpecListEditor } from './CommandSpecListEditor'
+import { useRowKeys } from './useRowKeys'
 
 interface PrdApprovalEditorProps {
   draft: PrdApprovalDraft
@@ -398,9 +398,9 @@ function EpicEditor({
 }
 
 export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdApprovalEditorProps) {
-  // One number per epic, kept while it is edited or moved. A key that followed the live id would
-  // remount the epic on every keystroke in its Epic ID field, closing the section being edited.
-  const [epicKeys, setEpicKeys] = useState(() => draft.epics.map((_, index) => index))
+  // A key that followed the live id would remount the epic on every keystroke in its Epic ID field,
+  // closing the section being edited.
+  const [epicKeys, setEpicKeys] = useRowKeys(draft.epics.length)
   const setTechnicalRequirement = (key: PrdTechnicalRequirementKey, value: string[]) => {
     onChange({
       ...draft,
@@ -519,7 +519,6 @@ export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdAppr
             disabled={disabled}
             onClick={() => {
               const epic = buildNewEpic(draft.epics.length)
-              setEpicKeys([...epicKeys, Math.max(-1, ...epicKeys) + 1])
               onChange({ ...draft, epics: [...draft.epics, epic] })
             }}
           >
@@ -534,7 +533,7 @@ export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdAppr
         ) : (
           draft.epics.map((epic, epicIndex) => (
             <EpicEditor
-              key={`${epicKeys[epicIndex] ?? ''}-${epicIndex}`}
+              key={epicKeys[epicIndex]}
               epic={epic}
               epicIndex={epicIndex}
               totalEpics={draft.epics.length}

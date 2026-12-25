@@ -33,6 +33,7 @@ vi.mock('@/components/ui/scroll-area', () => ({
 }))
 
 import { PhaseLogPanel } from '../PhaseLogPanel'
+import * as logFormat from '../logFormat'
 import { BACK_TO_BOTTOM_ANCHOR_ATTRIBUTE } from '@/lib/assistantLauncherAnchor'
 
 const animationFrames = new Map<number, FrameRequestCallback>()
@@ -378,7 +379,11 @@ describe('PhaseLogPanel', () => {
 
   it('virtualizes large historical row sets', () => {
     const logs = Array.from({ length: 250 }, (_, index) => makeLog(`bulk-${index}`, `[SYS] Bulk row ${index}`))
+    // Each row that renders formats its timestamp once, also a row that is thrown away before paint.
+    const formatTimestamp = vi.spyOn(logFormat, 'formatTimestamp')
     renderWithTooltipProvider(<PhaseLogPanel phase="CODING" logs={logs} />)
+    expect(formatTimestamp.mock.calls.length).toBeLessThan(50)
+    formatTimestamp.mockRestore()
 
     expect(screen.getByTestId('virtualized-log-list')).toBeInTheDocument()
     expect(screen.queryAllByText(/Bulk row/).length).toBeLessThan(logs.length)

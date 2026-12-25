@@ -519,12 +519,9 @@ it('keeps the jump control visible when a reply finishes after the user scrolls 
     clientHeight: { configurable: true, get: () => 500 },
     scrollTop: { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value } },
   })
-  // Repeated, because the new conversation becoming active pins the view to the bottom once more.
-  const jumpButton = await waitFor(() => {
-    scrollTop = 100
-    fireEvent.scroll(viewport)
-    return screen.getByRole('button', { name: 'Back to bottom' })
-  })
+  scrollTop = 100
+  fireEvent.scroll(viewport)
+  const jumpButton = screen.getByRole('button', { name: 'Back to bottom' })
   expect(jumpButton.parentElement).toBe(viewport.parentElement)
 
   const encoder = new TextEncoder()
@@ -533,6 +530,37 @@ it('keeps the jump control visible when a reply finishes after the user scrolls 
   activeStream.controller.close()
   expect(await screen.findByText('The saved reply.')).toBeInTheDocument()
   expect(jumpButton).toBeInTheDocument()
+})
+
+it('keeps a scroll made right after a conversation becomes active', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input), 'http://localhost')
+    if (pathname === '/api/chat/sessions') return jsonResponse([summary()])
+    if (pathname === '/api/chat/sessions/session-1') return jsonResponse(detail())
+    return jsonResponse([])
+  }))
+  let scrolled = false
+  // Runs right after the activating commit, before React's passive effects.
+  const observer = new MutationObserver(() => {
+    if (scrolled || !screen.queryByRole('button', { name: 'Current chat', pressed: true })) return
+    scrolled = true
+    const viewport = screen.getByRole('log')
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 500 },
+      scrollTop: { configurable: true, writable: true, value: 100 },
+    })
+    viewport.dispatchEvent(new Event('scroll'))
+  })
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true })
+  try {
+    render(widget())
+    await waitFor(() => expect(scrolled).toBe(true))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(screen.getByRole('button', { name: 'Back to bottom' })).toBeInTheDocument()
+  } finally {
+    observer.disconnect()
+  }
 })
 
 it('does not send Enter while an IME composition is active', async () => {
@@ -1254,6 +1282,32 @@ it('copies each message as plain text and reports clipboard failures', async () 
   writeText.mockRejectedValueOnce(new Error('Clipboard unavailable'))
   fireEvent.click(within(answer).getByRole('button', { name: 'Copy assistant message' }))
   expect(await within(answer).findByRole('alert')).toHaveTextContent('Copy failed')
+})
+
+it('keeps the assistant open when Escape closes the menu or the rename dialog', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const { pathname } = new URL(String(input), 'http://localhost')
+    if (pathname === '/api/chat/sessions') return jsonResponse([summary()])
+    if (pathname === '/api/chat/sessions/session-1') return jsonResponse(detail())
+    return jsonResponse([])
+  }))
+  const onDismiss = vi.fn()
+  render(widget(baseUiState, true, onDismiss))
+
+  const options = await screen.findByRole('button', { name: 'More options for Current chat conversation' })
+  fireEvent.pointerDown(options, { button: 0 })
+  fireEvent.keyDown(await screen.findByRole('menu'), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+  expect(onDismiss).not.toHaveBeenCalled()
+
+  fireEvent.pointerDown(options, { button: 0 })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }))
+  fireEvent.keyDown(await screen.findByRole('textbox', { name: 'Conversation name' }), { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rename conversation' })).not.toBeInTheDocument())
+  expect(onDismiss).not.toHaveBeenCalled()
+
+  fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message the assistant' }), { key: 'Escape' })
+  expect(onDismiss).toHaveBeenCalledOnce()
 })
 
 it('validates, cancels, and retries conversation renames without losing the entered title', async () => {

@@ -10,6 +10,7 @@ import type {
   ExecutionSetupWorkspaceProbe,
   ExecutionSetupWorkspaceInput,
 } from '@/lib/executionSetupPlan'
+import { useRowKeys } from './useRowKeys'
 
 const GIT_HOOK_POLICY_AUDIT_LABELS: Record<ExecutionSetupPlan['gitHooks']['policy'], string> = {
   observe_only: 'Observe: bypass hooks, no validation',
@@ -338,13 +339,15 @@ function CommandListEditor({
   label: string
   onChange: (items: CommandSpec[]) => void
 }) {
+  // Keeps an unfinished environment variable name with its own command.
+  const [rowKeys, setRowKeys] = useRowKeys(items.length)
   return (
     <div className="space-y-2">
       {items.map((command, index) => (
-        <div key={index} className="space-y-1">
+        <div key={rowKeys[index]} className="space-y-1">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-semibold text-muted-foreground">{label} {index + 1}</span>
-            <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${label} ${index + 1}`} disabled={disabled} onClick={() => onChange(items.filter((_, itemIndex) => itemIndex !== index))} className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive">×</Button>
+            <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${label} ${index + 1}`} disabled={disabled} onClick={() => { setRowKeys(rowKeys.filter((_, itemIndex) => itemIndex !== index)); onChange(items.filter((_, itemIndex) => itemIndex !== index)) }} className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive">×</Button>
           </div>
           <CommandSpecEditor command={command} disabled={disabled} label={`${label} ${index + 1}`} onChange={(nextCommand) => onChange(items.map((item, itemIndex) => itemIndex === index ? nextCommand : item))} />
         </div>
@@ -460,8 +463,8 @@ function CommandRecordEditor<T extends { id: string; command: CommandSpec; purpo
   onChange: (items: T[]) => void
   extraField?: { label: string; key: keyof T; placeholder: string }
 }) {
-  // Remounts the rows when they shift, so local environment edits stay with their own command.
-  const [layout, setLayout] = useState(0)
+  // Keeps an unfinished environment variable name with its own command.
+  const [rowKeys, setRowKeys] = useRowKeys(items.length)
   const updateItem = (index: number, update: Partial<T>) => onChange(items.map((item, itemIndex) => itemIndex === index ? { ...item, ...update } : item))
   const move = (index: number, direction: -1 | 1) => {
     const target = index + direction
@@ -472,7 +475,10 @@ function CommandRecordEditor<T extends { id: string; command: CommandSpec; purpo
     if (!currentItem || !targetItem) return
     next[index] = targetItem
     next[target] = currentItem
-    setLayout((current) => current + 1)
+    const nextKeys = [...rowKeys]
+    nextKeys[index] = rowKeys[target]!
+    nextKeys[target] = rowKeys[index]!
+    setRowKeys(nextKeys)
     onChange(next)
   }
   return (
@@ -488,12 +494,12 @@ function CommandRecordEditor<T extends { id: string; command: CommandSpec; purpo
       </div>
       {items.length === 0 ? <div className="rounded border border-dashed border-border p-3 text-xs text-muted-foreground">{emptyLabel}</div> : null}
       {items.map((item, index) => (
-        <div key={`${layout}-${index}`} className="space-y-2 rounded-md border border-border bg-muted/10 p-2">
+        <div key={rowKeys[index]} className="space-y-2 rounded-md border border-border bg-muted/10 p-2">
           <div className="flex items-center gap-1">
             <input aria-label={`${title} ${index + 1} id`} value={item.id} disabled={disabled} onChange={(event) => updateItem(index, { id: event.target.value } as Partial<T>)} className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-xs" placeholder="Stable id" />
             <Button type="button" variant="ghost" size="sm" aria-label={`Move ${title} ${index + 1} up`} disabled={disabled || index === 0} onClick={() => move(index, -1)} className="h-7 w-7 p-0">↑</Button>
             <Button type="button" variant="ghost" size="sm" aria-label={`Move ${title} ${index + 1} down`} disabled={disabled || index === items.length - 1} onClick={() => move(index, 1)} className="h-7 w-7 p-0">↓</Button>
-            <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${title} ${index + 1}`} disabled={disabled} onClick={() => { setLayout((current) => current + 1); onChange(items.filter((_, itemIndex) => itemIndex !== index)) }} className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive">×</Button>
+            <Button type="button" variant="ghost" size="sm" aria-label={`Remove ${title} ${index + 1}`} disabled={disabled} onClick={() => { setRowKeys(rowKeys.filter((_, itemIndex) => itemIndex !== index)); onChange(items.filter((_, itemIndex) => itemIndex !== index)) }} className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive">×</Button>
           </div>
           {extraField ? (
             <input aria-label={`${title} ${index + 1} ${extraField.label}`} value={String(item[extraField.key] ?? '')} disabled={disabled} onChange={(event) => updateItem(index, { [extraField.key]: event.target.value } as Partial<T>)} className="w-full rounded-md border border-input bg-background px-2 py-1 text-xs" placeholder={extraField.placeholder} />
@@ -661,8 +667,7 @@ interface ExecutionSetupPlanEditorProps {
 export function ExecutionSetupPlanEditor({ plan, disabled, onChange }: ExecutionSetupPlanEditorProps) {
   const editorId = useId()
   const [expandedIndex, setExpandedIndex] = useState<number | null>(plan.steps.length > 0 ? 0 : null)
-  // Remounts the steps when one is removed, so local environment edits stay with their own step.
-  const [stepLayout, setStepLayout] = useState(0)
+  const [stepKeys, setStepKeys] = useRowKeys(plan.steps.length)
 
   const updatePlan = useCallback((update: Partial<ExecutionSetupPlan>) => {
     onChange({
@@ -699,7 +704,7 @@ export function ExecutionSetupPlanEditor({ plan, disabled, onChange }: Execution
 
   const removeStep = useCallback((index: number) => {
     const nextSteps = plan.steps.filter((_, stepIndex) => stepIndex !== index)
-    setStepLayout((current) => current + 1)
+    setStepKeys(stepKeys.filter((_, stepIndex) => stepIndex !== index))
     const nextReadiness = nextSteps.length === 0 && plan.workspaceInputs.length === 0
       ? applyReadinessStatus(plan.readiness, 'ready')
       : applyReadinessStatus(plan.readiness, plan.readiness.status === 'ready' ? 'partial' : plan.readiness.status)
@@ -714,7 +719,7 @@ export function ExecutionSetupPlanEditor({ plan, disabled, onChange }: Execution
       if (current > index) return current - 1
       return current
     })
-  }, [plan.readiness, plan.steps, plan.workspaceInputs.length, updatePlan])
+  }, [plan.readiness, plan.steps, plan.workspaceInputs.length, setStepKeys, stepKeys, updatePlan])
 
   const updateWorkspaceInputs = useCallback((workspaceInputs: ExecutionSetupWorkspaceInput[]) => {
     const hasActions = workspaceInputs.length > 0 || plan.steps.length > 0
@@ -988,7 +993,7 @@ export function ExecutionSetupPlanEditor({ plan, disabled, onChange }: Execution
         {plan.steps.map((step, index) => {
           const expanded = expandedIndex === index
           return (
-            <div key={`${stepLayout}-${index}`} id={`execution-setup-step-${index}`} className="rounded-lg border border-border bg-background">
+            <div key={stepKeys[index]} id={`execution-setup-step-${index}`} className="rounded-lg border border-border bg-background">
               <button
                 type="button"
                 aria-expanded={expanded}

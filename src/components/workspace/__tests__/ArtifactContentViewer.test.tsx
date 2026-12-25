@@ -22,6 +22,7 @@ import {
   buildPrdDocumentContent,
 } from '@/test/workspaceArtifactBuilders'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import * as prdDocument from '@/lib/prdDocument'
 
 function render(ui: ReactNode) {
   return baseRender(<TooltipProvider>{ui}</TooltipProvider>)
@@ -5372,7 +5373,7 @@ it('renders repeated bead list entries without duplicate React keys', () => {
 
 describe('ArtifactContent log subscription', () => {
   /** Mounts the artifact under a log state that can change alone, and counts the artifact's renders caused by one streamed line. */
-  function countRendersOnStreamedLine(phase: string) {
+  function countRendersOnStreamedLine(phase: string, artifact = <ArtifactContent artifactId="not-produced" phase={phase} content="# Pending artifact" />) {
     const logState = (lines: LogEntry[]): LogStateValue => ({
       logsByPhase: { [phase]: lines },
       activePhase: null,
@@ -5397,7 +5398,7 @@ describe('ArtifactContent log subscription', () => {
         <LogStateHarness>
           <PassThrough>
             <Profiler id="artifact" onRender={onRender}>
-              <ArtifactContent artifactId="not-produced" phase={phase} content="# Pending artifact" />
+              {artifact}
             </Profiler>
           </PassThrough>
         </LogStateHarness>
@@ -5414,5 +5415,13 @@ describe('ArtifactContent log subscription', () => {
 
   it.each(['DRAFTING_PRD', 'COUNCIL_VOTING_PRD'])('still re-renders on a streamed log line in %s', (phase) => {
     expect(countRendersOnStreamedLine(phase)).toBeGreaterThan(0)
+  })
+
+  it('does not parse and build the open draft again for a streamed log line', () => {
+    const draft = JSON.stringify({ drafts: [{ memberId: 'vendor/model', outcome: 'completed', content: buildPrdDocumentContent() }], memberOutcomes: {}, isFinal: false })
+    const parse = vi.spyOn(prdDocument, 'parsePrdDocument')
+    expect(countRendersOnStreamedLine('DRAFTING_PRD', <ArtifactContent artifactId="prd-draft-member-vendor%2Fmodel" phase="DRAFTING_PRD" content={draft} />)).toBeGreaterThan(0)
+    expect(parse).toHaveBeenCalledTimes(1)
+    parse.mockRestore()
   })
 })

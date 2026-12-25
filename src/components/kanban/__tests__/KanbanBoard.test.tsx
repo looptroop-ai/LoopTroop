@@ -241,6 +241,20 @@ describe('KanbanBoard', () => {
     expect(screen.getByText('Completed tickets')).toBeInTheDocument()
   })
 
+  it('shows every ticket when the project in the saved filter was deleted', () => {
+    const ticket = makeTicket({ projectId: TEST.projectId })
+    mockBoardData([ticket], [makeProject()])
+    const deletedId = TEST.projectId + 1
+    const view = renderWithFilters({ projectId: deletedId })
+    expect(screen.getByText(ticket.title)).toBeInTheDocument()
+    view.unmount()
+
+    // Not known to be deleted while the projects are still loading.
+    mockUseProjects.mockReturnValue({ data: undefined })
+    renderWithFilters({ projectId: deletedId })
+    expect(screen.queryByText(ticket.title)).not.toBeInTheDocument()
+  })
+
   it('selects and clears the project filter through its dropdown', () => {
     const dispatch = vi.fn()
     const project = makeProject({ icon: 'data:image/png;base64,AAAA' })

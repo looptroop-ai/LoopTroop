@@ -17,7 +17,7 @@ vi.mock('@/lib/ticketUiStateRevision', async () => {
 })
 
 const { useInterviewQuestions, useSaveTicketUIState, useTicketUIState } = await import('../useTickets')
-const { flushTicketUiStateSnapshot } = await import('@/components/workspace/approvalHooks')
+const { flushTicketUiStateSnapshot, UI_STATE_FLUSH_ERROR_EVENT } = await import('@/components/workspace/approvalHooks')
 
 function setup() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -266,6 +266,106 @@ describe('useTicketUIState', () => {
 
     expect(requestBodies.map(({ expectedRevision }) => expectedRevision)).toEqual([0, 1])
     hook.unmount()
+  })
+})
+
+describe('a refusal caused by this tab itself', () => {
+  const scope = 'approval_prd'
+
+  /** The server's compare-and-set. `lose` drops the next answer, `hold` delays it; the write still happens. */
+  function serve() {
+    const row = { data: null as unknown, revision: 0 }
+    const next: { lose?: boolean; hold?: Promise<void> } = {}
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { data: unknown; expectedRevision: number }
+      const conflict = body.expectedRevision !== row.revision
+      if (!conflict) Object.assign(row, { data: body.data, revision: row.revision + 1 })
+      const response = Response.json(
+        { conflict, scope, exists: true, updatedAt: null, clientRevision: row.revision, ...row },
+        { status: conflict ? 409 : 200 },
+      )
+      const { lose, hold } = next
+      delete next.lose
+      delete next.hold
+      await hold
+      if (lose) throw new TypeError('Failed to fetch')
+      return response
+    }))
+    const { client, wrapper } = setup()
+    const { result } = renderHook(() => useSaveTicketUIState(), { wrapper })
+    return {
+      row,
+      next,
+      save: (ticketId: string, value: string) => act(() => result.current.mutateAsync({ ticketId, scope, data: { value } })),
+      flush: async (ticketId: string, value: string) => {
+        flushTicketUiStateSnapshot(ticketId, scope, { value }, { queryClient: client })
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+      },
+      cached: (ticketId: string) => client.getQueryData(['ticket-ui-state', ticketId, scope]),
+    }
+  }
+
+  it('saves again after the answer to a stored save was lost', async () => {
+    const server = serve()
+    server.next.lose = true
+    await expect(server.save('1:OWN-lost', 'one')).rejects.toThrow('Failed to fetch')
+    expect((await server.save('1:OWN-lost', 'two')).conflict).toBe(false)
+    expect((await server.save('1:OWN-lost', 'three')).conflict).toBe(false)
+    expect(server.row).toEqual({ data: { value: 'three' }, revision: 3 })
+  })
+
+  it('still reports a conflict when another tab wrote after the lost answer', async () => {
+    const server = serve()
+    server.next.lose = true
+    await expect(server.save('1:OWN-other', 'one')).rejects.toThrow('Failed to fetch')
+    Object.assign(server.row, { data: { value: 'other tab' }, revision: 2 })
+    expect((await server.save('1:OWN-other', 'two')).conflict).toBe(true)
+    expect(server.row.data).toEqual({ value: 'other tab' })
+  })
+
+  it('keeps the text flushed while an older save was running', async () => {
+    const server = serve()
+    let release!: () => void
+    server.next.hold = new Promise(resolve => { release = resolve })
+    const running = server.save('1:OWN-leave', 'first')
+    await waitFor(() => expect(server.row.revision).toBe(1))
+    await server.flush('1:OWN-leave', 'first and latest')
+    release()
+    await running
+    expect(server.cached('1:OWN-leave')).toMatchObject({ data: { value: 'first and latest' }, flushFailed: true })
+    expect((await server.save('1:OWN-leave', 'first and latest')).conflict).toBe(false)
+    expect(server.row.data).toEqual({ value: 'first and latest' })
+  })
+
+  it('counts a second flush of the same text as saved', async () => {
+    const server = serve()
+    server.next.lose = true
+    await server.flush('1:OWN-twice', 'text')
+    const onError = vi.fn()
+    window.addEventListener(UI_STATE_FLUSH_ERROR_EVENT, onError)
+    await server.flush('1:OWN-twice', 'text')
+    window.removeEventListener(UI_STATE_FLUSH_ERROR_EVENT, onError)
+    expect(onError).not.toHaveBeenCalled()
+    expect(server.cached('1:OWN-twice')).toMatchObject({ data: { value: 'text' }, flushPending: false, flushFailed: false })
+    expect(server.row.revision).toBe(1)
+  })
+
+  it('does not put an older save over a flush the server already holds', async () => {
+    const server = serve()
+    // The save is overtaken on the wire: the flush was sent after it and stored before it.
+    const fetchServer = globalThis.fetch
+    let arrive!: () => void
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.keepalive) await new Promise<void>(resolve => { arrive = resolve })
+      return fetchServer(input, init)
+    }))
+    const { wrapper } = setup()
+    const { result } = renderHook(() => useSaveTicketUIState(), { wrapper })
+    const older = result.current.mutateAsync({ ticketId: '1:OWN-order', scope, data: { value: 'older' } })
+    await waitFor(() => expect(arrive).toBeDefined())
+    await server.flush('1:OWN-order', 'newer')
+    await act(async () => { arrive(); expect((await older).conflict).toBe(false) })
+    expect(server.row).toEqual({ data: { value: 'newer' }, revision: 1 })
   })
 })
 

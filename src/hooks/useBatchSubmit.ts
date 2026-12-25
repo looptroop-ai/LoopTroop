@@ -8,6 +8,11 @@ import {
   useSaveTicketUIState,
 } from '@/hooks/useTickets'
 import { flushTicketUiStateSnapshot, UI_STATE_FLUSH_ERROR_EVENT } from '@/components/workspace/approvalHooks'
+import {
+  getTicketUiStateRevision,
+  holdTicketUiStateRevision,
+  rememberTicketUiStateRevision,
+} from '@/lib/ticketUiStateRevision'
 import { INTERVIEW_BATCH_EVENT, parseInterviewBatchEventDetail } from '@/lib/interviewBatchEvents'
 import type { PersistedInterviewBatch } from '@shared/interviewSession'
 import type { AutosaveStatusState } from '@/components/workspace/AutosaveStatus'
@@ -69,6 +74,23 @@ function removeSkippedSelectedOptions(
   return result
 }
 
+/** The saved answers, except for the questions already edited on screen. */
+function keepEdited<T>(
+  saved: Record<string, Record<string, T>> | undefined,
+  current: Record<string, Record<string, T>>,
+  edited: Map<string, Set<string>>,
+): Record<string, Record<string, T>> | undefined {
+  if (!saved || edited.size === 0) return saved
+  const result = { ...saved }
+  for (const [batchKey, questionIds] of edited) {
+    result[batchKey] = {
+      ...Object.fromEntries(Object.entries(saved[batchKey] ?? {}).filter(([id]) => !questionIds.has(id))),
+      ...current[batchKey],
+    }
+  }
+  return result
+}
+
 export function getBatchKey(batch: PersistedInterviewBatch | null | undefined) {
   if (!batch) return null
   return [batch.source, batch.roundNumber ?? 0, batch.batchNumber].join(':')
@@ -108,6 +130,8 @@ export function useBatchSubmit(ticketId: string) {
     serialized: string
     snapshot: PersistedInterviewDrafts
   } | null>(null)
+  /** Questions edited before the saved drafts arrived, as batch key → question ids. */
+  const editedBeforeRestoreRef = useRef(new Map<string, Set<string>>())
   const ticketIdRef = useRef(ticketId)
   /** The batch last typed in or announced. */
   const activeBatchKeyRef = useRef<string | null>(null)
@@ -124,7 +148,11 @@ export function useBatchSubmit(ticketId: string) {
   }, [])
 
   /** A conflict ends with its batch: the draft being protected was for questions already answered. */
-  const noteEditedBatch = useCallback((batchKey: string) => {
+  const noteEdit = useCallback((batchKey: string, questionId: string) => {
+    if (!restoredDraftRef.current) {
+      const edited = editedBeforeRestoreRef.current
+      edited.set(batchKey, (edited.get(batchKey) ?? new Set()).add(questionId))
+    }
     activeBatchKeyRef.current = batchKey
     const conflict = conflictRef.current
     if (!conflict) return
@@ -139,6 +167,7 @@ export function useBatchSubmit(ticketId: string) {
     restoredDraftRef.current = false
     lastSavedSnapshotRef.current = ''
     latestDraftSnapshotRef.current = null
+    editedBeforeRestoreRef.current = new Map()
     // The in-memory maps are keyed by source/round/batch with no ticket in the key, so two tickets
     // sitting at the same interview position share a key. Emptying them here is what stops a submit
     // on the newly opened ticket from posting the previous ticket's answers — `handleSubmitBatch`
@@ -171,9 +200,12 @@ export function useBatchSubmit(ticketId: string) {
     return () => window.removeEventListener(UI_STATE_FLUSH_ERROR_EVENT, reportFlushError)
   }, [enterConflict, ticketId])
 
-  // Restore persisted drafts once on mount / ticket change.
+  useEffect(() => holdTicketUiStateRevision(ticketId, INTERVIEW_DRAFTS_SCOPE), [ticketId])
+
+  // Restore persisted drafts once on mount / ticket change, and again when a later read finds a newer
+  // draft from another tab.
   useEffect(() => {
-    if (restoredDraftRef.current || !persistedDrafts) return
+    if (!persistedDrafts) return
     // Only ever restore this ticket's own payload. The dashboard is remounted per ticket, but a
     // payload held from the previous ticket while the new query is still in flight would otherwise
     // be applied here and then autosaved onto the ticket now on screen.
@@ -183,12 +215,23 @@ export function useBatchSubmit(ticketId: string) {
     // that reaches here through `fetchTicketUIState` carries the id of the ticket it was requested
     // for, so the only way to trip that is to hand the hook a payload from somewhere else.
     if (persistedDrafts.ticketId !== ticketId) return
+    const isNewerDraft = restoredDraftRef.current
+    if (isNewerDraft && (conflictRef.current
+      || !(persistedDrafts.revision > getTicketUiStateRevision(ticketId, INTERVIEW_DRAFTS_SCOPE)))) return
 
     const persisted = persistedDrafts.data
     const flushMeta = persistedDrafts as typeof persistedDrafts & UiStateFlushCacheMeta
     const flushPending = flushMeta.flushPending === true
     const flushFailed = flushMeta.flushFailed === true
     const frame = requestAnimationFrame(() => {
+      rememberTicketUiStateRevision(ticketId, INTERVIEW_DRAFTS_SCOPE, persistedDrafts.revision)
+      // Unsaved text stays on screen and must not be saved over the newer draft.
+      if (isNewerDraft && latestDraftSnapshotRef.current?.serialized !== lastSavedSnapshotRef.current) {
+        enterConflict()
+        return
+      }
+      const edited = editedBeforeRestoreRef.current
+      editedBeforeRestoreRef.current = new Map()
       const persistedSkippedQuestions = persisted?.skippedQuestions
         ? deserializeSkipped(persisted.skippedQuestions)
         : {}
@@ -196,14 +239,22 @@ export function useBatchSubmit(ticketId: string) {
       // ticket change above emptied these maps, which leaves only answers the user has typed on
       // this ticket while the query was still in flight. The baseline snapshot below still records
       // what is actually on disk, so that typing reads as unsaved and the next autosave stores it.
-      setDraftAnswers((current) => persisted?.draftAnswers ?? current)
-      setSkippedQuestions((current) => (persisted?.skippedQuestions ? persistedSkippedQuestions : current))
+      setDraftAnswers((current) => keepEdited(persisted?.draftAnswers, current, edited) ?? current)
+      setSkippedQuestions((current) => {
+        if (!persisted?.skippedQuestions) return current
+        const next = { ...persistedSkippedQuestions }
+        for (const [batchKey, questionIds] of edited) {
+          next[batchKey] = new Set([...(next[batchKey] ?? [])].filter((id) => !questionIds.has(id)))
+          for (const id of current[batchKey] ?? []) next[batchKey].add(id)
+        }
+        return next
+      })
       setBatchSelectedOptions((current) =>
         persisted?.selectedOptions
-          ? removeSkippedSelectedOptions(persisted.selectedOptions, persistedSkippedQuestions)
+          ? keepEdited(removeSkippedSelectedOptions(persisted.selectedOptions, persistedSkippedQuestions), current, edited) ?? current
           : current,
       )
-      setBatchSkipReasons((current) => persisted?.skipReasons ?? current)
+      setBatchSkipReasons((current) => keepEdited(persisted?.skipReasons, current, edited) ?? current)
 
       const snapshot: PersistedInterviewDrafts = {
         draftAnswers: persisted?.draftAnswers ?? {},
@@ -222,9 +273,16 @@ export function useBatchSubmit(ticketId: string) {
       setLastAutosavedAt(persistedDrafts.updatedAt ? new Date(persistedDrafts.updatedAt) : null)
       setAutosaveState(flushFailed ? 'error' : flushPending ? 'saving' : 'saved')
       setDraftsRestoreTick((current) => current + 1)
+      // The question looked empty while it was edited, so the edit must not be saved over its stored answer.
+      const isStored = (batchKey: string, id: string) => Boolean(
+        snapshot.draftAnswers[batchKey]?.[id]?.trim()
+        || snapshot.selectedOptions[batchKey]?.[id]?.length
+        || snapshot.skippedQuestions[batchKey]?.includes(id),
+      )
+      if ([...edited].some(([batchKey, ids]) => [...ids].some((id) => isStored(batchKey, id)))) enterConflict()
     })
     return () => cancelAnimationFrame(frame)
-  }, [persistedDrafts, ticketId])
+  }, [enterConflict, persistedDrafts, ticketId])
 
   // Interview batch events forwarded from the ticket stream.
   useEffect(() => {
@@ -337,7 +395,7 @@ export function useBatchSubmit(ticketId: string) {
 
   const handleBatchAnswer = useCallback((currentBatchKey: string | null, questionId: string, value: string) => {
     if (!currentBatchKey) return
-    noteEditedBatch(currentBatchKey)
+    noteEdit(currentBatchKey, questionId)
     setDraftAnswers((current) => ({
       ...current,
       [currentBatchKey]: {
@@ -355,11 +413,11 @@ export function useBatchSubmit(ticketId: string) {
       })
       clearSkipReason(currentBatchKey, questionId)
     }
-  }, [clearSkipReason, noteEditedBatch])
+  }, [clearSkipReason, noteEdit])
 
   const handleSkipQuestion = useCallback((currentBatchKey: string | null, questionId: string) => {
     if (!currentBatchKey) return
-    noteEditedBatch(currentBatchKey)
+    noteEdit(currentBatchKey, questionId)
     setDraftAnswers((current) => ({
       ...current,
       [currentBatchKey]: {
@@ -385,11 +443,11 @@ export function useBatchSubmit(ticketId: string) {
         [currentBatchKey]: nextBatchOpts,
       }
     })
-  }, [noteEditedBatch])
+  }, [noteEdit])
 
   const handleSkipReasonChange = useCallback((currentBatchKey: string | null, questionId: string, reason: string) => {
     if (!currentBatchKey) return
-    noteEditedBatch(currentBatchKey)
+    noteEdit(currentBatchKey, questionId)
     setBatchSkipReasons((current) => ({
       ...current,
       [currentBatchKey]: {
@@ -397,11 +455,11 @@ export function useBatchSubmit(ticketId: string) {
         [questionId]: reason,
       },
     }))
-  }, [noteEditedBatch])
+  }, [noteEdit])
 
   const handleUnskipQuestion = useCallback((currentBatchKey: string | null, questionId: string) => {
     if (!currentBatchKey) return
-    noteEditedBatch(currentBatchKey)
+    noteEdit(currentBatchKey, questionId)
     setSkippedQuestions((current) => {
       const prev = current[currentBatchKey]
       if (!prev?.has(questionId)) return current
@@ -412,11 +470,11 @@ export function useBatchSubmit(ticketId: string) {
     // The reason explained a skip that is no longer happening. Keeping it would
     // let it re-attach if the question were skipped again for a different reason.
     clearSkipReason(currentBatchKey, questionId)
-  }, [clearSkipReason, noteEditedBatch])
+  }, [clearSkipReason, noteEdit])
 
   const handleOptionToggle = useCallback((currentBatchKey: string | null, questionId: string, optionId: string, isSingleChoice: boolean) => {
     if (!currentBatchKey) return
-    noteEditedBatch(currentBatchKey)
+    noteEdit(currentBatchKey, questionId)
     setBatchSelectedOptions((current) => {
       const batchOpts = current[currentBatchKey] ?? {}
       const currentSelected = batchOpts[questionId] ?? []
@@ -444,7 +502,7 @@ export function useBatchSubmit(ticketId: string) {
       return { ...current, [currentBatchKey]: next }
     })
     clearSkipReason(currentBatchKey, questionId)
-  }, [clearSkipReason, noteEditedBatch])
+  }, [clearSkipReason, noteEdit])
 
   const handleSubmitBatch = useCallback(async (
     currentBatch: PersistedInterviewBatch | null,

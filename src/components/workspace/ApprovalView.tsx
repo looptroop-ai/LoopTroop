@@ -45,6 +45,7 @@ import {
   useDebouncedApprovalUiState,
   approveArtifact,
   fixCoverageGaps,
+  useUiStateRead,
 } from './approvalHooks'
 import { apiFilePath, apiTicketPath } from '@/lib/apiPaths'
 import { throwIfNotOk } from '@/lib/fetchError'
@@ -220,7 +221,9 @@ function BeadsApprovalPane({
   const queryClient = useQueryClient()
   const { mutateAsync: saveUiState } = useSaveTicketUIState()
   const uiStateScope = 'approval_beads'
-  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = useTicketUIState<BeadsApprovalUiState>(ticket.id, uiStateScope, true)
+  const uiStateQuery = useTicketUIState<BeadsApprovalUiState>(ticket.id, uiStateScope, true)
+  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = uiStateQuery
+  const uiStateRead = useUiStateRead(ticket.id, uiStateScope, uiStateQuery)
   const uiStateFlushState = persistedUiState?.flushFailed
     ? 'failed' as const
     : persistedUiState?.flushPending
@@ -401,8 +404,12 @@ function BeadsApprovalPane({
     // and `data` is undefined then too. Latching on that would discard the
     // draft and arm the autosave to write the defaults over the server's copy
     // — from a request that never read it. Waiting means the retry restores.
-    ready: !isBeadsPending && fetchedBeads !== undefined && isUiStateSuccess,
+    //
+    // Not while it is refetching either: the cached copy may be older than a draft another tab
+    // saved, and that read makes the next autosave current, so it would overwrite the newer draft.
+    ready: !isBeadsPending && fetchedBeads !== undefined && !uiStateRead.isReading && (isUiStateSuccess || persistedUiState !== undefined),
     persisted: persistedUiState?.data,
+    persistedSource: { ticketId: ticket.id, scope: uiStateScope, revision: persistedUiState?.revision },
     restoredDraftRef,
     restoredSnapshotRef,
     lastSavedSnapshotRef,
@@ -447,7 +454,7 @@ function BeadsApprovalPane({
       }
     },
   })
-  const canStartEditing = Boolean(currentContentSha256) && (draftRestored || isUiStateError)
+  const canStartEditing = Boolean(currentContentSha256) && (draftRestored || isUiStateError || uiStateRead.timedOut)
 
   useApprovalFocusAnchor(ticket.id, BEADS_APPROVAL_FOCUS_EVENT)
 
@@ -560,9 +567,13 @@ function BeadsApprovalPane({
         }),
       })
 
-      // Keep this decision tied to the protocol status. The server may reword
-      // its detail without changing the concurrency contract.
-      staleResponse = response.status === 409
+      // The server also answers 409 while a coverage fix runs, when the file has
+      // not changed and reloading would only lose the draft. A stale save is the
+      // one that carries the current hash; its wording may change.
+      if (response.status === 409) {
+        const refusal: unknown = await response.clone().json().catch(() => null)
+        staleResponse = isRecord(refusal) && typeof refusal.currentContentSha256 === 'string'
+      }
       await throwIfNotOk(response, 'Failed to save beads')
 
       // Cache only the server's canonical tuple. The route derives dependency
@@ -632,7 +643,7 @@ function BeadsApprovalPane({
       setSaveError(staleResponse
         ? `${message}. Reload to work from the file that is there now. Reloading replaces your draft with it.`
         : message)
-      if (staleResponse) setStaleSave(true)
+      setStaleSave(staleResponse)
     } finally {
       setIsSaving(false)
     }

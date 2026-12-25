@@ -29,6 +29,7 @@ import {
   useApprovalPaneState,
   useApprovalEditMode,
   useLoadedContentHash,
+  useUiStateRead,
 } from './approvalHooks'
 import { apiTicketPath } from '@/lib/apiPaths'
 import { throwIfNotOk } from '@/lib/fetchError'
@@ -97,7 +98,9 @@ export function InterviewApprovalPane({
     () => getCascadeEditWarningMessage(ticket.status, 'interview', ticket.previousStatus),
     [ticket.status, ticket.previousStatus],
   )
-  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = useTicketUIState<InterviewApprovalUiState>(ticket.id, uiStateScope, true)
+  const uiStateQuery = useTicketUIState<InterviewApprovalUiState>(ticket.id, uiStateScope, true)
+  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = uiStateQuery
+  const uiStateRead = useUiStateRead(ticket.id, uiStateScope, uiStateQuery)
   const persistedUiStateFlushMeta = persistedUiState as typeof persistedUiState & {
     flushPending?: boolean
     flushFailed?: boolean
@@ -172,8 +175,12 @@ export function InterviewApprovalPane({
     // answers and arm the autosave to write the empty ones over the server's
     // copy — from a request that never read it. Waiting means the retry
     // restores.
-    ready: !isLoading && isUiStateSuccess,
+    //
+    // Not while it is refetching either: the cached copy may be older than a draft another tab
+    // saved, and that read makes the next autosave current, so it would overwrite the newer draft.
+    ready: !isLoading && !uiStateRead.isReading && (isUiStateSuccess || persistedUiState !== undefined),
     persisted: persistedUiState?.data,
+    persistedSource: { ticketId: ticket.id, scope: uiStateScope, revision: persistedUiState?.revision },
     restoredDraftRef,
     restoredSnapshotRef,
     lastSavedSnapshotRef,
@@ -206,7 +213,7 @@ export function InterviewApprovalPane({
       }
     },
   })
-  const canStartEditing = draftRestored || isUiStateError
+  const canStartEditing = draftRestored || isUiStateError || uiStateRead.timedOut
 
   useApprovalFocusAnchor(ticket.id, INTERVIEW_APPROVAL_FOCUS_EVENT)
 

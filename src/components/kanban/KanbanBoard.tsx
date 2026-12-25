@@ -148,9 +148,12 @@ export function KanbanBoard() {
     refetch: refetchTickets,
     isFetching: isFetchingTickets,
   } = useTickets()
-  const { data: projects = [] } = useProjects()
+  const { data: loadedProjects } = useProjects()
+  const projects = useMemo(() => loadedProjects ?? [], [loadedProjects])
 
-  const selectedProjectId = state.filters?.projectId ?? null
+  const filteredProjectId = state.filters?.projectId ?? null
+  // The saved filter can name a project that was deleted since.
+  const selectedProjectId = loadedProjects?.some(p => p.id === filteredProjectId) === false ? null : filteredProjectId
   const selectedProject = useMemo(() => {
     if (selectedProjectId === null) return null
     return projects.find(p => p.id === selectedProjectId) || null

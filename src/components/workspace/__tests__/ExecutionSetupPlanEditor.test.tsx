@@ -580,4 +580,46 @@ describe('ExecutionSetupPlanEditor environment variables', () => {
 
     expect(screen.getAllByLabelText('Environment variable 1 name')[0]).toHaveValue('A')
   })
+
+  it.each([
+    ['Move Workspace Probes 1 down', ['A', 'B']],
+    ['Remove Workspace Probes 1', ['B']],
+    ['Remove Prepare command 1', ['B']],
+  ])('moves an unfinished variable name along with its command on "%s"', (button, expected) => {
+    const plan = buildPlan()
+    const commands = ['one', 'two'].map((program) => ({
+      mode: 'process' as const, program, args: [], cwd: '.', env: { A: '1', B: '2' },
+    }))
+    plan.workspaceProbes = []
+    plan.gitHooks.validationCommands = []
+    if (button.includes('Prepare')) plan.projectCommands.prepare = commands
+    else plan.workspaceProbes = commands.map((command) => ({ id: command.program, purpose: '', command }))
+    function Controlled() {
+      const [current, setCurrent] = useState(plan)
+      return <ExecutionSetupPlanEditor plan={current} onChange={setCurrent} />
+    }
+    render(<Controlled />)
+    const draftedRow = button.startsWith('Move') ? 0 : 1
+    fireEvent.change(screen.getAllByLabelText('Environment variable 1 name')[draftedRow]!, { target: { value: 'B' } })
+
+    fireEvent.click(screen.getByRole('button', { name: button }))
+
+    expect(screen.getAllByLabelText('Environment variable 1 name').map((field) => (field as HTMLInputElement).value)).toEqual(expected)
+  })
+
+  it('does not hand an unfinished variable name of a removed project command to the next one', () => {
+    const plan = buildPlan()
+    plan.workspaceProbes = []
+    plan.gitHooks.validationCommands = []
+    plan.projectCommands.prepare = ['one', 'two'].map((program) => ({ mode: 'process', program, args: [], cwd: '.', env: { A: '1', B: '2' } }))
+    function Controlled() {
+      const [current, setCurrent] = useState(plan)
+      return <ExecutionSetupPlanEditor plan={current} onChange={setCurrent} />
+    }
+    render(<Controlled />)
+    fireEvent.change(screen.getAllByLabelText('Environment variable 1 name')[0]!, { target: { value: 'B' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Prepare command 1' }))
+
+    expect(screen.getByLabelText('Environment variable 1 name')).toHaveValue('A')
+  })
 })

@@ -113,6 +113,17 @@ describe('useTicketHistoricalLogs', () => {
     expect(result.current.entries.map(getLogEntryIdentity)).toEqual(keys)
   })
 
+  it('asks for older pages as large as the first when the caller wants more than the default', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const older = historyRequestUrl(input).searchParams.has('before')
+      return historyPage(older ? 'old' : 'new', 'entry', older ? null : 'cursor', !older)
+    })
+    const { result } = renderHistoricalLogs({ scope: 'phase', phase: 'CODING', view: 'activity', limit: 500 })
+    await waitFor(() => expect(result.current.hasOlder).toBe(true))
+    await act(async () => { await result.current.fetchOlder() })
+    expect(fetchSpy.mock.calls.map(([input]) => historyRequestUrl(input).searchParams.get('limit'))).toEqual(['500', '500'])
+  })
+
   it('requests the fallback failure window before limiting records and isolates its cache and export', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(input => {
       const url = historyRequestUrl(input)

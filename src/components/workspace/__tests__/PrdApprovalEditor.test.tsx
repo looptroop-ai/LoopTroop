@@ -148,7 +148,6 @@ describe('PrdApprovalEditor', () => {
       epics: [expect.objectContaining({ id: '' }), expect.objectContaining({ id: 'EPIC-A' })],
     }))
     const movedEpicTrigger = screen.getByRole('button', { name: /EPIC-A Test epic 1 story/ })
-    fireEvent.click(movedEpicTrigger)
     const moveUp = epicEditor(movedEpicTrigger).getAllByRole('button', { name: 'Move Up' })[0]
     assert(moveUp)
     fireEvent.click(moveUp)
@@ -268,5 +267,26 @@ describe('PrdApprovalEditor', () => {
 
     expect(screen.queryByRole('button', { name: /EPIC-1 Untitled epic/ })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /EPIC-2 Untitled epic/ })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it.each([
+    ['moved', 'Move Down', true],
+    ['shifted by removing the epic before it', 'Remove Epic', false],
+  ])('keeps an open epic open when it is %s', (_name, button, isActedOn) => {
+    render(<ControlledEditor initialDraft={buildPrdApprovalDraft(makePrdDocument({ epics: [] }))} onChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Add Epic' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add Epic' }))
+    const [first, second] = [/EPIC-1 Untitled/, /EPIC-2 Untitled/].map((name) => screen.getByRole('button', { name }))
+    fireEvent.click(first!)
+    if (!isActedOn) fireEvent.click(second!)
+    fireEvent.click(epicEditor(first!).getByRole('button', { name: button }))
+
+    const kept = screen.getByRole('button', { name: isActedOn ? /EPIC-1 Untitled/ : /EPIC-2 Untitled/ })
+    expect(kept).toHaveAttribute('aria-expanded', 'true')
+    if (isActedOn) expect(screen.getByRole('button', { name: /EPIC-2 Untitled/ })).toHaveAttribute('aria-expanded', 'false')
+
+    // An epic added afterwards starts closed.
+    fireEvent.click(screen.getByRole('button', { name: 'Add Epic' }))
+    expect(screen.getAllByRole('button', { name: /EPIC-\d Untitled/ }).at(-1)).toHaveAttribute('aria-expanded', 'false')
   })
 })

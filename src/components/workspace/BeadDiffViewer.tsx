@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Loader2, FileCode2, ChevronRight, ChevronDown } from 'lucide-react'
-import { parseDiffStats, parseFileDiffs, computeLineNumbersWithWordDiff, type FileDiff } from './diffUtils'
+import { parseDiffStats, parseFileDiffs, computeLineNumbersWithWordDiff, isFileHeaderLine, type DiffLineInfo, type FileDiff } from './diffUtils'
 import { renderUnifiedDiffLineText } from './diffWordHighlights'
 import { getBeadDiffQueryKey } from '@/lib/beadDiffQuery'
 import { apiTicketPath } from '@/lib/apiPaths'
@@ -25,18 +25,19 @@ async function fetchBeadDiff(ticketId: string, beadId: string, signal?: AbortSig
   return response.json()
 }
 
-function lineClassName(line: string): string {
+function lineClassName(info: DiffLineInfo): string {
+  const line = info.text
   let className = 'px-3 py-px'
   if (line.startsWith('diff --git')) {
     className += ' text-foreground font-semibold bg-muted/50'
   } else if (line.startsWith('@@')) {
     className += ' text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-950/20'
-  } else if (line.startsWith('+') && !line.startsWith('+++')) {
-    className += ' text-green-700 dark:text-green-400 bg-green-50/60 dark:bg-green-950/20'
-  } else if (line.startsWith('-') && !line.startsWith('---')) {
-    className += ' text-red-700 dark:text-red-400 bg-red-50/60 dark:bg-red-950/20'
-  } else if (line.startsWith('---') || line.startsWith('+++')) {
+  } else if (isFileHeaderLine(info)) {
     className += ' text-muted-foreground font-medium'
+  } else if (line.startsWith('+')) {
+    className += ' text-green-700 dark:text-green-400 bg-green-50/60 dark:bg-green-950/20'
+  } else if (line.startsWith('-')) {
+    className += ' text-red-700 dark:text-red-400 bg-red-50/60 dark:bg-red-950/20'
   } else {
     className += ' text-muted-foreground'
   }
@@ -65,7 +66,7 @@ function FileDiffBlock({ file }: { file: FileDiff }) {
         return (
           <div className="text-xs font-mono leading-relaxed overflow-auto">
             {numbered.map((info, i) => (
-              <span key={i} className={`${lineClassName(info.text)} grid grid-cols-[3.5ch_3.5ch_minmax(0,1fr)] items-start gap-x-1`}>
+              <span key={i} className={`${lineClassName(info)} grid grid-cols-[3.5ch_3.5ch_minmax(0,1fr)] items-start gap-x-1`}>
                 <span className="text-right text-muted-foreground/50 select-none">{info.oldNum ?? ' '}</span>
                 <span className="text-right text-muted-foreground/50 select-none">{info.newNum ?? ' '}</span>
                 <span className="min-w-0 whitespace-pre-wrap break-words break-all [overflow-wrap:anywhere]">

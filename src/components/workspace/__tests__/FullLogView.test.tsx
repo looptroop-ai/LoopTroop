@@ -53,6 +53,7 @@ vi.mock('@/context/useLogContext', () => ({
 }))
 
 import { FullLogView } from '../FullLogView'
+import * as logFormat from '../logFormat'
 import { buildBeadSections } from '../logGroupingHelpers'
 
 const writeTextMock = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve())
@@ -190,6 +191,15 @@ beforeEach(() => {
 })
 
 describe('FullLogView', () => {
+  it('never mounts every row of a large log, not even for the first render', async () => {
+    getAllLogsMock.mockReturnValue(Array.from({ length: 250 }, (_, index) => makeLog(`bulk-${index}`, `[SYS] Bulk row ${index}`, 'CODING')))
+    const formatTimestamp = vi.spyOn(logFormat, 'formatTimestamp')
+    await renderWithTooltipProvider(<FullLogView />)
+
+    expect(screen.getByTestId('virtualized-log-list')).toBeInTheDocument()
+    expect(formatTimestamp.mock.calls.length).toBeLessThan(50)
+    formatTimestamp.mockRestore()
+  })
 
   it('loads lifecycle AI details only after its panel is opened', async () => {
     getAllLogsMock.mockReturnValue([

@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, useRef, useEffect, useCallback } from 'react'
+import { memo, useMemo, useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { useLogs } from '@/context/useLogContext'
 import { getLogEntryIdentity, mergeEntriesBatch, type LogEntry } from '@/context/logUtils'
 import { useQuery } from '@tanstack/react-query'
@@ -20,6 +20,8 @@ import { useSelectedPhaseAttempt } from './useSelectedPhaseAttempt'
 import { BeadDiffViewer } from './BeadDiffViewer'
 import { renderCommandSpec, type CommandSpec } from '@shared/commandSpec'
 import { LogEntryRow } from './LogLine'
+import { Virtuoso } from 'react-virtuoso'
+import { useVirtualFirstItemIndex } from './logVirtualization'
 import { filterBeadLogEntries, formatLocaleDateTime, formatLogLine } from './logFormat'
 import { LogColorLegend } from './LogColorLegend'
 import { VerificationSummaryPanel } from './VerificationSummaryPanel'
@@ -1103,6 +1105,44 @@ const BeadGrid = memo(function BeadGrid({
   )
 })
 
+function BeadLogRows({ entries, viewKey, scrollParent, isAutoScroll }: {
+  entries: LogEntry[]
+  viewKey: string
+  scrollParent: HTMLDivElement | null
+  isAutoScroll: boolean
+}) {
+  // The scroll area is remounted for each view, so on the first render `scrollParent` is still the previous one.
+  const [hasOwnScrollParent, setHasOwnScrollParent] = useState(false)
+  useLayoutEffect(() => setHasOwnScrollParent(true), [])
+  const itemKeys = useMemo(() => entries.map(getLogEntryIdentity), [entries])
+  const firstItemIndex = useVirtualFirstItemIndex(itemKeys, itemKeys[0], viewKey)
+
+  if (entries.length <= 200) {
+    return entries.map((entry, i) => (
+      <LogEntryRow key={getLogEntryIdentity(entry)} entry={entry} index={i} showModelName />
+    ))
+  }
+  if (!hasOwnScrollParent || !scrollParent) return null
+  return (
+    <Virtuoso
+      data={entries}
+      computeItemKey={(_, entry) => getLogEntryIdentity(entry)}
+      customScrollParent={scrollParent}
+      data-testid="virtualized-log-list"
+      firstItemIndex={firstItemIndex}
+      initialTopMostItemIndex={entries.length - 1}
+      followOutput={isAutoScroll ? 'smooth' : false}
+      itemContent={(index, entry) => (
+        <>
+          <LogEntryRow entry={entry} index={index - firstItemIndex} showModelName />
+          {/* A row drops its separator when it is the last child, and each row here has a wrapper of its own. */}
+          {index - firstItemIndex < entries.length - 1 && <span hidden />}
+        </>
+      )}
+    />
+  )
+}
+
 export function CodingView({ ticket, readOnly }: CodingViewProps) {
   const [rawViewingBeadId, setViewingBeadId] = useState<string | null>(null)
   const [detailTab, setDetailTab] = useState<BeadDetailTab>('details')
@@ -1150,7 +1190,7 @@ export function CodingView({ ticket, readOnly }: CodingViewProps) {
   
   // -- Auto-scroll state for the model log tab --
   const {
-    viewportRef, setViewportRef, setContentRef, autoScrollEnabledRef, isAutoScroll, isAtTop,
+    viewportRef, setViewportRef, scrollParent, setContentRef, autoScrollEnabledRef, isAutoScroll, isAtTop,
     scheduleScrollToBottom, enableAutoScroll,
   } = useLogScrollAnchor({ rebindKey: detailTab })
 
@@ -1182,7 +1222,6 @@ export function CodingView({ ticket, readOnly }: CodingViewProps) {
       ? (ticket.runtime.beads ?? []).map((bead) => normalizeBead(bead))
       : [],
     staleTime: QUERY_STALE_TIME_5S,
-    refetchOnMount: false,
   })
   const beads = useMemo(
     () => hasBeadControls
@@ -1648,9 +1687,7 @@ export function CodingView({ ticket, readOnly }: CodingViewProps) {
                       rows stop following the tail. */}
                   <div ref={setContentRef} className="font-mono text-xs bg-muted rounded-md p-3 min-h-[100px] w-full max-w-full">
                     {selectedBeadLogEntries.length > 0 ? (
-                      selectedBeadLogEntries.map((entry, i) => (
-                        <LogEntryRow key={getLogEntryIdentity(entry)} entry={entry} index={i} showModelName />
-                      ))
+                      <BeadLogRows entries={selectedBeadLogEntries} viewKey={beadLogViewKey} scrollParent={scrollParent} isAutoScroll={isAutoScroll} />
                     ) : (
                       <span className="text-muted-foreground/50 italic">No logs for this bead.</span>
                     )}

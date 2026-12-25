@@ -10,6 +10,7 @@ import {
   parseFileDiffs,
   sortBeadCommitsByPriority,
   computeLineNumbersWithWordDiff,
+  isFileHeaderLine,
   type FileDiff,
   type FileDiffGroup,
 } from '../diffUtils'
@@ -39,7 +40,7 @@ function DiffFileSection({ file }: { file: FileDiff }) {
           <div className="border-t border-border/40 bg-[var(--color-card)] overflow-auto">
             <div className="text-xs font-mono leading-[1.6]">
               {numbered.map((info, i) => {
-                if (info.text.startsWith('---') || info.text.startsWith('+++')) return null
+                if (isFileHeaderLine(info)) return null
                 let className = 'px-4'
                 if (info.text.startsWith('@@')) {
                   className += ' text-blue-600 dark:text-blue-400 bg-blue-500/5 py-0.5 font-medium border-y border-blue-500/10'

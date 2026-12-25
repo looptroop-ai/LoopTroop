@@ -73,4 +73,16 @@ describe('YamlEditor', () => {
     act(() => editorFrom(root!).dispatch({ changes: { from: 0, insert: 'a' } }))
     expect(editorFrom(root).state.doc.toString()).toBe('ab')
   })
+
+  it.each([
+    ['a plain text', 'name: server\n'],
+    ['a text with Windows line endings', 'name: server\r\nsteps: []\r\n'],
+  ])('does not report %s set from outside as an edit', (_label, incoming) => {
+    const onChange = vi.fn()
+    const view = render(<YamlEditor value="" onChange={onChange} />)
+    view.rerender(<YamlEditor value={incoming} onChange={onChange} />)
+
+    expect(editorFrom(view.container).state.doc.toString()).toBe(incoming.replaceAll('\r\n', '\n'))
+    expect(onChange).not.toHaveBeenCalled()
+  })
 })

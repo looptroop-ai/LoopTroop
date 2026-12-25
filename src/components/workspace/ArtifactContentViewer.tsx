@@ -1,4 +1,4 @@
-import { use, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, use, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import * as jsYaml from 'js-yaml'
 import { renderCommandSpec, type CommandSpec } from '@shared/commandSpec'
 import { isCouncilMemberOutcome, isCouncilVotingControlPhase } from '@shared/councilMembers'
@@ -276,7 +276,8 @@ function getSelectedOptionLabels(question: InterviewArtifactQuestion): string[] 
   return selectedOptionIds.map((id) => labelMap.get(id) ?? id)
 }
 
-function InterviewDraftView({ content }: { content: string }) {
+// The four draft views are memoised because `ArtifactContent` renders again for every streamed log line while drafting.
+const InterviewDraftView = memo(function InterviewDraftView({ content }: { content: string }) {
   const questions = parseInterviewQuestions(content)
 
   if (questions.length === 0) return null
@@ -297,7 +298,7 @@ function InterviewDraftView({ content }: { content: string }) {
       ))}
     </div>
   )
-}
+})
 
 function InterviewInspirationTooltip({ inspiration }: { inspiration: InspirationDiffSource }) {
   const modelName = inspiration.memberId ? getModelDisplayName(inspiration.memberId) : 'Unknown model'
@@ -1356,7 +1357,7 @@ function buildCoverageRawSources(coverageResult: CoverageArtifactData | null): R
   }]
 }
 
-export function InterviewAnswersView({ content, hideSummary = false, hideAiAnswerBadge = false }: { content: string; hideSummary?: boolean; hideAiAnswerBadge?: boolean }) {
+export const InterviewAnswersView = memo(function InterviewAnswersView({ content, hideSummary = false, hideAiAnswerBadge = false }: { content: string; hideSummary?: boolean; hideAiAnswerBadge?: boolean }) {
   const interviewDocument = parseInterviewDocument(content)
   if (interviewDocument) {
     return <InterviewDocumentView document={interviewDocument} defaultGroupsOpen={false} hideSummary={hideSummary} hideAiAnswerBadge={hideAiAnswerBadge} />
@@ -1502,7 +1503,7 @@ export function InterviewAnswersView({ content, hideSummary = false, hideAiAnswe
       ))}
     </div>
   )
-}
+})
 
 function renderBeadGuidance(guidance: RawBead['contextGuidance']): React.ReactNode {
   if (!guidance) return null
@@ -1904,7 +1905,7 @@ function isStructuredPrdArtifactId(artifactId?: string): boolean {
   return isPrdDraftArtifactId(artifactId) || isRefinedPrdArtifactId(artifactId)
 }
 
-export function PrdDraftView({ content }: { content: string }) {
+export const PrdDraftView = memo(function PrdDraftView({ content }: { content: string }) {
   const parsed = parsePrdDocument(content)
   if (parsed && Array.isArray(parsed.epics)) {
     const technicalSections = PRD_TECHNICAL_SECTION_CONFIG
@@ -2029,9 +2030,9 @@ export function PrdDraftView({ content }: { content: string }) {
       ))}
     </div>
   )
-}
+})
 
-export function BeadsDraftView({ content, parsedBeads }: { content: string; parsedBeads?: RawBead[] | null }) {
+export const BeadsDraftView = memo(function BeadsDraftView({ content, parsedBeads }: { content: string; parsedBeads?: RawBead[] | null }) {
   // See `ExpandedPlanDiffView`: the parser warns per dropped entry, so parsing
   // in the render body repeats those warnings on every re-render.
   const beadsArray = useMemo(
@@ -2276,7 +2277,7 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
       ))}
     </div>
   )
-}
+})
 
 /**
  * A member draft with nothing to show yet. Only `pending` and `completed` reach

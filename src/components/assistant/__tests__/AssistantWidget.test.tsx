@@ -519,9 +519,12 @@ it('keeps the jump control visible when a reply finishes after the user scrolls 
     clientHeight: { configurable: true, get: () => 500 },
     scrollTop: { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value } },
   })
-  scrollTop = 100
-  fireEvent.scroll(viewport)
-  const jumpButton = screen.getByRole('button', { name: 'Back to bottom' })
+  // Repeated, because the new conversation becoming active pins the view to the bottom once more.
+  const jumpButton = await waitFor(() => {
+    scrollTop = 100
+    fireEvent.scroll(viewport)
+    return screen.getByRole('button', { name: 'Back to bottom' })
+  })
   expect(jumpButton.parentElement).toBe(viewport.parentElement)
 
   const encoder = new TextEncoder()

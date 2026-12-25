@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import * as yaml from 'js-yaml'
 import type { Bead } from '../../phases/beads/types'
 import { TEST } from '../../test/factories'
@@ -94,6 +94,22 @@ describe('ticket runtime projection', () => {
     expect(state.beads[0]?.failedIterationNotes).toEqual([
       { timestamp: TEST.timestamp, iteration: 2, content: 'retry with refreshed context' },
     ])
+  })
+
+  it('leaves an unchanged projection alone and restores a damaged one', async () => {
+    const { ticket, paths } = await createInitializedTestTicket(repoManager, { title: 'Unchanged projection' })
+    syncTicketRuntimeProjection(ticket.id)
+    const statePath = `${paths.ticketDir}/runtime/state.yaml`
+    const written = readFileSync(statePath, 'utf8')
+    const longAgo = new Date('2020-01-01T00:00:00.000Z')
+    utimesSync(statePath, longAgo, longAgo)
+
+    syncTicketRuntimeProjection(ticket.id)
+    expect(statSync(statePath).mtimeMs).toBe(longAgo.getTime())
+
+    writeFileSync(statePath, 'ticket: truncat')
+    syncTicketRuntimeProjection(ticket.id)
+    expect(readFileSync(statePath, 'utf8')).toBe(written)
   })
 
   it('removes state.yaml for terminal tickets', async () => {

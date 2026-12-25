@@ -1,7 +1,7 @@
 import { rmSync } from 'node:fs'
 import * as yaml from 'js-yaml'
 import { isTerminalWorkflowStatus } from '@shared/workflowMeta'
-import { getTicketByRef, resolveTicketContainedPath, writeTicketFile, listTickets, type PublicTicket } from './ticketQueries'
+import { getTicketByRef, readTicketFile, resolveTicketContainedPath, writeTicketFile, listTickets, type PublicTicket } from './ticketQueries'
 import { getErrorMessage } from '@shared/typeGuards'
 
 function buildRuntimeProjection(ticket: PublicTicket) {
@@ -63,11 +63,23 @@ export function syncTicketRuntimeProjection(ticketOrRef: PublicTicket | string):
     return
   }
 
-  writeTicketFile(ticket.id, 'runtime/state.yaml', yaml.dump(buildRuntimeProjection(ticket), {
+  const projection = yaml.dump(buildRuntimeProjection(ticket), {
     noRefs: true,
     lineWidth: 120,
     sortKeys: false,
-  }))
+  })
+  // Startup rebuilds every open ticket and most have not changed; each durable write costs several fsyncs.
+  if (isProjectionCurrent(ticket.id, projection)) return
+  writeTicketFile(ticket.id, 'runtime/state.yaml', projection)
+}
+
+function isProjectionCurrent(ticketRef: string, projection: string): boolean {
+  try {
+    return readTicketFile(ticketRef, 'runtime/state.yaml') === projection
+  } catch {
+    // Unreadable: writing replaces it, or reports why it cannot.
+    return false
+  }
 }
 
 export function rebuildTicketRuntimeProjections(): number {

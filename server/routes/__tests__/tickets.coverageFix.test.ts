@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
@@ -40,6 +40,7 @@ vi.mock('../../machines/persistence', async () => {
       if (event.type === 'APPROVE') {
         storage.patchTicket(String(ticketRef), { status: 'DRAFTING_BEADS' })
       }
+      if (event.type === 'CANCEL') storage.patchTicket(String(ticketRef), { status: 'CANCELED' })
       return { value: event.type }
     }),
     getTicketState: vi.fn((ticketRef: string | number) => {
@@ -52,6 +53,8 @@ vi.mock('../../machines/persistence', async () => {
 })
 
 const { ticketRouter } = await import('../tickets')
+const { beadsRouter } = await import('../beads')
+const { filesRouter } = await import('../files')
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-ticket-route-coverage-fix-',
@@ -218,6 +221,100 @@ describe('ticketRouter coverage gap fix route', () => {
       })
     }
 
+  })
+
+  /** Runs `during` while a fix is waiting on the model, then lets the fix finish. */
+  async function whileFixRuns(
+    app: Hono,
+    ticketId: string,
+    domain: 'prd' | 'beads',
+    during: (signal: AbortSignal) => Promise<void>,
+  ): Promise<Response> {
+    let settle!: (error: Error) => void
+    performCoverageExtraFixMock.mockImplementation(({ signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      settle = reject
+      signal.addEventListener('abort', () => reject(new Error('stopped')))
+    }))
+    const fix = app.request(`/api/tickets/${ticketId}/coverage/fix-gaps`, coverageFixPayload(domain))
+    try {
+      await vi.waitFor(() => expect(performCoverageExtraFixMock).toHaveBeenCalled())
+      await during(performCoverageExtraFixMock.mock.calls[0]![0].signal as AbortSignal)
+    } finally {
+      settle(new Error('finished'))
+    }
+    return await fix
+  }
+
+  it('refuses a PRD save while a fix would overwrite it, and accepts it afterwards', async () => {
+    const { app, ticket, prdRaw } = await setupPrdApprovalTicket()
+    app.route('/api', filesRouter)
+    const prdPath = `${getTicketPaths(ticket.id)!.ticketDir}/prd.yaml`
+    const save = () => app.request(`/api/files/${ticket.id}/prd`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: prdRaw, expectedContentSha256: contentSha256(prdRaw) }),
+    })
+
+    await whileFixRuns(app, ticket.id, 'prd', async () => {
+      const response = await save()
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ error: 'Coverage gap fix is in progress' })
+      expect(readFileSync(prdPath, 'utf8')).toBe(prdRaw)
+    })
+    expect((await save()).status).toBe(200)
+  })
+
+  it('refuses a bead save when a fix began while its body was arriving', async () => {
+    const { app, ticket } = await setupPrdApprovalTicket()
+    app.route('/api', beadsRouter)
+    patchTicket(ticket.id, { status: 'WAITING_BEADS_APPROVAL' })
+    let sendBody!: () => void
+    const save = app.request(`/api/tickets/${ticket.id}/beads`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      duplex: 'half',
+      body: new ReadableStream({
+        start(controller) {
+          sendBody = () => {
+            controller.enqueue(new TextEncoder().encode('[]'))
+            controller.close()
+          }
+        },
+      }),
+    } as RequestInit)
+
+    await whileFixRuns(app, ticket.id, 'beads', async () => {
+      sendBody()
+      const response = await save
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ error: 'Coverage gap fix is in progress' })
+    })
+  })
+
+  it.each([false, true])('stops the fix when the ticket is canceled (deleted: %s)', async (deleteTicket) => {
+    const { app, ticket } = await setupPrdApprovalTicket()
+    const ticketDir = getTicketPaths(ticket.id)!.ticketDir
+    const fix = await whileFixRuns(app, ticket.id, 'prd', async (signal) => {
+      expect(signal.aborted).toBe(false)
+      const canceled = await app.request(`/api/tickets/${ticket.id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deleteTicket }),
+      })
+      expect(canceled.status).toBe(200)
+      expect(signal.aborted).toBe(true)
+    })
+    expect(fix.status).toBe(500)
+    expect(await fix.json()).toEqual({ error: 'Failed to fix coverage gaps', details: 'stopped' })
+    if (deleteTicket) expect(existsSync(ticketDir)).toBe(false)
+  })
+
+  it('gives a later fix a signal that is not already aborted', async () => {
+    const { app, ticket } = await setupPrdApprovalTicket()
+    const { cancelTicket } = await import('../../workflow/phases/state')
+    await whileFixRuns(app, ticket.id, 'prd', async () => { cancelTicket(ticket.id) })
+    performCoverageExtraFixMock.mockClear()
+    await whileFixRuns(app, ticket.id, 'prd', async (signal) => { expect(signal.aborted).toBe(false) })
   })
 
   it('blocks beads approval while a beads coverage fix is running', async () => {

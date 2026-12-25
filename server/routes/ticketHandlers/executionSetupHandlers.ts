@@ -20,10 +20,12 @@ import { getErrorMessage } from '@shared/typeGuards'
 import { assertExpectedContentSha256, StaleArtifactApprovalError } from '../../lib/artifactApproval'
 import { writeUserEditReceipt } from '../../workflow/artifactEditReceipts'
 import {
+  assertPlanningEditClaim,
   buildRouteStatePayload,
   claimPlanningEdit,
   emitRoutePhaseLog,
   getTicketParam,
+  PlanningEditClaimLostError,
   prepareExecutionSetupPlanRestart,
   prepareExecutionSetupRuntimeRegeneration,
   prepareExecutionSetupRuntimeRewind,
@@ -138,19 +140,27 @@ export async function handleEditBlockedExecutionSetupPlan(c: Context) {
     return c.json({ error: 'Edit setup plan is only available for workspace runtime setup errors' }, 409)
   }
 
+  const planningLock = claimPlanningEdit(ticketId)
+  if (!planningLock) {
+    return c.json({ error: 'A planning edit is already being processed; try again when it finishes' }, 409)
+  }
+
   try {
     const currentPlan = readExecutionSetupPlan(ticketId).plan
     const previousFailure = sanitizeErrorForDisplay(ticket.errorMessage ?? '')
-    await prepareExecutionSetupRuntimeRewind(ticketId)
+    await prepareExecutionSetupRuntimeRewind(ticketId, () => assertPlanningEditClaim(ticketId, planningLock))
     if (currentPlan) saveExecutionSetupPlan(ticketId, currentPlan)
     if (previousFailure) {
       appendExecutionSetupPlanNotes(ticketId, [`Previous workspace runtime failure:\n${previousFailure}`])
     }
   } catch (err) {
+    if (err instanceof PlanningEditClaimLostError) return c.json({ error: err.message }, 409)
     return c.json({
       error: 'Failed to return to execution setup plan approval',
       details: getErrorMessage(err),
     }, 500)
+  } finally {
+    releasePlanningEdit(ticketId, planningLock)
   }
 
   return respondWithState(c, ticketId, 'Workspace runtime setup archived; setup plan is ready to edit')

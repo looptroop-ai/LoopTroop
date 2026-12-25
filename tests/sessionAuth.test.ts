@@ -137,6 +137,33 @@ describe('daemon session auth', () => {
     expect(setCookie).toContain('Path=/api')
   })
 
+  it.each(['/api/auth/exchange', '/api/auth/bootstrap/status'])('stops reading an oversized body on %s', async (path) => {
+    const credentials = createSessionCredentials()
+    const app = createApp({ mode: 'production', credentials, clientDir: makeClientDir() })
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${credentials.apiToken}` }
+    let sentMiB = 0
+    const response = await app.request(path, {
+      method: 'POST',
+      headers,
+      duplex: 'half',
+      body: new ReadableStream({
+        pull(controller) {
+          if (sentMiB >= 16) return controller.close()
+          sentMiB += 1
+          controller.enqueue(new Uint8Array(1024 * 1024).fill(32))
+        },
+      }),
+    } as RequestInit)
+    expect(response.status).toBe(413)
+    expect(sentMiB).toBeLessThan(6)
+
+    // Under the limit nothing changes, whatever the body holds.
+    for (const body of ['', 'not json', '{}', JSON.stringify({ nonce: 'wrong' })]) {
+      const small = await app.request(path, { method: 'POST', headers, body })
+      expect(small.status).toBe(path.endsWith('exchange') ? 401 : 200)
+    }
+  })
+
   it('marks the session cookie Secure for a configured HTTPS public origin', async () => {
     const credentials = createSessionCredentials()
     const app = createApp({

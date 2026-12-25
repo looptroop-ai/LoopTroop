@@ -208,6 +208,18 @@ describe('clean command', () => {
       expect(planFor(project, ['ticket-done'])).toMatchObject([{ path: worktree, removable: true }])
     })
 
+    it('keeps an untracked file that the git config hides from status', () => {
+      const project = makeProject()
+      const worktree = addWorktree(project, 'ticket-notes')
+      git(worktree, ['push', '-u', 'origin', 'ticket-notes'])
+      git(project, ['config', 'status.showUntrackedFiles', 'no'])
+      writeFileSync(join(worktree, 'my-notes.txt'), 'mine')
+
+      expect(planFor(project, ['ticket-notes'])).toMatchObject([
+        { path: worktree, removable: false, reason: 'has uncommitted or untracked changes' },
+      ])
+    })
+
     it('removes a skeleton whose worktree was never created', () => {
       const project = makeProject()
       const worktree = addSkeleton(project, 'ticket-stillborn')

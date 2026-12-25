@@ -96,7 +96,7 @@ profileRouter.get('/profile', (c) => {
 })
 
 profileRouter.post('/profile', async (c) => {
-  const body = await c.req.json()
+  const body = await c.req.json().catch(() => null)
   const parsed = profileSchema.safeParse(body)
   if (!parsed.success) {
     return c.json({ error: 'Invalid input', details: parsed.error.flatten() }, 400)
@@ -139,7 +139,7 @@ profileRouter.post('/profile', async (c) => {
 })
 
 profileRouter.patch('/profile', async (c) => {
-  const body = await c.req.json()
+  const body = await c.req.json().catch(() => null)
   const parsed = profileSchema.partial().safeParse(body)
   if (!parsed.success) {
     return c.json({ error: 'Invalid input', details: parsed.error.flatten() }, 400)

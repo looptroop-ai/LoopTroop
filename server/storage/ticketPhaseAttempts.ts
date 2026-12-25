@@ -271,3 +271,23 @@ export function createFreshPhaseAttempts(
 
   return created
 }
+
+/**
+ * Archives the active attempts and opens their successors as one write. Stopping
+ * in between would leave a phase with no active attempt, which reads as attempt 1.
+ */
+export function replaceActivePhaseAttempts(
+  ticketRef: string,
+  phasesToArchive: readonly string[],
+  archivedReason: string,
+  phasesToCreate: readonly string[] = phasesToArchive,
+): { archivedAttempts: PublicTicketPhaseAttemptRow[]; createdAttempts: PublicTicketPhaseAttemptRow[] } {
+  const context = getTicketContext(ticketRef)
+  if (!context) throw new Error(`Ticket not found: ${ticketRef}`)
+
+  // Both helpers write through this same connection, so their statements belong to the transaction.
+  return context.projectDb.transaction(() => ({
+    archivedAttempts: archiveActivePhaseAttempts(ticketRef, phasesToArchive, archivedReason),
+    createdAttempts: createFreshPhaseAttempts(ticketRef, phasesToCreate),
+  }))
+}

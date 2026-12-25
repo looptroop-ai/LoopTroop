@@ -69,4 +69,5 @@ export {
   listPhaseAttempts,
   archiveActivePhaseAttempts,
   createFreshPhaseAttempts,
+  replaceActivePhaseAttempts,
 } from './ticketPhaseAttempts'

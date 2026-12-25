@@ -263,6 +263,8 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   const conflictRef = useRef(false)
   // Set from the click on Submit or Skip, which is before its request counts as pending.
   const decisionInFlightRef = useRef(false)
+  // Saves the draft of a view that was left during a decision, for a decision that then fails.
+  const saveAfterFailedDecisionRef = useRef<(() => void) | null>(null)
   const latestDraftRevisionRef = useRef(0)
   const operationActionIdsRef = useRef(new Map<string, string>())
   const mutationIdentitiesRef = useRef(new Map<string, string>())
@@ -398,8 +400,10 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   useEffect(() => {
     flushOnLeaveRef.current = () => {
       // A draft write now would move the revision the pending request was sent with.
-      if (decisionInFlightRef.current || submit.isPending || skip.isPending) return
-      void persistDraft(true).catch(() => undefined)
+      const leftDraft = draftRef.current
+      const save = () => { void persistDraft(true, leftDraft).catch(() => undefined) }
+      if (decisionInFlightRef.current) saveAfterFailedDecisionRef.current = save
+      else if (!submit.isPending && !skip.isPending) save()
     }
   })
   // Leaving the view or the round cancels the autosave timer above. Cleanups run before the
@@ -674,8 +678,10 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       await submit.mutateAsync({ ...mutationBase(resumableActionId('submit'), saved.revision), draft: canonicalDraft })
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Manual QA submission failed.')
+      saveAfterFailedDecisionRef.current?.()
     } finally {
       decisionInFlightRef.current = false
+      saveAfterFailedDecisionRef.current = null
     }
   }
 
@@ -709,8 +715,10 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       setSkipOpen(false)
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Manual QA skip failed.')
+      saveAfterFailedDecisionRef.current?.()
     } finally {
       decisionInFlightRef.current = false
+      saveAfterFailedDecisionRef.current = null
     }
   }
 

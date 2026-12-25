@@ -501,9 +501,12 @@ function repairInterviewCandidate(candidate: string): string {
         if (
           /^-\s*(?:id|phase|category|section|stage|question|prompt|text|content)\s*:/i.test(nextLine)
           || /^-\s*(foundation|structure|assembly)\s*$/i.test(nextLine)
-          // Only a known phase name: `stage: planning or review?` can be the question's own text.
+          // Unless it closes the open quote: `stage: planning or review?"` is the question's own text.
           // Right after a swallowed `id:` the pair is fused into the question, which cleanRecoveredQuestion undoes.
-          || (/^(?:phase|category|section|stage)\s*:\s*["']?(?:foundation|structure|assembly)["']?\s*,?\s*(?:#.*)?$/i.test(nextLine) && !/\sid:\s*Q\d+$/i.test(merged))
+          || (/^(?:phase|category|section|stage)\s*:/i.test(nextLine)
+            && (hasUnclosedQuote(`${merged} ${nextLine}`)
+              || /^[a-z]+\s*:\s*["']?(?:foundation|structure|assembly)["']?\s*(?:,\s*)?(?:#.*)?$/i.test(nextLine))
+            && !/\sid:\s*Q\d+$/i.test(merged))
           || nextLine.startsWith('```')
         ) {
           break

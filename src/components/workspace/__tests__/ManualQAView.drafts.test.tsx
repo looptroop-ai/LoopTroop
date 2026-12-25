@@ -169,4 +169,19 @@ describe('Manual QA drafts shared with another tab', () => {
 
     expect(requests).toEqual(['saved', 'submit accepted'])
   })
+
+  it('keeps the results when the user leaves during a submission whose draft save then fails', async () => {
+    const view = open()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    writesHeld = new Promise((_, reject) => { releaseWrites = () => { writesHeld = Promise.resolve(); reject(new Error('offline')) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit QA' }))
+    await settle()
+    view.unmount()
+    releaseWrites()
+    await settle()
+
+    expect(requests).toEqual(['saved'])
+    expect(server.data).toMatchObject({ results: { 'item-1': { status: 'pass' } } })
+  })
 })

@@ -271,6 +271,15 @@ describe('shared interview question parsing', () => {
     ].join('\n'))).toEqual([{ id: 'Q01', phase: 'Discovery', question: 'What is it?' }])
   })
 
+  it.each([
+    ['"Which values should', 'stage: alpha', 'or beta?"', 'Which values should stage: alpha or beta?'],
+    ['"What should happen in each', 'stage: planning,', 'delivery, or review?"', 'What should happen in each stage: planning, delivery, or review?'],
+  ])('keeps a field-like middle line of a quoted question: %s', (first, middle, last, question) => {
+    expect(parseInterviewQuestions([
+      'questions:', '  - id: Q01', '    phase: Foundation', `    question: ${first}`, `      ${middle}`, `      ${last}`,
+    ].join('\n'))).toEqual([{ id: 'Q01', phase: 'Foundation', question }])
+  })
+
   it('does not merge the next question when items start with their phase', () => {
     expect(parseInterviewQuestions([
       'questions:',

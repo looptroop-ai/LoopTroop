@@ -29,6 +29,7 @@ import {
 import { cn } from '@/lib/utils'
 import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
 import { flushTicketUiStateSnapshot, UI_STATE_FLUSH_ERROR_EVENT } from '@/components/workspace/approvalHooks'
+import { getTicketUiStateRevision } from '@/lib/ticketUiStateRevision'
 import { ArtifactProcessingNotice } from '@/components/workspace/artifactViewers/ArtifactProcessingNotice'
 import { CollapsibleSection } from '@/components/workspace/artifactViewers/CollapsibleSection'
 import { useTicketArtifacts } from '@/hooks/useTicketArtifacts'
@@ -413,7 +414,12 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       // A draft write now would move the revision the pending request was sent with.
       const leftDraft = draftRef.current
       const save = () => { void persistDraft(true, leftDraft).catch(() => undefined) }
-      if (decisionInFlightRef.current) saveAfterFailedDecisionRef.current = save
+      if (decisionInFlightRef.current) {
+        saveAfterFailedDecisionRef.current = () => {
+          // A view opened since may have saved newer results.
+          if (getTicketUiStateRevision(ticket.id, scope) === latestDraftRevisionRef.current) save()
+        }
+      }
       else if (!submit.isPending && !skip.isPending) save()
     }
   })

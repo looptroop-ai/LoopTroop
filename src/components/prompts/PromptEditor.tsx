@@ -204,7 +204,7 @@ export function PromptEditor({ promptId, wordWrap, onToggleWordWrap, onDirtyChan
   if (isLoading) {
     return <div className="p-6 text-sm text-muted-foreground">Loading prompt…</div>
   }
-  if (error || !prompt) {
+  if (!prompt) {
     return (
       <div className="p-6 text-sm text-destructive">
         {error instanceof Error ? error.message : 'Failed to load this prompt.'}

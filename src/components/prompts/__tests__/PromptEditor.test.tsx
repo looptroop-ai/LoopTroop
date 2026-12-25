@@ -91,18 +91,29 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('PromptEditor loading and view modes', () => {
+  it('keeps the draft on screen when a background refetch of the prompt fails', () => {
+    const { rerender } = renderEditor()
+    fireEvent.change(screen.getByLabelText('Prompt source'), { target: { value: 'draft: mine\n' } })
+
+    state.promptError = new Error('offline')
+    rerender(<PromptEditor promptId="interview" wordWrap={false} onToggleWordWrap={vi.fn()} />)
+
+    expect(screen.getByLabelText('Prompt source')).toHaveValue('draft: mine\n')
+  })
+
   it('shows loading, query errors, and a missing-prompt fallback', () => {
     state.promptLoading = true
     const view = renderEditor()
     expect(screen.getByText('Loading prompt…')).toBeInTheDocument()
 
     state.promptLoading = false
+    // A first load that failed has no prompt to show.
+    state.promptUnavailable = true
     state.promptError = new Error('Prompt catalog unavailable')
     view.rerender(<PromptEditor promptId="interview" wordWrap={false} onToggleWordWrap={vi.fn()} />)
     expect(screen.getByText('Prompt catalog unavailable')).toBeInTheDocument()
 
     state.promptError = null
-    state.promptUnavailable = true
     view.rerender(<PromptEditor promptId="interview" wordWrap={false} onToggleWordWrap={vi.fn()} />)
     expect(screen.getByText('Failed to load this prompt.')).toBeInTheDocument()
   })

@@ -19,7 +19,8 @@ export function formatRelativeDateChip(dateStr: string): string {
 
   const targetDate = new Date(d.getFullYear(), d.getMonth(), d.getDate())
   const diffTime = today.getTime() - targetDate.getTime()
-  const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24))
+  // Rounded: a day is 23 or 25 hours long when the clocks change.
+  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24))
 
   const hours = String(d.getHours()).padStart(2, '0')
   const minutes = String(d.getMinutes()).padStart(2, '0')

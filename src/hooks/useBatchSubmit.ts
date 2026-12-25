@@ -108,8 +108,34 @@ export function useBatchSubmit(ticketId: string) {
     serialized: string
     snapshot: PersistedInterviewDrafts
   } | null>(null)
+  const ticketIdRef = useRef(ticketId)
+  /** The batch last typed in or announced. */
+  const activeBatchKeyRef = useRef<string | null>(null)
+  /**
+   * Set while another tab holds a newer draft, naming the batch it happened on (null when that is
+   * not known yet). The refusal also taught this tab the newer revision, so any further save would
+   * be accepted and overwrite that draft.
+   */
+  const conflictRef = useRef<{ batchKey: string | null } | null>(null)
+
+  const enterConflict = useCallback(() => {
+    conflictRef.current = { batchKey: activeBatchKeyRef.current }
+    setAutosaveState('conflict')
+  }, [])
+
+  /** A conflict ends with its batch: the draft being protected was for questions already answered. */
+  const noteEditedBatch = useCallback((batchKey: string) => {
+    activeBatchKeyRef.current = batchKey
+    const conflict = conflictRef.current
+    if (!conflict) return
+    if (conflict.batchKey === null) conflict.batchKey = batchKey
+    else if (conflict.batchKey !== batchKey) conflictRef.current = null
+  }, [])
 
   useEffect(() => {
+    ticketIdRef.current = ticketId
+    activeBatchKeyRef.current = null
+    conflictRef.current = null
     restoredDraftRef.current = false
     lastSavedSnapshotRef.current = ''
     latestDraftSnapshotRef.current = null
@@ -206,6 +232,12 @@ export function useBatchSubmit(ticketId: string) {
       if (!detail || detail.ticketId !== ticketId) return
 
       if (detail.type === 'interview_batch') {
+        const batchKey = getBatchKey(detail.batch)
+        activeBatchKeyRef.current = batchKey
+        if (conflictRef.current && conflictRef.current.batchKey !== batchKey) {
+          conflictRef.current = null
+          setDraftsRestoreTick((current) => current + 1)
+        }
         setSseBatch(detail.batch)
         setSubmittedBatchKey(null)
         setProcessingError(null)
@@ -233,6 +265,10 @@ export function useBatchSubmit(ticketId: string) {
     }
     const serialized = JSON.stringify(snapshot)
     latestDraftSnapshotRef.current = { serialized, snapshot }
+    if (conflictRef.current) {
+      setAutosaveState('conflict')
+      return
+    }
     if (serialized === lastSavedSnapshotRef.current) {
       setAutosaveState('saved')
       return
@@ -241,17 +277,19 @@ export function useBatchSubmit(ticketId: string) {
 
     let canceled = false
     const timer = window.setTimeout(() => {
+      if (conflictRef.current) return
       if (!canceled) setAutosaveState('saving')
       void saveUiState({
         ticketId,
         scope: INTERVIEW_DRAFTS_SCOPE,
         data: snapshot,
       }).then((saved) => {
-        if (canceled || latestDraftSnapshotRef.current?.serialized !== serialized) return
         if (saved.conflict) {
-          setAutosaveState('conflict')
+          // Even when typing has moved on since: the next save is the one that would overwrite.
+          if (ticketIdRef.current === ticketId) enterConflict()
           return
         }
+        if (canceled || latestDraftSnapshotRef.current?.serialized !== serialized) return
         lastSavedSnapshotRef.current = serialized
         if (saved.updatedAt) setLastAutosavedAt(new Date(saved.updatedAt))
         setAutosaveState('saved')
@@ -264,12 +302,12 @@ export function useBatchSubmit(ticketId: string) {
       canceled = true
       window.clearTimeout(timer)
     }
-  }, [draftAnswers, skippedQuestions, batchSelectedOptions, batchSkipReasons, draftsRestoreTick, saveUiState, ticketId])
+  }, [draftAnswers, skippedQuestions, batchSelectedOptions, batchSkipReasons, draftsRestoreTick, enterConflict, saveUiState, ticketId])
 
   useEffect(() => {
     const flushLatest = () => {
       const latest = latestDraftSnapshotRef.current
-      if (!restoredDraftRef.current || !latest || latest.serialized === lastSavedSnapshotRef.current) return
+      if (!restoredDraftRef.current || conflictRef.current || !latest || latest.serialized === lastSavedSnapshotRef.current) return
       flushTicketUiStateSnapshot(ticketId, INTERVIEW_DRAFTS_SCOPE, latest.snapshot, { queryClient })
     }
 
@@ -298,6 +336,7 @@ export function useBatchSubmit(ticketId: string) {
 
   const handleBatchAnswer = useCallback((currentBatchKey: string | null, questionId: string, value: string) => {
     if (!currentBatchKey) return
+    noteEditedBatch(currentBatchKey)
     setDraftAnswers((current) => ({
       ...current,
       [currentBatchKey]: {
@@ -315,10 +354,11 @@ export function useBatchSubmit(ticketId: string) {
       })
       clearSkipReason(currentBatchKey, questionId)
     }
-  }, [clearSkipReason])
+  }, [clearSkipReason, noteEditedBatch])
 
   const handleSkipQuestion = useCallback((currentBatchKey: string | null, questionId: string) => {
     if (!currentBatchKey) return
+    noteEditedBatch(currentBatchKey)
     setDraftAnswers((current) => ({
       ...current,
       [currentBatchKey]: {
@@ -344,10 +384,11 @@ export function useBatchSubmit(ticketId: string) {
         [currentBatchKey]: nextBatchOpts,
       }
     })
-  }, [])
+  }, [noteEditedBatch])
 
   const handleSkipReasonChange = useCallback((currentBatchKey: string | null, questionId: string, reason: string) => {
     if (!currentBatchKey) return
+    noteEditedBatch(currentBatchKey)
     setBatchSkipReasons((current) => ({
       ...current,
       [currentBatchKey]: {
@@ -355,10 +396,11 @@ export function useBatchSubmit(ticketId: string) {
         [questionId]: reason,
       },
     }))
-  }, [])
+  }, [noteEditedBatch])
 
   const handleUnskipQuestion = useCallback((currentBatchKey: string | null, questionId: string) => {
     if (!currentBatchKey) return
+    noteEditedBatch(currentBatchKey)
     setSkippedQuestions((current) => {
       const prev = current[currentBatchKey]
       if (!prev?.has(questionId)) return current
@@ -369,10 +411,11 @@ export function useBatchSubmit(ticketId: string) {
     // The reason explained a skip that is no longer happening. Keeping it would
     // let it re-attach if the question were skipped again for a different reason.
     clearSkipReason(currentBatchKey, questionId)
-  }, [clearSkipReason])
+  }, [clearSkipReason, noteEditedBatch])
 
   const handleOptionToggle = useCallback((currentBatchKey: string | null, questionId: string, optionId: string, isSingleChoice: boolean) => {
     if (!currentBatchKey) return
+    noteEditedBatch(currentBatchKey)
     setBatchSelectedOptions((current) => {
       const batchOpts = current[currentBatchKey] ?? {}
       const currentSelected = batchOpts[questionId] ?? []
@@ -400,7 +443,7 @@ export function useBatchSubmit(ticketId: string) {
       return { ...current, [currentBatchKey]: next }
     })
     clearSkipReason(currentBatchKey, questionId)
-  }, [clearSkipReason])
+  }, [clearSkipReason, noteEditedBatch])
 
   const handleSubmitBatch = useCallback(async (
     currentBatch: PersistedInterviewBatch | null,
@@ -514,9 +557,10 @@ export function useBatchSubmit(ticketId: string) {
         .then((saved) => {
           if (latestDraftSnapshotRef.current?.serialized !== serializedEmptySnapshot) return
           if (saved.conflict) {
-            setAutosaveState('conflict')
+            enterConflict()
             return
           }
+          conflictRef.current = null
           lastSavedSnapshotRef.current = serializedEmptySnapshot
           if (saved.updatedAt) setLastAutosavedAt(new Date(saved.updatedAt))
           setAutosaveState('saved')
@@ -532,7 +576,7 @@ export function useBatchSubmit(ticketId: string) {
     } finally {
       actionInFlightRef.current = false
     }
-  }, [skipInterviewMutation, batchSelectedOptions, batchSkipReasons, skippedQuestions, saveUiState, ticketId])
+  }, [skipInterviewMutation, batchSelectedOptions, batchSkipReasons, skippedQuestions, enterConflict, saveUiState, ticketId])
 
   return {
     draftAnswers,

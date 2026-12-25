@@ -300,6 +300,7 @@ export function InterviewApprovalPane({
       queryClient.invalidateQueries({ queryKey: ['ticket', ticket.id] })
       clearTicketArtifactsCache(queryClient, ticket.id)
 
+      approvalAutosave.clearConflict()
       if (draftRevisionRef.current !== saveDraftRevision) return
 
       const savedDocument = normalizeInterviewDocumentLike(payload.document) ?? parseInterviewDocument(payload.raw)
@@ -322,7 +323,8 @@ export function InterviewApprovalPane({
       const response = await fetch(apiTicketPath(ticket.id, 'approve-interview'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expectedContentSha256: loadedContentHashRef.current }),
+        // The version on screen: the draft's own version stays behind when the file is refreshed.
+        body: JSON.stringify({ expectedContentSha256: currentContentSha256 }),
       })
       await throwIfNotOk(response, 'Failed to approve interview')
 
@@ -409,7 +411,7 @@ export function InterviewApprovalPane({
           <Button
             size="sm"
             onClick={handleApprove}
-            disabled={isApproving || isSaving || (isEditMode && hasUnsavedChanges) || !interviewDocument || !loadedContentHashRef.current || ticket.status !== phase}
+            disabled={isApproving || isSaving || (isEditMode && hasUnsavedChanges) || !interviewDocument || !currentContentSha256 || ticket.status !== phase}
             className="text-xs shrink-0"
           >
             {isApproving ? 'Approving…' : 'Approve'}

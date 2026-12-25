@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TEST } from '@/test/factories'
@@ -328,6 +329,29 @@ describe('PhaseArtifactsPanel', () => {
       expect(screen.getByText('#1 · bead-1 · First commit')).toBeInTheDocument()
       expect(screen.getByText('#2 · bead-2 · Second commit')).toBeInTheDocument()
     })
+  })
+
+  it('does not rebuild its artifacts when only the parent renders again', () => {
+    let reads = 0
+    const artifactState = {
+      get artifacts() { reads += 1; return [] },
+      status: 'success' as const, isLoading: false, isFetching: false, isError: false, error: null, refetch: async () => undefined,
+    }
+    function Parent() {
+      const [lines, setLines] = useState(0)
+      return (
+        <>
+          <button type="button" onClick={() => setLines(lines + 1)}>Log line {lines}</button>
+          <PhaseArtifactsPanel phase="CODING" isCompleted ticketId={TEST.ticketId} artifactState={artifactState} />
+        </>
+      )
+    }
+    renderWithProviders(<Parent />)
+    const readsBefore = reads
+    expect(readsBefore).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Log line 0' }))
+    expect(screen.getByRole('button', { name: 'Log line 1' })).toBeInTheDocument()
+    expect(reads).toBe(readsBefore)
   })
 
   it('opens the final candidate diff from the bead commits artifact', () => {

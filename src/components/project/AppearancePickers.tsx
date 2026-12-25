@@ -57,7 +57,7 @@ export function EmojiPickerSection({ icon, onIconChange, isIconPickerOpen, onIco
               ref={fileInputRef}
               type="file"
               accept="image/*"
-              className="hidden"
+              hidden
               onChange={(e) => {
                 const file = e.target.files?.[0]
                 if (!file) return

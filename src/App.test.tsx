@@ -1255,6 +1255,19 @@ describe('App startup notices', () => {
     localStorage.clear()
   })
 
+  it('re-reads the profile when Configuration opens, so another tab\'s save is not reverted', () => {
+    mockState.startupStatus = null
+    localStorage.setItem(WELCOME_DISCLAIMER_STORAGE_KEY, 'true')
+    const queryClient = createTestQueryClient()
+    queryClient.setQueryData(['profile'], { id: 1 })
+    renderAppElement(queryClient)
+    expect(queryClient.getQueryState(['profile'])?.isInvalidated).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Configuration' }))
+
+    expect(queryClient.getQueryState(['profile'])?.isInvalidated).toBe(true)
+  })
+
   it('opens the About modal from Configuration', async () => {
     mockState.startupStatus = makeStartupStatus()
     localStorage.setItem(WELCOME_DISCLAIMER_STORAGE_KEY, 'true')

@@ -3,6 +3,7 @@ import { onlineManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ticket } from '@/hooks/useTickets'
 import type { InterviewDocument } from '@shared/interviewArtifact'
+import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
 import { makeTicket, TEST } from '@/test/factories'
 import { createJsonResponse, createTestQueryClient, renderWithProviders } from '@/test/renderHelpers'
 import { ApprovalView } from '../ApprovalView'
@@ -390,6 +391,7 @@ describe('Interview approval UI', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -1546,6 +1548,103 @@ describe('Approval surfaces on a failed request', () => {
         .toBeInTheDocument()
     })
   })
+  it('keeps typed text through an autosave conflict and autosaves again after Save', async () => {
+    mockSaveUiState.mockReset()
+    mockUseTicketUIState.mockReturnValue({
+      isSuccess: true,
+      data: { scope: 'approval_beads', exists: true, data: { isEditMode: true, editTab: 'jsonl' }, updatedAt: TEST.timestamp },
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/beads/raw')) {
+        return createBeadsRawResponse([{ id: 'B-1', title: 'One', status: 'pending' }], { contentSha256: 'c'.repeat(64) })
+      }
+      if (url.endsWith('/beads') && init?.method === 'PUT') return createBeadsSaveResponseFromRequest(init)
+      return createJsonResponse([])
+    })
+    mockSaveUiState.mockResolvedValueOnce({ conflict: true, revision: 2 }).mockResolvedValue({ conflict: false })
+    renderApprovalView(makeTicket({ status: 'WAITING_BEADS_APPROVAL' }), 'beads')
+    const editor = await screen.findByLabelText('YAML editor')
+    const typed = '{"id":"B-1","title":"Typed here","status":"pending"}\n'
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    fireEvent.change(editor, { target: { value: typed } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+    expect(screen.getByText(/Autosave conflict/)).toBeInTheDocument()
+    expect(screen.getByLabelText('YAML editor')).toHaveValue(typed)
+    expect(mockSaveUiState).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+    await waitFor(() => expect(screen.queryByLabelText('YAML editor')).not.toBeInTheDocument())
+    await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+    expect(mockSaveUiState).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps JSONL typed while a beads save is running', async () => {
+    mockUseTicketUIState.mockReturnValue({
+      isSuccess: true,
+      data: { scope: 'approval_beads', exists: true, data: { isEditMode: true, editTab: 'jsonl' }, updatedAt: TEST.timestamp },
+    })
+    let release: (() => void) | null = null
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/beads/raw')) {
+        return createBeadsRawResponse([{ id: 'B-1', title: 'One', status: 'pending' }], { contentSha256: 'c'.repeat(64) })
+      }
+      if (url.endsWith('/artifacts') || url.endsWith('/attempts')) return createJsonResponse([])
+      if (url.endsWith('/beads') && init?.method === 'PUT') {
+        return new Promise<Response>((resolve) => { release = () => { void createBeadsSaveResponseFromRequest(init).then(resolve) } })
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+    renderApprovalView(makeTicket({ status: 'WAITING_BEADS_APPROVAL' }), 'beads')
+
+    const editor = await screen.findByLabelText('YAML editor')
+    fireEvent.change(editor, { target: { value: '{"id":"B-1","title":"Edited","status":"pending"}\n' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+    await waitFor(() => expect(release).not.toBeNull())
+    const later = '{"id":"B-1","title":"Typed later","status":"pending"}\n'
+    fireEvent.change(editor, { target: { value: later } })
+    await act(async () => { release?.() })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Save$/ })).toBeEnabled())
+    expect(screen.getByLabelText('YAML editor')).toHaveValue(later)
+  })
+
+  it('keeps the refused beads draft when reloading the file fails', async () => {
+    mockUseTicketUIState.mockReturnValue({
+      isSuccess: true,
+      data: { scope: 'approval_beads', exists: true, data: { isEditMode: true, editTab: 'jsonl' }, updatedAt: TEST.timestamp },
+    })
+    let reads = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/beads/raw')) {
+        reads += 1
+        return reads === 1
+          ? createBeadsRawResponse([{ id: 'B-1', title: 'One', status: 'pending' }], { contentSha256: 'e'.repeat(64) })
+          : Promise.resolve(new Response(JSON.stringify({ error: 'Read failed' }), { status: 500 }))
+      }
+      if (url.endsWith('/artifacts') || url.endsWith('/attempts')) return createJsonResponse([])
+      if (url.endsWith('/beads') && init?.method === 'PUT') {
+        return Promise.resolve(new Response(JSON.stringify({ error: 'Conflict' }), { status: 409 }))
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+    renderApprovalView(makeTicket({ status: 'WAITING_BEADS_APPROVAL' }), 'beads')
+
+    const draft = '{"id":"B-1","title":"Edited","status":"pending"}\n'
+    fireEvent.change(await screen.findByLabelText('YAML editor'), { target: { value: draft } })
+    fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+    const reload = await screen.findByRole('button', { name: 'Reload file' })
+    const readsBefore = reads
+    fireEvent.click(reload)
+    await waitFor(() => expect(reads).toBeGreaterThan(readsBefore))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+
+    expect(screen.getByLabelText('YAML editor')).toHaveValue(draft)
+    expect(screen.getByRole('button', { name: 'Reload file' })).toBeInTheDocument()
+  })
+
   it('offers a way back when the server refuses a save built on a stale read', async () => {
     mockUseTicketUIState.mockReturnValue({
       isSuccess: true,

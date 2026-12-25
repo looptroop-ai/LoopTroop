@@ -47,6 +47,11 @@ export interface ApprovalAutosaveStatus {
   lastSavedAt: Date | null
 }
 
+interface ApprovalAutosave extends ApprovalAutosaveStatus {
+  /** Lets autosave run again after a conflict, once an explicit Save made this pane's version the current one. */
+  clearConflict: () => void
+}
+
 function parseAutosaveResponse(value: unknown): { conflict: boolean; updatedAt: string | null } {
   if (!value || typeof value !== 'object') return { conflict: false, updatedAt: null }
   const candidate = value as { conflict?: unknown; updatedAt?: unknown }
@@ -381,7 +386,7 @@ export function useDebouncedApprovalUiState<T>({
   restoredDraftRef,
   restoredSnapshotRef,
   delayMs = DRAFT_AUTOSAVE_DEBOUNCE_MS,
-}: UseDebouncedApprovalUiStateOptions<T>): ApprovalAutosaveStatus {
+}: UseDebouncedApprovalUiStateOptions<T>): ApprovalAutosave {
   const [state, setState] = useState<AutosaveStatusState>(
     initialFlushState === 'failed' ? 'error' : initialFlushState === 'pending' ? 'saving' : 'pending',
   )
@@ -402,11 +407,19 @@ export function useDebouncedApprovalUiState<T>({
     restorationSettled: boolean
   } | null>(null)
   const lastFlushedSnapshotRef = useRef<string | null>(null)
+  // Once another tab's newer draft refused a save, sending again would carry its revision and overwrite it.
+  // Replaced, not reset, so an answer to a save sent before the reset cannot block the saves after it.
+  const gateRef = useRef<{ conflict: boolean; inFlight: Promise<void> | null }>({ conflict: false, inFlight: null })
+  const clearConflict = useCallback(() => { gateRef.current = { conflict: false, inFlight: null } }, [])
+
+  useEffect(() => clearConflict(), [clearConflict, scope, ticketId])
 
   useEffect(() => {
     lastFlushedSnapshotRef.current = null
     retainedFlushRef.current = null
-    setState(initialFlushState === 'failed' ? 'error' : initialFlushState === 'pending' ? 'saving' : 'pending')
+    if (!gateRef.current.conflict) {
+      setState(initialFlushState === 'failed' ? 'error' : initialFlushState === 'pending' ? 'saving' : 'pending')
+    }
     setLastSavedAt(null)
   }, [initialFlushState, scope, ticketId])
 
@@ -477,7 +490,15 @@ export function useDebouncedApprovalUiState<T>({
   }, [enabled, initialFlushState, restoredDraftRef, restoredSnapshotRef, scope, serializedSnapshot, ticketId])
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled) {
+      // The pane is about to restore the stored draft again, so there is nothing left to protect it from.
+      if (restoredDraftRef?.current === false) clearConflict()
+      return
+    }
+    if (gateRef.current.conflict) {
+      setState('conflict')
+      return
+    }
 
     const serialized = serializedSnapshot
     const retainedFlush = retainedFlushRef.current
@@ -493,8 +514,10 @@ export function useDebouncedApprovalUiState<T>({
     setState('pending')
 
     let canceled = false
-    const timer = window.setTimeout(() => {
-      if (!canceled) setState('saving')
+    const send = () => {
+      const gate = gateRef.current
+      if (canceled || gate.conflict) return
+      setState('saving')
       const latest = latestSnapshotRef.current
       if (!latest || latest.serialized !== serialized) return
       const result = saveUiState({
@@ -502,13 +525,15 @@ export function useDebouncedApprovalUiState<T>({
         scope,
         data: latest.snapshot,
       })
-      void Promise.resolve(result).then((saved) => {
+      const inFlight: Promise<void> = Promise.resolve(result).then((saved) => {
         const response = parseAutosaveResponse(saved)
-        if (canceled || latestSnapshotRef.current?.serialized !== serialized) return
         if (response.conflict) {
-          setState('conflict')
+          // Even when the text has changed since: the newer text must not overwrite the other draft either.
+          gate.conflict = true
+          if (gateRef.current === gate) setState('conflict')
           return
         }
+        if (canceled || latestSnapshotRef.current?.serialized !== serialized) return
         if (response.updatedAt) {
           const parsed = new Date(response.updatedAt)
           if (!Number.isNaN(parsed.getTime())) setLastSavedAt(parsed)
@@ -519,18 +544,32 @@ export function useDebouncedApprovalUiState<T>({
         }
       }).catch(() => {
         if (!canceled && latestSnapshotRef.current?.serialized === serialized) setState('error')
+      }).finally(() => {
+        if (gate.inFlight === inFlight) gate.inFlight = null
       })
+      gate.inFlight = inFlight
+    }
+    const timer = window.setTimeout(() => {
+      // Wait for the running save: its answer may be a conflict, which forbids this one.
+      const { inFlight } = gateRef.current
+      if (inFlight) {
+        setState('saving')
+        void inFlight.then(send)
+      } else {
+        send()
+      }
     }, delayMs)
 
     return () => {
       canceled = true
       window.clearTimeout(timer)
     }
-  }, [delayMs, enabled, lastSavedSnapshotRef, saveUiState, scope, serializedSnapshot, ticketId])
+  }, [clearConflict, delayMs, enabled, lastSavedSnapshotRef, restoredDraftRef, saveUiState, scope, serializedSnapshot, ticketId])
 
   useEffect(() => {
     const flushLatest = () => {
       const latest = latestSnapshotRef.current
+      if (gateRef.current.conflict) return
       if (!latest?.enabled || latest.serialized === lastSavedSnapshotRef.current) return
       const flushKey = `${latest.ticketId}\u0000${latest.scope}\u0000${latest.serialized}`
       if (lastFlushedSnapshotRef.current === flushKey) return
@@ -547,7 +586,7 @@ export function useDebouncedApprovalUiState<T>({
     }
   }, [lastSavedSnapshotRef, queryClient, scope, ticketId])
 
-  return { state, lastSavedAt }
+  return { state, lastSavedAt, clearConflict }
 }
 
 export type ApprovalDiscardTarget<TEditTab extends string = string> =

@@ -58,6 +58,15 @@ describe('EmojiPickerSection', () => {
     expect(screen.getByAltText('icon')).toHaveAttribute('src', 'data:image/png;base64,preview')
   })
 
+  it('moves focus to a control the keyboard can use, not the hidden file input', () => {
+    render(
+      <TooltipProvider>
+        <EmojiPickerSection icon="📦" onIconChange={vi.fn()} isIconPickerOpen onIconOpenChange={vi.fn()} />
+      </TooltipProvider>,
+    )
+    expect(screen.getByRole('button', { name: 'Upload image' })).toHaveFocus()
+  })
+
   it.each([
     { width: 256, height: 64, scaledWidth: 128, scaledHeight: 32 },
     { width: 64, height: 256, scaledWidth: 32, scaledHeight: 128 },

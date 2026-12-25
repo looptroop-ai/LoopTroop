@@ -9,6 +9,8 @@ import { patchTicketStatusInCache } from './ticketStatusCache'
 import { ANY_ARTIFACT_TYPE_KEY, getTicketArtifactsQueryKey } from './useTicketArtifacts'
 import { getTicketAiDetailsQueryKey } from './useTicketAiDetails'
 import { collectQueryKeyStrings } from './useTickets'
+import { getTicketSkipsQueryKey } from './useTicketSkips'
+import { SKIP_RECEIPT_ARTIFACT_PREFIX } from '@shared/skipReceipt'
 import {
   getTicketSseCursorGeneration,
   getTicketSseLastEventIdStorageKey,
@@ -290,6 +292,8 @@ export function useSSE({ ticketId, onEvent }: SSEOptions) {
             )
           }
           queryClient.invalidateQueries({ queryKey: ['ticket', ticketId] })
+          // A pane opened while its document was still being generated cached the empty answer.
+          queryClient.invalidateQueries({ queryKey: ['artifact', ticketId] })
           if (
             data.from === 'GENERATING_QA_CHECKLIST'
             || data.from === 'WAITING_MANUAL_QA'
@@ -420,6 +424,7 @@ export function useSSE({ ticketId, onEvent }: SSEOptions) {
             // artifact query of this ticket.
             if (data.invalidated === true) {
               void queryClient.invalidateQueries({ queryKey: getTicketArtifactsQueryKey(ticketId).slice(0, 2) })
+              void queryClient.invalidateQueries({ queryKey: ['artifact', ticketId] })
             }
 
             const phases = new Set<string>()
@@ -470,6 +475,10 @@ export function useSSE({ ticketId, onEvent }: SSEOptions) {
                 : undefined
             if (artifactType?.startsWith('manual_qa_')) {
               invalidateManualQaQueries(ticketId)
+            }
+            // Manual QA skips are recorded under their own artifact names.
+            if (artifactType?.startsWith(SKIP_RECEIPT_ARTIFACT_PREFIX) || artifactType?.startsWith('manual_qa_')) {
+              void queryClient.invalidateQueries({ queryKey: getTicketSkipsQueryKey(ticketId) })
             }
             invalidateTypedArtifactQueries(ticketId, artifactType)
           }

@@ -1756,9 +1756,9 @@ function countExpansionAddedFieldsForPairs(pairs: Array<{ planBead?: RawBead; ex
 function ExpansionAddedValue({ values, mono }: { values: string[]; mono?: boolean }) {
   return (
     <div className="flex flex-wrap gap-1.5">
-      {values.map((value) => (
+      {values.map((value, index) => (
         <span
-          key={value}
+          key={index}
           className={cn(
             'inline-flex items-center rounded border border-green-200 bg-green-50 px-2 py-1 text-[10px] text-green-800 dark:border-green-900/60 dark:bg-green-950/30 dark:text-green-200',
             mono && 'font-mono break-all',
@@ -2099,7 +2099,7 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
                         <div className="space-y-1">
                           <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">PRD Refs</div>
                           <div className="flex flex-wrap gap-1">
-                            {prdRefs.map((ref) => <BeadChip key={ref} value={ref} tone="muted" />)}
+                            {prdRefs.map((ref, refIndex) => <BeadChip key={refIndex} value={ref} tone="muted" />)}
                           </div>
                         </div>
                       )}
@@ -2107,7 +2107,7 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
                         <div className="space-y-1">
                           <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Labels</div>
                           <div className="flex flex-wrap gap-1">
-                            {labels.map((label) => <BeadChip key={label} value={label} />)}
+                            {labels.map((label, labelIndex) => <BeadChip key={labelIndex} value={label} />)}
                           </div>
                         </div>
                       )}
@@ -2123,8 +2123,8 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
                   {targetFiles.length > 0 && (
                     <BeadSection title="Target Files" accent="border-cyan-300 dark:border-cyan-700">
                       <div className="space-y-1">
-                        {targetFiles.map((targetFile) => (
-                          <code key={targetFile} className="block text-xs rounded bg-background border border-border px-2 py-1 font-mono break-all">
+                        {targetFiles.map((targetFile, fileIndex) => (
+                          <code key={fileIndex} className="block text-xs rounded bg-background border border-border px-2 py-1 font-mono break-all">
                             {targetFile}
                           </code>
                         ))}
@@ -2137,10 +2137,10 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
                         <div className="space-y-1">
                           <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Blocked By</div>
                           <div className="flex flex-wrap gap-1">
-                            {blockedBy.map((dependency) => {
+                            {blockedBy.map((dependency, dependencyIndex) => {
                               const depIndex = beadsArray.findIndex((b) => b.id === dependency)
                               const displayVal = depIndex !== -1 ? `${dependency} (#${depIndex + 1})` : dependency
-                              return <BeadChip key={dependency} value={displayVal} tone="rose" mono />
+                              return <BeadChip key={dependencyIndex} value={displayVal} tone="rose" mono />
                             })}
                           </div>
                         </div>
@@ -2149,10 +2149,10 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
                         <div className="space-y-1">
                           <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Blocks</div>
                           <div className="flex flex-wrap gap-1">
-                            {blocks.map((dependency) => {
+                            {blocks.map((dependency, dependencyIndex) => {
                               const depIndex = beadsArray.findIndex((b) => b.id === dependency)
                               const displayVal = depIndex !== -1 ? `${dependency} (#${depIndex + 1})` : dependency
-                              return <BeadChip key={dependency} value={displayVal} tone="rose" mono />
+                              return <BeadChip key={dependencyIndex} value={displayVal} tone="rose" mono />
                             })}
                           </div>
                         </div>
@@ -2163,8 +2163,8 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
                   {acceptanceCriteria.length > 0 && (
                     <BeadSection title="Acceptance Criteria" accent="border-green-300 dark:border-green-700">
                       <ul className="list-disc pl-4 space-y-0.5">
-                        {acceptanceCriteria.map((criterion) => (
-                          <li key={criterion}>{criterion}</li>
+                        {acceptanceCriteria.map((criterion, criterionIndex) => (
+                          <li key={criterionIndex}>{criterion}</li>
                         ))}
                       </ul>
                     </BeadSection>
@@ -2173,8 +2173,8 @@ export function BeadsDraftView({ content, parsedBeads }: { content: string; pars
                     <BeadSection title="Tests" accent="border-amber-300 dark:border-amber-700">
                       {tests.length > 0 && (
                         <ul className="list-disc pl-4 space-y-0.5">
-                          {tests.map((test) => (
-                            <li key={test}>{test}</li>
+                          {tests.map((test, testIndex) => (
+                            <li key={testIndex}>{test}</li>
                           ))}
                         </ul>
                       )}

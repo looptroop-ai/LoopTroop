@@ -610,7 +610,11 @@ function App() {
   // One open and one close transition, shared by every routed modal. The URL
   // follows from the state through the route effect above.
   const openModal = useCallback((modal: ModalRoute) => {
-    if (modal === 'profile') void invalidateOpenCodeModelsQuery(queryClient)
+    if (modal === 'profile') {
+      void invalidateOpenCodeModelsQuery(queryClient)
+      // Saving sends the whole form, so values another tab changed since the last read would be reverted.
+      void queryClient.invalidateQueries({ queryKey: ['profile'] })
+    }
     if (modal === 'ticket') setTicketModalEditing(false)
     setModalDirty((current) => current[modal] ? { ...current, [modal]: false } : current)
     setActiveModal(modal)

@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { onlineManager } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
 import { makeTicket, TEST } from '@/test/factories'
 import { createTestQueryClient, renderWithProviders } from '@/test/renderHelpers'
 import { getTicketPhaseAttemptsQueryKey } from '@/hooks/useTicketPhaseAttempts'
@@ -302,6 +303,7 @@ describe('ExecutionSetupPlanApprovalPane', () => {
 
   afterEach(() => {
     onlineManager.setOnline(true)
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -486,6 +488,97 @@ describe('ExecutionSetupPlanApprovalPane', () => {
       const putCall = vi.mocked(globalThis.fetch).mock.calls.find(([, init]) => init?.method === 'PUT')
       expect(putCall).toBeDefined()
       expect(JSON.parse(String(putCall?.[1]?.body)).expectedContentSha256).toBe(baselineHash)
+    })
+  })
+
+  describe('raw edits', () => {
+    const editedRaw = buildRawPlan('Edited in the Raw tab.')
+    let savedPlan = false
+    let releaseSave: (() => void) | null = null
+    let holdSave = false
+
+    beforeEach(() => {
+      savedPlan = false
+      releaseSave = null
+      holdSave = false
+      mockUseTicketUIState.mockReturnValue({
+        isSuccess: true,
+        data: {
+          scope: 'approval_execution_setup',
+          exists: true,
+          updatedAt: '2026-03-25T10:15:00.000Z',
+          data: { isEditMode: true, editTab: 'raw', rawDraft: buildRawPlan(), structuredDraft: buildPlan(), commentary: '', contentSha256: 'a'.repeat(64) },
+        },
+      })
+      mockSaveUiState.mockResolvedValue({ success: true })
+      const defaultFetch = vi.mocked(globalThis.fetch).getMockImplementation()!
+      vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+        if (!String(input).endsWith('/execution-setup-plan')) return defaultFetch(input, init)
+        if (init?.method !== 'PUT' && !savedPlan) return defaultFetch(input, init)
+        savedPlan = true
+        const respond = () => new Response(JSON.stringify({
+          exists: true,
+          raw: editedRaw,
+          contentSha256: 'c'.repeat(64),
+          plan: buildPlan('Edited in the Raw tab.'),
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        if (init?.method === 'PUT' && holdSave) {
+          return new Promise<Response>((resolve) => { releaseSave = () => resolve(respond()) })
+        }
+        return Promise.resolve(respond())
+      })
+    })
+
+    it('regenerates from the saved plan, not the plan from before a raw edit', async () => {
+      renderWithProviders(<ExecutionSetupPlanApprovalPane ticket={makeTicket({ status: 'WAITING_EXECUTION_SETUP_APPROVAL' })} />)
+      fireEvent.change(await screen.findByLabelText('YAML editor'), { target: { value: editedRaw } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(screen.queryByLabelText('YAML editor')).not.toBeInTheDocument())
+
+      fireEvent.click(screen.getByRole('button', { name: 'Regenerate ...' }))
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Use the project script.' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Regenerate' }))
+
+      await waitFor(() => {
+        const call = vi.mocked(globalThis.fetch).mock.calls.find(([input]) => String(input).endsWith('/regenerate-execution-setup-plan'))
+        expect(call).toBeDefined()
+        expect(String(call?.[1]?.body)).toContain('Use the project script.')
+        expect(String(call?.[1]?.body)).not.toContain('Prepare the workspace runtime.')
+      })
+    })
+
+    it('keeps typed text through an autosave conflict and autosaves again after Save', async () => {
+      mockSaveUiState.mockReset()
+      mockSaveUiState.mockResolvedValueOnce({ conflict: true, revision: 2 }).mockResolvedValue({ conflict: false })
+      renderWithProviders(<ExecutionSetupPlanApprovalPane ticket={makeTicket({ status: 'WAITING_EXECUTION_SETUP_APPROVAL' })} />)
+      const editor = await screen.findByLabelText('YAML editor')
+      const typed = editedRaw
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      fireEvent.change(editor, { target: { value: typed } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+      expect(screen.getByText(/Autosave conflict/)).toBeInTheDocument()
+      expect(screen.getByLabelText('YAML editor')).toHaveValue(typed)
+      expect(mockSaveUiState).toHaveBeenCalledTimes(1)
+
+      fireEvent.click(screen.getByRole('button', { name: /^Save$/ }))
+      await waitFor(() => expect(screen.queryByLabelText('YAML editor')).not.toBeInTheDocument())
+      await act(async () => { await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS) })
+      expect(mockSaveUiState).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps text typed while a save is running', async () => {
+      holdSave = true
+      renderWithProviders(<ExecutionSetupPlanApprovalPane ticket={makeTicket({ status: 'WAITING_EXECUTION_SETUP_APPROVAL' })} />)
+      fireEvent.change(await screen.findByLabelText('YAML editor'), { target: { value: editedRaw } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(releaseSave).not.toBeNull())
+
+      const later = buildRawPlan('Typed during the save.')
+      fireEvent.change(screen.getByLabelText('YAML editor'), { target: { value: later } })
+      await act(async () => { releaseSave?.() })
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled())
+      expect(screen.getByLabelText('YAML editor')).toHaveValue(later)
     })
   })
 

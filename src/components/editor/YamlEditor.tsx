@@ -1,4 +1,4 @@
-import { useRef, useEffect, useCallback } from 'react'
+import { useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view'
 import { Compartment, EditorState } from '@codemirror/state'
 import { yaml } from '@codemirror/lang-yaml'
@@ -79,8 +79,9 @@ export function YamlEditor({ value, onChange, readOnly = false, wordWrap = false
     })
   }, [wordWrap])
 
-  // Sync external value changes
-  useEffect(() => {
+  // Sync external value changes. A layout effect: a passive one can run after the
+  // next keystroke and put the older value back over it.
+  useLayoutEffect(() => {
     const view = viewRef.current
     if (!view) return
     const current = view.state.doc.toString()

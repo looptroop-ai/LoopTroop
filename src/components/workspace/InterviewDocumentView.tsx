@@ -25,8 +25,8 @@ function SummaryList({ title, items }: { title: string; items: string[] }) {
       <div className="section-label">{title}</div>
       {items.length > 0 ? (
         <ul className="space-y-1.5 text-sm text-foreground">
-          {items.map((item) => (
-            <li key={item} className="flex gap-2">
+          {items.map((item, index) => (
+            <li key={index} className="flex gap-2">
               <span className="mt-[0.4rem] h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" />
               <span>{item}</span>
             </li>

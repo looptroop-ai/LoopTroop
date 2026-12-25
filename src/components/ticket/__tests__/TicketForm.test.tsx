@@ -591,6 +591,32 @@ describe('TicketForm', () => {
     expect(ui.dispatch).not.toHaveBeenCalled()
   })
 
+  it('does not close another window when create-and-start finishes after the form is gone', async () => {
+    let resolveStart!: (result: { status: string }) => void
+    const startPromise = new Promise<{ status: string }>((resolve) => { resolveStart = resolve })
+    const created = { id: '1:ACME-3', externalId: 'ACME-3', status: 'DRAFT' } as Ticket
+    const ui = makeUIValue()
+    const onClose = vi.fn()
+    const onDirtyChange = vi.fn()
+    mockUseCreateTicket.mockReturnValue({ mutate: vi.fn(), mutateAsync: vi.fn().mockResolvedValue(created), isPending: false })
+    mockUseTicketAction.mockReturnValue({ mutateAsync: vi.fn(() => startPromise), isPending: false })
+    const { unmount } = renderWithProviders(
+      <UIContext.Provider value={ui}>
+        <TicketForm onClose={onClose} onDirtyChange={onDirtyChange} />
+      </UIContext.Provider>,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Brief summary of the work'), { target: { value: 'Initial ticket' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Create & Start' })))
+    unmount()
+    onDirtyChange.mockClear()
+    await act(async () => resolveStart({ status: 'IN_PROGRESS' }))
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onDirtyChange).not.toHaveBeenCalled()
+    expect(ui.dispatch).not.toHaveBeenCalled()
+  })
+
   /** Both failure branches of Create & Start report in the app's own dialog and keep the form open. */
   async function failCreateAndStart(create: () => Promise<Ticket>, startError?: Error) {
     const update = vi.fn()

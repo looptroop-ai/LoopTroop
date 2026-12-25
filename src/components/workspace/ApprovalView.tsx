@@ -358,6 +358,7 @@ function BeadsApprovalPane({
   const restoredSnapshotRef = useRef<string | null>(null)
   const lastSavedSnapshotRef = useRef('')
   const skipRestoreRef = useRef(false)
+  const draftRevisionRef = useRef(0)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const hasLiveDraftConflict = Boolean(
@@ -471,6 +472,7 @@ function BeadsApprovalPane({
     restoredDraftRef,
     restoredSnapshotRef,
   })
+  const { clearConflict: clearAutosaveConflict } = approvalAutosave
 
   function resetDraftsFromSaved(nextTab: EditTab = 'structured') {
     startTransition(() => {
@@ -528,6 +530,7 @@ function BeadsApprovalPane({
 
     setIsSaving(true)
     setSaveError(null)
+    const saveDraftRevision = draftRevisionRef.current
 
     let staleResponse = false
     try {
@@ -608,12 +611,16 @@ function BeadsApprovalPane({
       queryClient.invalidateQueries({ queryKey: ['ticket', ticket.id] })
       clearTicketArtifactsCache(queryClient, ticket.id)
 
+      clearAutosaveConflict()
+      setDraftBaseSha256(nextContentSha256)
+      // Text typed while the save was running is not in the saved file yet.
+      if (draftRevisionRef.current !== saveDraftRevision) return
+
       // What was just written is the file now. Left as they were, the drafts
       // are autosaved again a moment later and a reload restores them as
       // "unsaved changes" against a file that already has them.
       setJsonlDraft(savedRawContent)
       setStructuredDraft(null)
-      setDraftBaseSha256(nextContentSha256)
       setIsEditMode(false)
       setEditTab('structured')
     } catch (error) {
@@ -629,7 +636,7 @@ function BeadsApprovalPane({
     } finally {
       setIsSaving(false)
     }
-  }, [draftBaseSha256, editTab, hasMalformedLines, hasUnrepresentableLines, hasUnrepresentableCommands, hasUnstructuredGuidance, jsonlDraft, malformedLineSummary, malformedLines, structuredDraft, ticket.id, unrepresentableCommandBeadIds, unrepresentableLineSummary, unrepresentableLines, unstructuredGuidanceBeadIds, queryClient])
+  }, [clearAutosaveConflict, draftBaseSha256, editTab, hasMalformedLines, hasUnrepresentableLines, hasUnrepresentableCommands, hasUnstructuredGuidance, jsonlDraft, malformedLineSummary, malformedLines, structuredDraft, ticket.id, unrepresentableCommandBeadIds, unrepresentableLineSummary, unrepresentableLines, unstructuredGuidanceBeadIds, queryClient])
 
   const handleApprove = useCallback(async () => {
     setIsApproving(true)
@@ -824,8 +831,6 @@ function BeadsApprovalPane({
                 size="sm"
                 className="text-xs shrink-0"
                 onClick={() => {
-                  setStaleSave(false)
-                  setSaveError(null)
                   // Rebased onto what lands, not merely refetched. The restore
                   // effect runs once, so the drafts would otherwise keep the
                   // refused bytes while the autosave re-anchored them to the
@@ -833,7 +838,10 @@ function BeadsApprovalPane({
                   // overwrites the file this reload just fetched.
                   void refetchBeads().then((result) => {
                     const next = result.data
-                    if (!next) return
+                    // A failed refetch still returns the old file; keep the draft and this button.
+                    if (!next || result.isError) return
+                    setStaleSave(false)
+                    setSaveError(null)
                     setJsonlDraft(next.rawContent)
                     setStructuredDraft(next.beads.length > 0 ? parseBeadsForEditor(next.beads) : null)
                     setDraftBaseSha256(next.contentSha256)
@@ -896,7 +904,14 @@ function BeadsApprovalPane({
                   <div className="rounded-xl border border-border bg-background/80 p-3 text-xs text-muted-foreground">
                     JSONL mode gives full control over the beads artifact. Each line is one bead as a JSON object.
                   </div>
-                  <YamlEditor value={jsonlDraft} onChange={setJsonlDraft} className="min-h-[520px] rounded-xl border border-border bg-background" />
+                  <YamlEditor
+                    value={jsonlDraft}
+                    onChange={(value) => {
+                      draftRevisionRef.current += 1
+                      setJsonlDraft(value)
+                    }}
+                    className="min-h-[520px] rounded-xl border border-border bg-background"
+                  />
                   {jsonlValidation ? (
                     <div className="rounded-md border border-red-200 bg-red-50/70 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/20 dark:text-red-200">
                       {jsonlValidation}

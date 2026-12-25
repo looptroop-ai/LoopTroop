@@ -25,8 +25,8 @@ function ReadOnlySummary({ title, items }: { title: string; items: string[] }) {
       <div className="section-label">{title}</div>
       {items.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {items.map((item) => (
-            <span key={item} className="rounded-full border border-border bg-muted/30 px-2 py-1 text-[11px] text-foreground">
+          {items.map((item, index) => (
+            <span key={index} className="rounded-full border border-border bg-muted/30 px-2 py-1 text-[11px] text-foreground">
               {item}
             </span>
           ))}

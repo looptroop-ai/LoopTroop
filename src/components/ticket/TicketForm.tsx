@@ -75,6 +75,11 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
   const [createdTicket, setCreatedTicket] = useState<Ticket | null>(null)
   const [isCreatingAndStarting, setIsCreatingAndStarting] = useState(false)
   const startedCreatedTicketRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const ticketBaselineRef = useRef<string | null>(null)
   const ticketProjectsHydratedRef = useRef(projects.length > 0)
   const isEditing = createdTicket !== null
@@ -180,8 +185,10 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
       const created: Ticket = await createTicket.mutateAsync(createInput())
       ticketWasCreated = true
       setCreatedTicket(created)
-      recordSubmittedSnapshot(submittedSnapshot)
+      if (mountedRef.current) recordSubmittedSnapshot(submittedSnapshot)
       const started = await startTicket({ id: created.id, action: 'start' })
+      // The form was dismissed meanwhile: `onClose` would now close whichever window replaced it.
+      if (!mountedRef.current) return
       startedCreatedTicketRef.current = true
       setCreatedTicket(current => current ? { ...current, status: getStartedTicketStatus(started) ?? current.status } : current)
       finishSubmission(created, submittedSnapshot, true)

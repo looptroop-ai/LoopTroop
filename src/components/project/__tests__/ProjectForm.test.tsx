@@ -527,6 +527,35 @@ describe('ProjectForm', () => {
     expect(screen.getByText('Existing LoopTroop project detected')).toBeInTheDocument()
   })
 
+  it('replaces an untouched prefill when another saved project folder is chosen, but not edits to it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const repoRoot = decodeURIComponent(input.split('path=')[1] ?? '')
+      const name = repoRoot.split('/').pop()!
+      return new Response(JSON.stringify({
+        isGit: true,
+        status: 'valid',
+        repoRoot,
+        hasLoopTroopState: true,
+        existingProject: { name, shortname: name.toUpperCase(), icon: '📦', color: '#a855f7' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    render(<ProjectForm onClose={vi.fn()} />, { wrapper: Wrapper })
+    const folder = screen.getByLabelText(/Project Folder/i)
+    const name = screen.getByLabelText(/Project Name/i)
+
+    fireEvent.change(folder, { target: { value: '/work/one' } })
+    await waitFor(() => expect(name).toHaveValue('one'))
+    fireEvent.change(folder, { target: { value: '/work/two' } })
+    await waitFor(() => expect(name).toHaveValue('two'))
+    expect(screen.getByText('TWO')).toBeInTheDocument()
+
+    fireEvent.change(name, { target: { value: 'My name' } })
+    fireEvent.change(folder, { target: { value: '/work/one' } })
+    await waitFor(() => expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('one')))
+    expect(await screen.findByText('Existing LoopTroop project detected')).toBeInTheDocument()
+    expect(name).toHaveValue('My name')
+  })
+
   it('guards Back to list and Cancel while the project form is dirty', async () => {
     const onBack = vi.fn()
     const onClose = vi.fn()

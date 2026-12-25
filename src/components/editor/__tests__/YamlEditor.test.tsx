@@ -1,4 +1,5 @@
 import { act, render } from '@testing-library/react'
+import { useLayoutEffect, useState } from 'react'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
@@ -56,5 +57,20 @@ describe('YamlEditor', () => {
 
     expect(editor.state.facet(EditorState.readOnly)).toBe(true)
     expect(editor.contentDOM).toHaveClass('cm-lineWrapping')
+  })
+  it('keeps a character typed right after the previous one was committed', () => {
+    let root: HTMLElement | null = null
+    function Typist() {
+      const [value, setValue] = useState('')
+      // Runs after React commits 'a' but before passive effects, where a fast second key press can land.
+      useLayoutEffect(() => {
+        if (value === 'a') editorFrom(root!).dispatch({ changes: { from: 1, insert: 'b' } })
+      }, [value])
+      return <YamlEditor value={value} onChange={setValue} />
+    }
+    const view = render(<Typist />)
+    root = view.container
+    act(() => editorFrom(root!).dispatch({ changes: { from: 0, insert: 'a' } }))
+    expect(editorFrom(root).state.doc.toString()).toBe('ab')
   })
 })

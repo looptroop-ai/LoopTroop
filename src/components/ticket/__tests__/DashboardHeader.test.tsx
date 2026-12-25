@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UIContext, type UIContextValue } from '@/context/uiContextDef'
-import { renderWithProviders } from '@/test/renderHelpers'
+import { answerConfirmDialog, renderWithProviders } from '@/test/renderHelpers'
 import { normalizeTicketResponse } from '@/lib/ticketNormalization'
 import { makeTicket } from '@/test/factories'
 import { DashboardHeader } from '../DashboardHeader'
@@ -230,8 +230,28 @@ describe('DashboardHeader', () => {
     expect(updateTicket).toHaveBeenCalledOnce()
   })
 
+  it('keeps a title being typed when a refetch brings a different one', () => {
+    const ticket = makeTicket({ status: 'DRAFT', title: 'Original title' })
+    const header = (title: string) => (
+      <UIContext.Provider value={makeUIValue(ticket.id, ticket.externalId)}>
+        <DashboardHeader ticket={{ ...ticket, title }} />
+      </UIContext.Provider>
+    )
+    const { rerender } = renderWithProviders(header('Original title'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Half typed' } })
+    rerender(header('Renamed in another tab'))
+    expect(screen.getByRole('textbox')).toHaveValue('Half typed')
+
+    // `false` means the key was claimed, so the dashboard does not close the ticket as well.
+    expect(fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+    expect(screen.getByRole('textbox')).toHaveValue('Renamed in another tab')
+  })
+
   it('does not submit an empty title and restores the title if saving fails', async () => {
-    const updateTicket = vi.fn().mockRejectedValue(new Error('offline'))
+    const updateTicket = vi.fn().mockRejectedValue(new Error('Failed to update ticket (HTTP 400: Invalid input)'))
     mockUseUpdateTicket.mockReturnValue({ mutateAsync: updateTicket })
     const ticket = makeTicket({ status: 'DRAFT', title: 'Original title' })
 
@@ -258,6 +278,8 @@ describe('DashboardHeader', () => {
       expect(updateTicket).toHaveBeenCalledWith({ id: ticket.id, title: 'Changed title' })
       expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     })
+    expect(screen.getByText('Failed to update ticket (HTTP 400: Invalid input)')).toBeInTheDocument()
+    await answerConfirmDialog('Could not rename the ticket', 'OK')
     expect(screen.getByRole('heading', { name: ticket.title })).toBeInTheDocument()
   })
 

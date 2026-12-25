@@ -219,6 +219,138 @@ describe('useBatchSubmit draft restore', () => {
     second.unmount()
   })
 
+  describe('after another tab saved a newer draft', () => {
+    const otherTab = { draftAnswers: { [BATCH_KEY]: { q1: 'other tab' } }, skippedQuestions: {}, selectedOptions: {}, skipReasons: {} }
+
+    /** The server's compare-and-set, with the other tab's save already in it when this tab first writes. */
+    async function renderIntoConflict(ticketId: string) {
+      const row = { data: null as unknown, revision: 0 }
+      const respond = (conflict: boolean) => new Response(JSON.stringify({
+        conflict, scope: SCOPE, exists: row.data !== null, data: row.data, updatedAt: null, revision: row.revision, clientRevision: row.revision,
+      }), { status: conflict ? 409 : 200, headers: { 'Content-Type': 'application/json' } })
+      const posted: unknown[] = []
+      let holdPut: Promise<void> | null = null
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        if (init?.method === 'POST') {
+          posted.push(JSON.parse(String(init.body)))
+          return new Response(JSON.stringify({ accepted: true }), { status: 200 })
+        }
+        if (init?.method !== 'PUT') return respond(false)
+        const body = JSON.parse(String(init.body)) as { data: unknown; expectedRevision: number }
+        const conflict = body.expectedRevision !== row.revision
+        if (!conflict) Object.assign(row, { data: body.data, revision: row.revision + 1 })
+        const response = respond(conflict)
+        await holdPut
+        return response
+      })
+      const view = renderBatchSubmit(ticketId, queryClient)
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('saved'))
+      Object.assign(row, { data: otherTab, revision: 1 })
+      return { ...view, row, posted, holdPuts: (until: Promise<void> | null) => { holdPut = until } }
+    }
+
+    const type = (view: { result: { current: ReturnType<typeof useBatchSubmit> } }, value: string, key = BATCH_KEY) =>
+      act(() => { view.result.current.handleBatchAnswer(key, 'q1', value) })
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)) })
+    const announceBatch = (ticketId: string, batchNumber: number) => act(() => {
+      window.dispatchEvent(new CustomEvent('looptroop:interview-batch', { detail: {
+        type: 'interview_batch',
+        ticketId,
+        batch: {
+          questions: [], progress: { current: 1, total: 2 }, isComplete: false, isFinalFreeForm: false,
+          aiCommentary: '', batchNumber, source: 'prom4', roundNumber: 0,
+        },
+      } }))
+    })
+
+    it('does not overwrite it on the next keystroke, and keeps the typed answer on screen', async () => {
+      const view = await renderIntoConflict('1:T-conflict-type')
+      type(view, 'mine')
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+
+      type(view, 'mine, longer')
+      await settle()
+
+      expect(view.row.data).toEqual(otherTab)
+      expect(view.result.current.autosaveState).toBe('conflict')
+      expect(view.result.current.draftAnswers[BATCH_KEY]?.q1).toBe('mine, longer')
+    })
+
+    it('does not overwrite it with a save queued behind the refused one', async () => {
+      const view = await renderIntoConflict('1:T-conflict-queued')
+      let release!: () => void
+      view.holdPuts(new Promise<void>((resolve) => { release = resolve }))
+      type(view, 'mine')
+      await settle()
+      type(view, 'mine, longer')
+      await settle()
+
+      await act(async () => { release() })
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+      await settle()
+
+      expect(view.row.data).toEqual(otherTab)
+    })
+
+    it('does not overwrite it when the view is left', async () => {
+      const view = await renderIntoConflict('1:T-conflict-leave')
+      type(view, 'mine')
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+
+      view.unmount()
+      await settle()
+
+      expect(view.row.data).toEqual(otherTab)
+    })
+
+    it('still submits, and saves again once a new batch arrives', async () => {
+      const ticketId = '1:T-conflict-batch'
+      const view = await renderIntoConflict(ticketId)
+      type(view, 'mine')
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+
+      // The same batch sent again is not a new one.
+      announceBatch(ticketId, 1)
+      await settle()
+      expect(view.result.current.autosaveState).toBe('conflict')
+
+      await act(async () => {
+        await view.result.current.handleSubmitBatch(
+          { batchNumber: 1 } as PersistedInterviewBatch, BATCH_KEY, { q1: 'mine' },
+        )
+      })
+      expect(view.posted).toEqual([expect.objectContaining({ batchNumber: 1, answers: { q1: 'mine' } })])
+
+      announceBatch(ticketId, 2)
+      type(view, 'second batch', 'prom4:0:2')
+      await waitFor(() => expect(view.row.data).toMatchObject({ draftAnswers: { 'prom4:0:2': { q1: 'second batch' } } }))
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('saved'))
+    })
+
+    it('saves again when the new batch was fetched rather than announced', async () => {
+      const view = await renderIntoConflict('1:T-conflict-fetched')
+      type(view, 'mine')
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+
+      type(view, 'second batch', 'prom4:0:2')
+
+      await waitFor(() => expect(view.row.data).toMatchObject({ draftAnswers: { 'prom4:0:2': { q1: 'second batch' } } }))
+    })
+
+    it('does not carry over to another ticket', async () => {
+      const view = await renderIntoConflict('1:T-conflict-from')
+      type(view, 'mine')
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+
+      Object.assign(view.row, { data: null, revision: 0 })
+      view.rerender({ id: '1:T-conflict-to' })
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('saved'))
+      type(view, 'on the other ticket')
+
+      await waitFor(() => expect(view.row.data).toMatchObject({ draftAnswers: { [BATCH_KEY]: { q1: 'on the other ticket' } } }))
+    })
+  })
+
   it('blocks a same-tick skip while a batch submit is still in flight', async () => {
     const batch: PersistedInterviewBatch = {
       questions: [{ id: 'Q01', question: 'Why?', phase: 'Foundation', source: 'compiled' }],

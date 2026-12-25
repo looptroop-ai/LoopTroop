@@ -99,6 +99,18 @@ describe('PromptsDialog', () => {
     expect(screen.getByText('Failed to load prompts.')).toBeInTheDocument()
   })
 
+  it('keeps the open editor when a background catalog refetch fails', async () => {
+    state.data = catalog
+    state.isLoading = false
+    const { rerender } = render(<PromptsDialog />)
+    await waitFor(() => expect(screen.getByTestId('selected-prompt')).toHaveTextContent('first'))
+
+    state.error = new Error('offline')
+    rerender(<PromptsDialog />)
+
+    expect(screen.getByTestId('selected-prompt')).toHaveTextContent('first')
+  })
+
   it('selects prompts with discard protection and keeps sidebar settings', async () => {
     state.data = catalog
     state.isLoading = false

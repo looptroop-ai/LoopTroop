@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRef } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import {
@@ -103,6 +103,84 @@ describe('useDebouncedApprovalUiState', () => {
 
       expect(result.current.autosave.state).toBe('conflict')
       expect(result.current.lastSavedSnapshotRef.current).toBe(JSON.stringify({ value: 'first' }))
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  describe('after another tab stored a newer draft', () => {
+    const fetchSpy = vi.fn()
+    beforeEach(() => {
+      vi.useFakeTimers()
+      fetchSpy.mockReset().mockResolvedValue(new Response('{}'))
+      vi.stubGlobal('fetch', fetchSpy)
+    })
+    afterEach(() => {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    })
+    const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(20) })
+
+    async function conflictedHarness() {
+      const saveUiState = vi.fn().mockResolvedValueOnce({ conflict: true, revision: 2 }).mockResolvedValue({ conflict: false })
+      const hook = renderHook((props: HarnessProps) => useHarness(props), { initialProps: { snapshot: { value: 'mine' }, saveUiState } })
+      await advance()
+      expect(hook.result.current.autosave.state).toBe('conflict')
+      return { hook, saveUiState }
+    }
+
+    it('does not overwrite it with the next keystroke', async () => {
+      const { hook, saveUiState } = await conflictedHarness()
+      hook.rerender({ snapshot: { value: 'mine, continued' }, saveUiState })
+      await advance()
+      expect(saveUiState).toHaveBeenCalledTimes(1)
+      expect(hook.result.current.autosave.state).toBe('conflict')
+    })
+
+    it('does not overwrite it when the pane closes or the page is left', async () => {
+      const { hook } = await conflictedHarness()
+      act(() => { window.dispatchEvent(new Event('pagehide')) })
+      hook.unmount()
+      expect(fetchSpy).not.toHaveBeenCalled()
+    })
+
+    it('saves again once the conflict is cleared', async () => {
+      const { hook, saveUiState } = await conflictedHarness()
+      act(() => hook.result.current.autosave.clearConflict())
+      hook.rerender({ snapshot: { value: 'saved to the file' }, saveUiState })
+      await advance()
+      expect(saveUiState).toHaveBeenCalledTimes(2)
+      expect(hook.result.current.autosave.state).toBe('saved')
+    })
+
+    it('holds back text typed before the refusal arrived', async () => {
+      let answer!: (value: unknown) => void
+      const saveUiState = vi.fn().mockReturnValueOnce(new Promise((resolve) => { answer = resolve })).mockResolvedValue({ conflict: false })
+      const hook = renderHook((props: HarnessProps) => useHarness(props), { initialProps: { snapshot: { value: 'mine' }, saveUiState } })
+      await advance()
+      hook.rerender({ snapshot: { value: 'typed during the save' }, saveUiState })
+      await advance()
+      await act(async () => { answer({ conflict: true, revision: 2 }) })
+      await advance()
+      expect(saveUiState).toHaveBeenCalledTimes(1)
+      expect(hook.result.current.autosave.state).toBe('conflict')
+    })
+  })
+
+  it('sends text typed during a save after that save is confirmed', async () => {
+    vi.useFakeTimers()
+    try {
+      let answer!: (value: unknown) => void
+      const saveUiState = vi.fn().mockReturnValueOnce(new Promise((resolve) => { answer = resolve })).mockResolvedValue({ conflict: false })
+      const hook = renderHook((props: HarnessProps) => useHarness(props), { initialProps: { snapshot: { value: 'first' }, saveUiState } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+      hook.rerender({ snapshot: { value: 'second' }, saveUiState })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+      await act(async () => { answer({ conflict: false }) })
+      expect(saveUiState).toHaveBeenLastCalledWith(expect.objectContaining({ data: { value: 'second' } }))
+      expect(hook.result.current.autosave.state).toBe('saved')
     } finally {
       vi.clearAllTimers()
       vi.useRealTimers()

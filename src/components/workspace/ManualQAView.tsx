@@ -259,6 +259,10 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     confirmed: false,
   }))
   const savedDraftRef = useRef<ManualQaDraft | null>(null)
+  // Set until the newer draft is loaded: every later write would carry its revision and replace it.
+  const conflictRef = useRef(false)
+  // Set from the click on Submit or Skip, which is before its request counts as pending.
+  const decisionInFlightRef = useRef(false)
   const latestDraftRevisionRef = useRef(0)
   const operationActionIdsRef = useRef(new Map<string, string>())
   const mutationIdentitiesRef = useRef(new Map<string, string>())
@@ -312,6 +316,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     setDraftSourceKey(key)
     // A draft flushed on leaving but not confirmed yet still has to be saved.
     setDirty(uiState.data?.flushPending === true || uiState.data?.flushFailed === true)
+    conflictRef.current = false
     setSaveState('idle')
     setUploadedEvidence([])
     setRemovedEvidenceIds(new Set())
@@ -337,6 +342,8 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     if (!keepalive) setSaveState('saving')
     const current = snapshot
     const run = async () => {
+      // Checked again here because the save this one waited for may have hit the conflict.
+      if (conflictRef.current) throw new Error('Manual QA draft conflict')
       if (keepalive) {
         // The save this waited for may already hold the draft. Writing it again would move the
         // revision a submission started by that save is about to send.
@@ -358,7 +365,8 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       return result
     }).catch((error) => {
       const message = error instanceof Error ? error.message.toLowerCase() : ''
-      setSaveState(message.includes('conflict') || message.includes('stale') ? 'conflict' : 'error')
+      if (message.includes('conflict') || message.includes('stale')) conflictRef.current = true
+      setSaveState(conflictRef.current ? 'conflict' : 'error')
       throw error
     })
     saveQueueRef.current = pending.catch(() => ({
@@ -390,7 +398,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   useEffect(() => {
     flushOnLeaveRef.current = () => {
       // A draft write now would move the revision the pending request was sent with.
-      if (submit.isPending || skip.isPending) return
+      if (decisionInFlightRef.current || submit.isPending || skip.isPending) return
       void persistDraft(true).catch(() => undefined)
     }
   })
@@ -407,7 +415,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       }
     })
     setDirty(true)
-    setSaveState('idle')
+    setSaveState(conflictRef.current ? 'conflict' : 'idle')
   }, [])
 
   const toggleMergeItem = useCallback((sourceItemId: string, targetItemId: string) => {
@@ -428,7 +436,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       }
     })
     setDirty(true)
-    setSaveState('idle')
+    setSaveState(conflictRef.current ? 'conflict' : 'idle')
   }, [])
 
   const appendEvidenceId = useCallback((itemId: string, evidenceId: string) => {
@@ -443,7 +451,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       }
     })
     setDirty(true)
-    setSaveState('idle')
+    setSaveState(conflictRef.current ? 'conflict' : 'idle')
   }, [])
 
   const validation = useMemo(() => Object.fromEntries(
@@ -634,6 +642,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     latestDraftRevisionRef.current = getUiRevision(refreshed.data, round?.draftRevision ?? 0)
     setLastSavedAt(refreshed.data?.updatedAt ? new Date(refreshed.data.updatedAt) : null)
     setDirty(false)
+    conflictRef.current = false
     setSaveState('idle')
     setSubmitError(null)
   }
@@ -658,12 +667,15 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     const clickedDraft = draftRef.current
     const clickedEvidence = evidence
     const clickedRound = round
+    decisionInFlightRef.current = true
     try {
       const saved = await persistDraft(false, clickedDraft)
       const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, clickedDraft, saved.revision)
       await submit.mutateAsync({ ...mutationBase(resumableActionId('submit'), saved.revision), draft: canonicalDraft })
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Manual QA submission failed.')
+    } finally {
+      decisionInFlightRef.current = false
     }
   }
 
@@ -689,6 +701,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     const clickedEvidence = evidence
     const clickedRound = round
     setDraft(skippedDraft)
+    decisionInFlightRef.current = true
     try {
       const saved = await persistDraft(false, skippedDraft)
       const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, skippedDraft, saved.revision)
@@ -696,6 +709,8 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       setSkipOpen(false)
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Manual QA skip failed.')
+    } finally {
+      decisionInFlightRef.current = false
     }
   }
 

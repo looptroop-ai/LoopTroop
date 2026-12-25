@@ -250,6 +250,32 @@ describe('shared interview question parsing', () => {
     ].join('\n'))).toEqual([{ id: 'Q01', phase: 'Foundation', question: 'What is it?' }])
   })
 
+  it('keeps an escaped quote at the end of a question missing its closing quote', () => {
+    expect(parseInterviewQuestions([
+      'questions:', '  - id: Q01', '    phase: Foundation', '    question: "Which label is \\"',
+    ].join('\n'))).toEqual([{ id: 'Q01', phase: 'Foundation', question: 'Which label is "' }])
+  })
+
+  it('keeps field-like text inside a quoted question that spans lines', () => {
+    expect(parseInterviewQuestions([
+      'questions:', '  - id: Q01', '    phase: Foundation',
+      '    question: "What should happen in each', '      stage: planning, delivery, or review?"',
+    ].join('\n'))).toEqual([
+      { id: 'Q01', phase: 'Foundation', question: 'What should happen in each stage: planning, delivery, or review?' },
+    ])
+  })
+
+  it('does not merge the next question when items start with their phase', () => {
+    expect(parseInterviewQuestions([
+      'questions:',
+      '  - phase: foundation', '    id: Q01', "    question: 'Which \"mode\" applies?",
+      '  - phase: structure', '    id: Q02', '    question: Which port?',
+    ].join('\n'))).toEqual([
+      { id: 'Q01', phase: 'Foundation', question: 'Which "mode" applies?' },
+      { id: 'Q02', phase: 'Structure', question: 'Which port?' },
+    ])
+  })
+
   it('reads a long blank run after an unclosed fence in linear time', () => {
     const start = performance.now()
     extractInterviewQuestionPreviews(`\`\`\`${' \n'.repeat(1500)}x`)

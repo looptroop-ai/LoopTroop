@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutionSetupPlan } from '@/lib/executionSetupPlan'
@@ -559,5 +560,24 @@ describe('ExecutionSetupPlanEditor environment variables', () => {
 
     expect(input).toHaveValue('renamed')
     expect(input).toHaveFocus()
+  })
+
+  it.each(['Remove Workspace Probes 1', 'Move Workspace Probes 1 down'])('keeps an unfinished variable name with its own command after "%s"', (button) => {
+    const plan = buildPlan()
+    plan.workspaceProbes = ['one', 'two'].map((id) => ({
+      id, purpose: '', command: { mode: 'process', program: id, args: [], cwd: '.', env: { A: '1', B: '2' } },
+    }))
+    plan.gitHooks.validationCommands = []
+    function Controlled() {
+      const [current, setCurrent] = useState(plan)
+      return <ExecutionSetupPlanEditor plan={current} onChange={setCurrent} />
+    }
+    render(<Controlled />)
+    // `B` is taken, so the row holds the name locally and the plan keeps `A`.
+    fireEvent.change(screen.getAllByLabelText('Environment variable 1 name')[0]!, { target: { value: 'B' } })
+
+    fireEvent.click(screen.getByRole('button', { name: button }))
+
+    expect(screen.getAllByLabelText('Environment variable 1 name')[0]).toHaveValue('A')
   })
 })

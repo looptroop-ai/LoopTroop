@@ -1121,7 +1121,7 @@ describe.concurrent('getValueByAliases', () => {
 
   it('reads a long blank run after an unclosed fence in linear time', () => {
     const start = performance.now()
-    collectStructuredCandidates(`\`\`\`${' \n'.repeat(1500)}x`)
+    expect(collectStructuredCandidates(`\`\`\`${' \n'.repeat(1500)}x`)).not.toHaveLength(0)
     // The cubic version took about 12 seconds at this size.
     expect(performance.now() - start).toBeLessThan(5000)
   })

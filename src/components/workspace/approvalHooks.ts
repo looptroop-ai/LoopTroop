@@ -160,7 +160,8 @@ export function flushTicketUiStateSnapshot<T>(
     reportUiStateFlushError(ticketId, scope, 'The latest draft could not be saved while leaving the ticket.', writeGeneration)
   }
   const onResponse = async (response: Response) => {
-    if (!response.ok) throw new Error(`UI-state flush failed with ${response.status}`)
+    // A 409 carries the newer draft another tab saved; keeping ours would overwrite it on return.
+    if (!response.ok && response.status !== 409) throw new Error(`UI-state flush failed with ${response.status}`)
     if (!options.queryClient || !isLatest() || !isCurrentUiStateWrite(ticketId, scope, writeGeneration)) return
     let saved: unknown = null
     try { saved = await response.json() } catch { /* Some keepalive test doubles have no body. */ }

@@ -398,9 +398,9 @@ function EpicEditor({
 }
 
 export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdApprovalEditorProps) {
-  // The ids the epics had when they were loaded or added. A key that followed the live id would
+  // One number per epic, kept while it is edited or moved. A key that followed the live id would
   // remount the epic on every keystroke in its Epic ID field, closing the section being edited.
-  const [epicKeys, setEpicKeys] = useState(() => draft.epics.map((epic) => epic.id))
+  const [epicKeys, setEpicKeys] = useState(() => draft.epics.map((_, index) => index))
   const setTechnicalRequirement = (key: PrdTechnicalRequirementKey, value: string[]) => {
     onChange({
       ...draft,
@@ -519,7 +519,7 @@ export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdAppr
             disabled={disabled}
             onClick={() => {
               const epic = buildNewEpic(draft.epics.length)
-              setEpicKeys([...epicKeys, epic.id])
+              setEpicKeys([...epicKeys, Math.max(-1, ...epicKeys) + 1])
               onChange({ ...draft, epics: [...draft.epics, epic] })
             }}
           >

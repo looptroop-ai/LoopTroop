@@ -7,7 +7,7 @@ import { attachWorkflowRunner, clearAllCancellationCleanupStateForTests } from '
 import { handleCleanup as handleCleanupPhase } from '../phases/cleanupPhase'
 import * as phaseHelpers from '../phases/helpers'
 import * as questionWindows from '../questionWindows'
-import { interviewQASessions, phaseIntermediate, runningPhases, ticketAbortControllers } from '../phases'
+import { adapter, beginRuntimeShutdown, endRuntimeShutdown, getOrCreateAbortSignal, interviewQASessions, phaseIntermediate, runningPhases, ticketAbortControllers } from '../phases'
 import * as cleaner from '../../phases/cleanup/cleaner'
 import * as ticketStorage from '../../storage/tickets'
 import { OpenCodeUnavailableError, TicketWorkspaceNotInitializedError } from '../../lib/workflowErrors'
@@ -598,6 +598,35 @@ describe('attachWorkflowRunner', () => {
     expect(actor.getSnapshot().value).toBe('REFINING_PRD')
     expect(sentEvents).not.toContainEqual(expect.objectContaining({ type: 'ERROR' }))
     expect(emitPhaseLogMock).not.toHaveBeenCalled()
+  })
+
+  it('aborts running phases and starts no new one while the server stops', async () => {
+    isMockOpenCodeModeMock.mockReturnValue(false)
+    phaseIntermediate.set(`${TEST.ticketId}:prd`, {} as never)
+    let phaseSignal: AbortSignal | undefined
+    handlePrdRefineMock.mockImplementation((_ticketId, _context, _sendEvent, signal: AbortSignal) => {
+      phaseSignal = signal
+      return new Promise(() => undefined)
+    })
+    const actor = createRefiningPrdActor()
+    actor.start()
+    attachWorkflowRunner(TEST.ticketId, actor, (event) => actor.send(event))
+    try {
+      beginRuntimeShutdown()
+      expect(phaseSignal?.aborted).toBe(true)
+      expect(getOrCreateAbortSignal('9:NEW-1').aborted).toBe(true)
+      expect(await adapter.abortSession('session-1')).toBe(false)
+
+      runningPhases.clear()
+      attachWorkflowRunner(TEST.ticketId, actor, (event) => actor.send(event))
+      expect(handlePrdRefineMock).toHaveBeenCalledTimes(1)
+
+      endRuntimeShutdown()
+      expect(getOrCreateAbortSignal(TEST.ticketId).aborted).toBe(false)
+    } finally {
+      endRuntimeShutdown()
+      actor.stop()
+    }
   })
 
   it('blocks an active PRD refinement when it fails without cancellation', async () => {

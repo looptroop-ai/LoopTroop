@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { findTrustedExecutablePath, programChildEnvironment } from './executablePath.ts'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 
 /**
@@ -252,4 +252,24 @@ export function matchProcess(
     return { kind: 'unknown', reason: 'this platform cannot report when a process started' }
   }
   return current === recordedToken ? { kind: 'same' } : { kind: 'different' }
+}
+
+/**
+ * Whether every member of a process group is dead but not reaped. Signal 0 still
+ * finds those, and the PID 1 of a container without an init never reaps orphans.
+ */
+export function groupHasOnlyZombies(groupId: number): boolean {
+  if (process.platform !== 'linux') return false
+  let found = false
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue
+    let stat: string
+    try { stat = readFileSync(`/proc/${entry}/stat`, 'utf8') } catch { continue /* it just ended */ }
+    // The command name can hold spaces and parentheses; the fields follow its last one.
+    const [state, , group] = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    if (Number(group) !== groupId) continue
+    if (state !== 'Z' && state !== 'X') return false
+    found = true
+  }
+  return found
 }

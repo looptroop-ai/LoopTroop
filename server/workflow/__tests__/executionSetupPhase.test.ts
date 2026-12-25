@@ -22,6 +22,7 @@ import {
 } from '../../opencode/sessionContinuation'
 import { SessionManager } from '../../opencode/sessionManager'
 import { CancelledError } from '../../council/types'
+import { beginRuntimeShutdown, endRuntimeShutdown } from '../phases/state'
 import { createShellCommandSpec } from '@shared/commandSpec'
 import { detectHostContext } from '../../lib/hostContext'
 import type { CommandSpec } from '@shared/commandSpec'
@@ -515,6 +516,27 @@ describe('handleExecutionSetup', () => {
       codes: ['OPENCODE_PROVIDER_ERROR'],
       diagnostics,
     }))
+  })
+
+  it('does not keep a retry note for a setup attempt that a server stop ended', async () => {
+    const { ticket, context } = createExecutionSetupTestTicket({ title: 'Execution setup server stop' })
+    writeExecutionSetupPlan(ticket.id, ticket.externalId)
+    executeExecutionSetupWithRetriesMock.mockImplementationOnce(async (...args: unknown[]) => {
+      const callbacks = args[5] as { onFailedAttempt: (entry: { note: string; notes: string[]; canRetry: boolean }) => Promise<void> }
+      beginRuntimeShutdown()
+      await callbacks.onFailedAttempt({ note: 'probe was killed', notes: ['probe was killed'], canRetry: true })
+    })
+    try {
+      await expect(handleExecutionSetup(
+        ticket.id,
+        { ...context, lockedMainImplementer: TEST.implementer },
+        vi.fn(),
+        new AbortController().signal,
+      )).rejects.toBeInstanceOf(CancelledError)
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(getLatestPhaseArtifact(ticket.id, 'execution_setup_retry_notes', 'PREPARING_EXECUTION_ENV')).toBeUndefined()
   })
 
   it('persists retry notes and reports a terminal tooling blocker', async () => {

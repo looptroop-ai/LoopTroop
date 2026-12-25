@@ -132,6 +132,19 @@ describe('daemon merge poller', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('does not report a sync that failed because the poller was stopped', async () => {
+    listWaitingPullRequestTicketRefsMock.mockReturnValue(['first'])
+    syncWaitingPullRequestTicketMock.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      releasePending = () => reject(new Error('gh was killed'))
+    }))
+    stop = startMergePoller()
+    await vi.advanceTimersByTimeAsync(0)
+    const stopping = stop()
+    releasePending?.()
+    await stopping
+    expect(emitRoutePhaseLog).not.toHaveBeenCalled()
+  })
+
   it('drains an active ticket on stop and skips the remaining sweep', async () => {
     listWaitingPullRequestTicketRefsMock.mockReturnValue(['first', 'second'])
     syncWaitingPullRequestTicketMock.mockImplementationOnce(() => new Promise<void>((resolve) => { releasePending = resolve }))

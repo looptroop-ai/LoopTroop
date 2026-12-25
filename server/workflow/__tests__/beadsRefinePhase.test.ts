@@ -6,7 +6,8 @@ import * as jsYaml from 'js-yaml'
 import { getLatestPhaseArtifact, getTicketByRef, insertPhaseArtifact } from '../../storage/tickets'
 import { TEST } from '../../test/factories'
 import { createInitializedTestTicket, createTestRepoManager, resetTestDb } from '../../test/integration'
-import { phaseIntermediate } from '../phases/state'
+import { beginRuntimeShutdown, endRuntimeShutdown, phaseIntermediate } from '../phases/state'
+import { CancelledError } from '../../council/types'
 import { readPhaseRetryNote, savePhaseRetryNote } from '../retryNotes'
 import { continueCoverageSession, expectCleanCoverageAttempts } from './coverageTestHelpers'
 
@@ -571,7 +572,7 @@ describe('handleBeadsRefine', () => {
     expect(sendEvent).toHaveBeenCalledWith({ type: 'REFINED' })
   })
 
-  it('logs and preserves state when the refinement service fails', async () => {
+  it.each([false, true])('logs and preserves state when the refinement service fails (server stop: %s)', async (serverStop) => {
     const { ticket, context, paths } = await createInitializedTestTicket(repoManager, {
       title: 'Recover a failed beads refinement',
     })
@@ -586,13 +587,21 @@ describe('handleBeadsRefine', () => {
       memberOutcomes: { [winnerId]: 'completed' },
       contextBuilder: () => [],
     })
-    refineDraftMock.mockRejectedValueOnce(new Error('council service unavailable'))
+    refineDraftMock.mockImplementationOnce(async () => {
+      if (serverStop) beginRuntimeShutdown()
+      throw new Error('council service unavailable')
+    })
 
-    await expect(handleBeadsRefine(ticket.id, context, sendEvent, new AbortController().signal))
-      .rejects.toThrow('council service unavailable')
+    try {
+      await expect(handleBeadsRefine(ticket.id, context, sendEvent, new AbortController().signal))
+        .rejects.toThrow(serverStop ? CancelledError : 'council service unavailable')
+    } finally {
+      if (serverStop) endRuntimeShutdown()
+    }
 
-    expect(readFileSync(paths.executionLogPath, 'utf-8')).toContain('Substep blueprint_refine failed: council service unavailable')
-    expect(phaseIntermediate.get(`${ticket.id}:beads`)).toBeDefined()
+    const log = readFileSync(paths.executionLogPath, 'utf-8')
+    expect(log.includes('Substep blueprint_refine failed: council service unavailable')).toBe(!serverStop)
+    if (!serverStop) expect(phaseIntermediate.get(`${ticket.id}:beads`)).toBeDefined()
     expect(getLatestPhaseArtifact(ticket.id, 'beads_refined', 'REFINING_BEADS')).toBeUndefined()
     expect(sendEvent).not.toHaveBeenCalled()
   })

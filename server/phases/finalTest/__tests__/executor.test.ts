@@ -427,6 +427,7 @@ describe('executeFinalTestWithRetries', () => {
     const controller = new AbortController()
     const beforeRetry = vi.fn()
     const onAttemptComplete = vi.fn()
+    const onFailedAttempt = vi.fn()
     const failed = buildReport({ status: 'failed', passed: false, errors: ['Command failed (1): npm test'] })
     await expect(executeFinalTestWithRetries(
       {} as never,
@@ -444,10 +445,12 @@ describe('executeFinalTestWithRetries', () => {
           throw new Error('canceled')
         },
         onAttemptComplete,
+        onFailedAttempt,
         beforeRetry,
       },
       { generatePlan: vi.fn().mockResolvedValue(buildGeneration()) },
     )).rejects.toThrow()
+    expect(onFailedAttempt).not.toHaveBeenCalled()
     expect(beforeRetry).not.toHaveBeenCalled()
     expect(onAttemptComplete).toHaveBeenCalledTimes(stage === 'executePlan' ? 0 : 1)
   })

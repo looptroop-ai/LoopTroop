@@ -1,6 +1,7 @@
 import { isRecord } from '@shared/typeGuards'
 import { ensureActorForTicket, sendTicketEvent } from '../machines/persistence'
 import { withCommandLoggingAsync } from '../log/commandLogger'
+import { throwIfRuntimeStopping } from './phases/state'
 import { emitRoutePhaseLog } from '../routes/ticketHandlers/routeUtils'
 import { getLatestPhaseArtifact, getTicketByRef, getTicketContext, getTicketPaths, isDisplayOnlyMockTicket, type PublicTicket } from '../storage/tickets'
 import {
@@ -299,6 +300,7 @@ export async function syncWaitingPullRequestTicket(ticketId: string): Promise<vo
       input.report.prNumber,
     )
   } catch (error) {
+    throwIfRuntimeStopping(ticketId)
     recordPullRequestRefreshFailure({
       ticketId,
       projectPath: input.projectRoot,

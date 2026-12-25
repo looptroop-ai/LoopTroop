@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { findTrustedExecutablePath } from '../lib/executablePath.ts'
-import { matchProcess } from '../lib/processIdentity.ts'
+import { groupHasOnlyZombies, matchProcess } from '../lib/processIdentity.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 
 /**
@@ -22,8 +22,9 @@ export function isProcessAlive(pid: number): boolean {
 }
 
 /**
- * Whether a POSIX process group still has a member. Only ESRCH proves it has
- * none, so a probe that fails any other way counts as alive. A detached child
+ * Whether a POSIX process group still has a running member. Only ESRCH, or finding
+ * nothing but dead unreaped members, proves it has none, so a probe that fails any
+ * other way counts as alive. A detached child
  * leads a group whose id is its pid, and that group can outlive it: what it
  * started keeps running after it exits. Windows has no process groups.
  */
@@ -32,7 +33,7 @@ export function isProcessGroupAlive(pgid: number): boolean {
   if (process.platform === 'win32' || !Number.isInteger(pgid) || pgid <= 1) return false
   try {
     process.kill(-pgid, 0)
-    return true
+    return !groupHasOnlyZombies(pgid)
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== 'ESRCH'
   }

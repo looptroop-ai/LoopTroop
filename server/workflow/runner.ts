@@ -40,6 +40,7 @@ import {
   getTicketCancellationGeneration,
   isTicketCancellationPending,
   getOrCreateAbortSignal,
+  isRuntimeStopping,
 
   // Helpers
   emitPhaseLog,
@@ -402,7 +403,7 @@ function startCodingPhase(
   const state = resolveSnapshotState(snapshot)
   const key = `${ticketId}:CODING`
 
-  if (state !== 'CODING' || runningPhases.has(key) || isTicketCancellationPending(ticketId)) return
+  if (isRuntimeStopping() || state !== 'CODING' || runningPhases.has(key) || isTicketCancellationPending(ticketId)) return
 
   const signal = getOrCreateAbortSignal(ticketId)
   const context = snapshot.context
@@ -466,7 +467,8 @@ export function attachWorkflowRunner(
       return
     }
 
-    if (runningPhases.has(key)) return
+    // A transition made while the server stops is stored; the next start runs its phase.
+    if (isRuntimeStopping() || runningPhases.has(key)) return
 
     const signal = getOrCreateAbortSignal(ticketId)
 

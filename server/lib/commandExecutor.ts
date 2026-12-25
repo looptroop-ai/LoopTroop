@@ -7,10 +7,11 @@ import { createBoundedOutputCollector } from './commandOutput'
 import { planProgramLaunch, programChildEnvironment, resolveTrustedExecutable, resolveTrustedProgram, type TrustedExecutableResolution } from './executablePath'
 import { FORCE_KILL_DELAY_MS, PROCESS_ABANDON_GRACE_MS } from './constants'
 import { captureProcessGroup, refreshProcessGroup, terminateProcessTreeWithEscalation, type ProcessGroupSnapshot } from './processTree'
-import { readProcessStartToken } from './processIdentity'
+import { groupHasOnlyZombies, readProcessStartToken } from './processIdentity'
 import { escapesRoot, resolveContainedPath } from './containedPath'
 import { createChildEnvironment } from './childEnvironment'
 import { throwIfAborted } from '../council/types'
+import { registerActiveCommandStop } from '../git/runCommand'
 
 // Guarded with Test-Path so an unset $LASTEXITCODE cannot turn a clean cmdlet
 // run into a strict-mode failure. Matches the launcher script in
@@ -117,6 +118,17 @@ export function buildCommandInvocation(
   return {
     bin: options.shellBinaries?.posix ?? (pathExists('/bin/sh') ? '/bin/sh' : 'sh'),
     args: ['-c', command.script],
+  }
+}
+
+/** Whether a detached POSIX child, or anything it started in its group, still runs. */
+function hasLiveGroup(pid: number | undefined, platform: HostPlatform): boolean {
+  if (pid === undefined || platform === 'windows') return false
+  try {
+    process.kill(-pid, 0)
+    return !groupHasOnlyZombies(pid)
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
 
@@ -356,6 +368,13 @@ export async function executeCommand(
       if (groupRefreshHandle) clearInterval(groupRefreshHandle)
       if (groupRefreshStopHandle) clearTimeout(groupRefreshStopHandle)
       input.signal?.removeEventListener('abort', stop)
+      // After a stop, descendants can outlive the child until the escalation kills
+      // them; the shutdown drain owns them until then.
+      if (abandonHandle && hasLiveGroup(child.pid, platform)) {
+        setTimeout(unregisterStop, FORCE_KILL_DELAY_MS + PROCESS_ABANDON_GRACE_MS).unref()
+      } else {
+        unregisterStop()
+      }
       resolveExecution({
         command,
         cwd,
@@ -398,6 +417,17 @@ export async function executeCommand(
         terminateProcessTreeWithEscalation(child, platform, childStartToken, capturedGroup)
       }
     }
+
+    const unregisterStop = registerActiveCommandStop(async () => {
+      stop()
+      // A dead child with live descendants is only killed by the delayed
+      // escalation, which this process must stay alive for.
+      const deadline = Date.now() + FORCE_KILL_DELAY_MS + PROCESS_ABANDON_GRACE_MS
+      while ((!settled || hasLiveGroup(child.pid, platform)) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      unregisterStop()
+    })
 
     if (command.timeoutMs || input.signal) {
       if (command.timeoutMs) {

@@ -72,6 +72,7 @@ vi.mock('../../phases/executionSetup/hookValidation', () => ({
 }))
 
 import { handleIntegration } from '../phases/integrationPhase'
+import { beginRuntimeShutdown, endRuntimeShutdown } from '../phases/state'
 
 const defaultPaths = {
   worktreePath: '/fake/worktree',
@@ -228,6 +229,19 @@ describe('handleIntegration', () => {
     expect(report.message).toBe('merge conflict')
 
     expect(sendEvent).not.toHaveBeenCalled()
+  })
+
+  it('does not record a squash killed by a server stop as failed', async () => {
+    prepareSquashCandidateMock.mockImplementation(async () => {
+      beginRuntimeShutdown()
+      return { success: false, message: 'git was killed' }
+    })
+    try {
+      await expect(handleIntegration(TEST.ticketId, context, vi.fn())).rejects.toThrow(CancelledError)
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(insertPhaseArtifactMock).not.toHaveBeenCalled()
   })
 
   it('passes validated final-test modified files into the squash stage', async () => {

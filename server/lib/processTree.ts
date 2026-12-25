@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import type { HostPlatform } from '@shared/hostContext'
 import { FORCE_KILL_DELAY_MS } from './constants'
 import { findTrustedExecutablePath } from './executablePath'
-import { readProcessStartToken } from './processIdentity'
+import { groupHasOnlyZombies, readProcessStartToken } from './processIdentity'
 
 export interface ProcessGroupSnapshot {
   leaderPid: number
@@ -111,11 +111,13 @@ export function refreshProcessGroup(snapshot: ProcessGroupSnapshot): ProcessGrou
   return { ...snapshot, members }
 }
 
-/** True only while one captured descendant still belongs to the group. */
+/** True only while one captured descendant still belongs to the group and the group still runs. */
 export function hasCapturedProcessGroupMember(snapshot: ProcessGroupSnapshot): boolean {
   for (const [pid, token] of snapshot.members) {
     if (pid === snapshot.leaderPid) continue
-    if (readProcessStartToken(pid) === token && processGroupId(pid) === snapshot.groupId) return true
+    if (readProcessStartToken(pid) === token && processGroupId(pid) === snapshot.groupId) {
+      return !groupHasOnlyZombies(snapshot.groupId)
+    }
   }
   return false
 }

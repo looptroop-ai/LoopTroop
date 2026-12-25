@@ -30,7 +30,7 @@ import {
   withCommandLoggingAsync,
   withCommandLoggingFieldsAsync,
 } from "../../log/commandLogger";
-import { adapter } from "./state";
+import { adapter, throwIfRuntimeStopping } from "./state";
 import {
   emitPhaseLog,
   emitModelSystemLog,
@@ -238,6 +238,50 @@ function markBeadFinalizationFailed(input: {
   });
 }
 
+/**
+ * A failed bead is written before its BEAD_ERROR blocks the ticket, so a crash in
+ * between restarts CODING with the failure unreported. Going on would run the next
+ * bead on top of the failed bead's leftover changes; report the failure instead and
+ * let the normal Retry reset the worktree.
+ */
+function buildUnreportedBeadError(ticketId: string, bead: Bead): TicketEvent {
+  const artifact = getLatestPhaseArtifact(
+    ticketId,
+    getBeadExecutionArtifactType(bead.id),
+    "CODING",
+  );
+  let result: unknown = null;
+  try {
+    result = artifact ? JSON.parse(artifact.content) : null;
+  } catch {
+    // An unreadable result only costs the detail of the message.
+  }
+  if (
+    isPersistedExecutionResult(result, bead.id) &&
+    !result.success &&
+    result.iteration === bead.iteration
+  ) {
+    return {
+      type: "BEAD_ERROR",
+      errors: result.errors,
+      ...(result.errorCodes?.length ? { codes: result.errorCodes } : {}),
+      ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
+    };
+  }
+  const finalizationFailure = bead.finalizationFailureNotes.at(-1);
+  if (finalizationFailure?.iteration === bead.iteration) {
+    return {
+      type: "BEAD_ERROR",
+      errors: [finalizationFailure.content],
+      codes: [BEAD_FINALIZATION_FAILED],
+    };
+  }
+  return {
+    type: "BEAD_ERROR",
+    errors: [`Bead ${bead.id} failed before LoopTroop was restarted.`],
+  };
+}
+
 export async function handleMockExecutionUnsupported(
   ticketId: string,
   context: TicketContext,
@@ -291,6 +335,28 @@ export async function handleCoding(
       const codingModelId = context.lockedMainImplementer;
       if (!codingModelId) {
         throw new Error("No locked main implementer is configured for coding");
+      }
+
+      const unreportedFailure = beads.find((bead) => bead.status === "error");
+      if (
+        unreportedFailure &&
+        !hasPendingSessionContinuationForTicketPhase(ticketId, "CODING")
+      ) {
+        updateTicketProgressFromBeads(ticketId, beads);
+        emitPhaseLog(
+          ticketId,
+          context.externalId,
+          "CODING",
+          "error",
+          `Bead ${unreportedFailure.id} failed before its error was recorded; blocking instead of starting the next bead.`,
+          {
+            source: "system",
+            modelId: codingModelId,
+            beadId: unreportedFailure.id,
+          },
+        );
+        sendEvent(buildUnreportedBeadError(ticketId, unreportedFailure));
+        return;
       }
 
       const executionSettings = resolveExecutionRuntimeSettings(context);
@@ -712,6 +778,7 @@ export async function handleCoding(
                       );
                       reapplyStepsConfigAfterReset();
                     } catch (err) {
+                      throwIfRuntimeStopping(ticketId);
                       const preservedFailureBeads = mergeBeadRetryMetadata(
                         beadsBeforeReset,
                         beadId,
@@ -866,6 +933,7 @@ export async function handleCoding(
               ),
           );
         } catch (err) {
+          throwIfRuntimeStopping(ticketId);
           markBeadFinalizationFailed({
             ticketId,
             context,
@@ -878,6 +946,9 @@ export async function handleCoding(
           });
           return;
         }
+
+        // The checkpoint makes the next start finalize this bead again.
+        throwIfRuntimeStopping(ticketId);
 
         if (gitResult.error && !gitResult.committed) {
           markBeadFinalizationFailed({
@@ -981,6 +1052,7 @@ export async function handleCoding(
               diffResult.diff,
             );
           } catch (err) {
+            throwIfRuntimeStopping(ticketId);
             emitPhaseLog(
               ticketId,
               context.externalId,

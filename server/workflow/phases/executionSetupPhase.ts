@@ -14,7 +14,7 @@ import {
   type OpenCodePromptDispatchEvent,
 } from '../runOpenCodePrompt'
 import { persistUiArtifactCompanionArtifact } from '../artifactCompanions'
-import { adapter } from './state'
+import { adapter, throwIfRuntimeStopping } from './state'
 import {
   emitAiMilestone,
   emitOpenCodePromptLog,
@@ -882,6 +882,7 @@ export async function handleExecutionSetup(
             )
           },
           onFailedAttempt: async ({ note, notes, canRetry }) => {
+            throwIfRuntimeStopping(ticketId)
             retryNotes = notes
             upsertLatestPhaseArtifact(
               ticketId,

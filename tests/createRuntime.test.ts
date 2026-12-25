@@ -255,6 +255,54 @@ describe('createRuntime side-effect freedom', () => {
     }
   })
 
+  it('does not wait for a handler that never finishes', async () => {
+    const { createRuntime } = await import('../server/createRuntime')
+    const runtime = createRuntime({ apiToken: 'runtime-test-token', skipStartupSequence: true, port: 0, hostname: '127.0.0.1' })
+    let arrived!: () => void
+    const handlerArrived = new Promise<void>((resolve) => { arrived = resolve })
+    // A Manual QA submission waiting for the model behaves like this.
+    runtime.app.get('/api/runtime-stuck-handler-test', () => {
+      arrived()
+      return new Promise<Response>(() => {})
+    })
+    const { hostname, port } = await runtime.start()
+    const request = fetch(`http://${hostname}:${port}/api/runtime-stuck-handler-test`, {
+      headers: { Authorization: 'Bearer runtime-test-token' },
+    }).catch((error: unknown) => error)
+    await handlerArrived
+    const startedAt = Date.now()
+    await runtime.close()
+    expect(Date.now() - startedAt).toBeLessThan(4_500)
+    expect(await request).toBeInstanceOf(Error)
+  }, 10_000)
+
+  it.skipIf(process.platform === 'win32')('stops a command the merge poller starts after its first one was killed', async () => {
+    const configDir = makeConfigDir()
+    const previous = process.env.LOOPTROOP_CONFIG_DIR
+    process.env.LOOPTROOP_CONFIG_DIR = configDir
+    const { runCommand } = await import('../server/git/runCommand')
+    const sleep = () => runCommand(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { timeoutMs: 60_000, log: false })
+    const boot = vi.spyOn(await import('../server/startup'), 'startupSequence').mockResolvedValue(undefined)
+    const start = vi.spyOn(await import('../server/workflow/mergePoller'), 'startMergePoller').mockImplementation(() => {
+      const running = sleep().then(sleep).then(() => undefined)
+      return () => running
+    })
+    const { createRuntime } = await import('../server/createRuntime')
+    const runtime = createRuntime({ port: 0, hostname: '127.0.0.1' })
+    try {
+      await runtime.start()
+      const startedAt = Date.now()
+      await runtime.close()
+      expect(Date.now() - startedAt).toBeLessThan(5_000)
+    } finally {
+      await runtime.close()
+      start.mockRestore()
+      boot.mockRestore()
+      if (previous === undefined) delete process.env.LOOPTROOP_CONFIG_DIR
+      else process.env.LOOPTROOP_CONFIG_DIR = previous
+    }
+  }, 20_000)
+
   it.skipIf(process.platform === 'win32')('retries a failed close without reusing an already-closed server blocker', async () => {
     const configDir = makeConfigDir()
     const marker = join(configDir, 'descendant.pid')
@@ -534,6 +582,28 @@ describe('createRuntime port allocation', () => {
       expect(firstAddress).toEqual(expect.objectContaining({ hostname: '127.0.0.1' }))
     } finally {
       releaseStartup()
+      await runtime.close()
+      boot.mockRestore()
+    }
+  })
+
+  it('halts ticket work on close, and does not wait for a phase that ignores it', async () => {
+    const startup = await import('../server/startup')
+    const boot = vi.spyOn(startup, 'startupSequence').mockResolvedValue(undefined)
+    const { isRuntimeStopping, runningPhases } = await import('../server/workflow/phases/state')
+    const { createRuntime } = await import('../server/createRuntime')
+    const runtime = createRuntime({ port: 0, hostname: '127.0.0.1' })
+    try {
+      await runtime.start()
+      runningPhases.add('1:STUCK-1:CODING')
+      const closing = runtime.close()
+      expect(isRuntimeStopping()).toBe(true)
+      await closing
+
+      await runtime.start()
+      expect(isRuntimeStopping()).toBe(false)
+      expect(runningPhases.size).toBe(0)
+    } finally {
       await runtime.close()
       boot.mockRestore()
     }

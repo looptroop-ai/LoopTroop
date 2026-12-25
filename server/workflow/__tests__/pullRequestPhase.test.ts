@@ -28,6 +28,7 @@ import {
   MERGE_REPORT_ARTIFACT,
 } from '../phases/pullRequestPhase'
 import { EarlyMergeRecoveryManualError } from '../../git/earlyMergedPullRequestRecovery'
+import { beginRuntimeShutdown, endRuntimeShutdown } from '../phases/state'
 
 const mocks = vi.hoisted(() => ({
   runOpenCodePrompt: vi.fn(),
@@ -1189,6 +1190,25 @@ describe('pull request drafting context', () => {
     expect(sendEvent).toHaveBeenCalledWith({ type: 'MERGE_COMPLETE' })
   })
 
+  it('does not record a push killed by a server stop as a failure to recover from', async () => {
+    resetTestDb()
+    const { ticket, context } = await createPullRequestReadyTicket({ structuredRetryCount: 0 })
+    mocks.listPullRequestsForBranch.mockResolvedValue([])
+    mocks.pushBranchRef.mockImplementationOnce(() => {
+      beginRuntimeShutdown()
+      return { pushed: false, error: 'git was killed' }
+    })
+    queueValidDrafts('server-stop')
+
+    try {
+      await expect(handleCreatePullRequest(ticket.id, context, vi.fn(), new AbortController().signal)).rejects.toThrow()
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(mocks.pushBranchRef).toHaveBeenCalledOnce()
+    expect(getLatestPhaseArtifact(ticket.id, 'git_recovery_receipt', 'CREATING_PULL_REQUEST')).toBeUndefined()
+  })
+
   it('preserves the recovery receipt when reconciliation fails after the candidate push', async () => {
     resetTestDb()
     const { ticket, context } = await createPullRequestReadyTicket({ structuredRetryCount: 0 })
@@ -2108,6 +2128,25 @@ describe('pull request drafting context', () => {
       prNumber: 42,
       pr: null,
     })
+  })
+
+  it('does not record a merge read killed by a server stop as a failure to recover from', async () => {
+    resetTestDb()
+    const { ticket, context } = await createInitializedTestTicket(repoManager, { title: 'Stop during refresh' })
+    mocks.getPullRequestByNumber.mockImplementation(() => {
+      beginRuntimeShutdown()
+      throw new Error('gh was killed')
+    })
+    try {
+      await expect(completeMergedPullRequest(buildMergeCompletionInput(ticket, context, {
+        url: 'https://github.example/pulls/42', title: 'T', body: 'Body',
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }, false))).rejects.toThrow()
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(mocks.getPullRequestByNumber).toHaveBeenCalled()
+    expect(getLatestPhaseArtifact(ticket.id, 'git_recovery_receipt', 'WAITING_PR_REVIEW')).toBeUndefined()
   })
 
   it('marks a draft PR ready before merging', async () => {

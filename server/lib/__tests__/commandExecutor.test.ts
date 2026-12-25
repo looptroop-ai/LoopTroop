@@ -5,6 +5,7 @@ import type { spawn } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CommandSpec } from '../../../shared/commandSpec'
 import { buildCommandInvocation, executeCommand, resolveCommandCwd, resolveCommandProgram } from '../commandExecutor'
+import { stopActiveCommands } from '../../git/runCommand'
 import * as processIdentity from '../processIdentity'
 import * as processTree from '../processTree'
 import { makeTempDir, removeTempDir } from '../../test/tempDir'
@@ -726,6 +727,61 @@ describe('executeCommand', () => {
     expect(result.exitCode).not.toBe(0)
     const grandchild = Number(readFileSync(pidFile, 'utf8'))
     await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow(), 10_000)
+  }, 30_000)
+
+  it('leaves nothing of a running command behind the shutdown drain', async () => {
+    const repository = makeRepo()
+    const pidFile = join(repository, 'grandchild.pid')
+    // The grandchild holds no pipe and ignores SIGTERM where that exists, so the
+    // command itself ends well before its tree is gone.
+    const pending = executeCommand({
+      mode: 'process',
+      program: process.execPath,
+      args: ['-e', `
+        require('node:child_process').spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)', process.argv[1]], { stdio: 'ignore' })
+        setInterval(() => {}, 1000)
+      `, pidFile],
+      cwd: '.',
+      env: {},
+    }, { repoRoot: repository, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(existsSync(pidFile) && readFileSync(pidFile, 'utf8')).toMatch(/^\d+$/), 10_000)
+    const grandchild = Number(readFileSync(pidFile, 'utf8'))
+    // Long enough for the executor's periodic scan to have seen the grandchild.
+    await new Promise((resolve) => setTimeout(resolve, 1_200))
+
+    try {
+      await stopActiveCommands()
+      // Only Linux can prove the group is still ours once its leader is gone.
+      if (process.platform === 'linux') expect(() => process.kill(grandchild, 0)).toThrow()
+      expect((await pending).exitCode).not.toBe(0)
+    } finally {
+      try { process.kill(grandchild, 'SIGKILL') } catch { /* already gone */ }
+    }
+  }, 30_000)
+
+  it.skipIf(process.platform !== 'linux')('does not wait for members of a stopped command that are dead but not reaped', async () => {
+    // As in a container whose PID 1 does not reap: the parent of the short `sleep`
+    // leaves the group and never collects it.
+    const repository = makeRepo()
+    const pidFile = join(repository, 'parent.pid')
+    const pending = executeCommand({
+      mode: 'shell',
+      shell: 'posix',
+      script: `(sleep 0.2 >/dev/null 2>&1 & exec setsid sleep 60 </dev/null >/dev/null 2>&1) & echo $! > '${pidFile}'; exec sleep 60`,
+      cwd: '.',
+      env: {},
+    }, { repoRoot: repository, signal: new AbortController().signal })
+    await vi.waitFor(() => expect(existsSync(pidFile) && readFileSync(pidFile, 'utf8')).toMatch(/^\d+\n$/), 10_000)
+    const parent = Number(readFileSync(pidFile, 'utf8'))
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const startedAt = Date.now()
+      await stopActiveCommands()
+      expect(Date.now() - startedAt).toBeLessThan(3_000)
+      expect((await pending).signal).toBe('SIGTERM')
+    } finally {
+      try { process.kill(parent, 'SIGKILL') } catch { /* already gone */ }
+    }
   }, 30_000)
 
   it('does not start a command whose signal has already aborted', async () => {

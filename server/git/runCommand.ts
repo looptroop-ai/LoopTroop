@@ -33,6 +33,7 @@ import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { resolveTrustedProgram } from '../lib/executablePath'
 import { createChildEnvironment } from '../lib/childEnvironment'
+import { groupHasOnlyZombies } from '../lib/processIdentity'
 import * as commandLogger from '../log/commandLogger'
 import { terminateProcessTree } from '../lib/processTree'
 
@@ -51,6 +52,12 @@ export const GIT_MAX_BUFFER_BYTES = 16 * 1024 * 1024
 /** How long a timed-out child gets to exit on SIGTERM before SIGKILL. */
 const TIMEOUT_KILL_GRACE_MS = 2_000
 
+/**
+ * The same at a server stop, which a container runtime ends after ten seconds.
+ * Windows is given longer: there it is the wait for `taskkill`.
+ */
+const SHUTDOWN_KILL_GRACE_MS = process.platform === 'win32' ? TIMEOUT_KILL_GRACE_MS : 1_000
+
 /** How long after SIGKILL to wait for `close` before settling without it. */
 const TIMEOUT_ABANDON_GRACE_MS = 2_000
 
@@ -60,6 +67,7 @@ const closedAsyncChildren = new WeakSet<ChildProcess>()
 type WindowsTreeCleanup = 'pending' | 'succeeded' | 'failed'
 const windowsTreeCleanup = new WeakMap<ChildProcess, WindowsTreeCleanup>()
 let stoppingActiveChildren: Promise<void> | null = null
+const activeCommandStops = new Set<() => Promise<void>>()
 
 function childHasExited(child: ChildProcess): boolean {
   return closedAsyncChildren.has(child)
@@ -82,7 +90,7 @@ function signalProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
 function childCleanupConfirmed(child: ChildProcess): boolean {
   if (!childHasExited(child)) return false
   if (process.platform === 'win32') return windowsTreeCleanup.get(child) === 'succeeded'
-  return !processGroupHasMembers(child)
+  return !processGroupHasMembers(child) || (child.pid !== undefined && groupHasOnlyZombies(child.pid))
 }
 
 function waitForChildClose(child: ChildProcess, timeoutMs: number): Promise<boolean> {
@@ -139,7 +147,7 @@ async function stopActiveChildrenNow(): Promise<void> {
   const children = [...activeAsyncChildren]
   if (!children.length) return
 
-  const terminations = children.map((child) => waitForChildClose(child, TIMEOUT_KILL_GRACE_MS))
+  const terminations = children.map((child) => waitForChildClose(child, SHUTDOWN_KILL_GRACE_MS))
   for (const child of children) {
     // Once the leader has closed, its numeric pid can be reused. Do not send
     // a group signal without the start-token proof owned by the CLI layer.
@@ -176,9 +184,26 @@ async function stopActiveChildrenNow(): Promise<void> {
   }
 }
 
+/**
+ * Lets the shutdown drain stop a command this module did not start. The callback
+ * resolves once the command is gone or cannot be stopped; call the result when
+ * the command has ended by itself.
+ */
+export function registerActiveCommandStop(stop: () => Promise<void>): () => void {
+  activeCommandStops.add(stop)
+  return () => { activeCommandStops.delete(stop) }
+}
+
 /** Stop every detached async command currently owned by the daemon. */
 export function stopActiveCommands(): Promise<void> {
-  stoppingActiveChildren ??= stopActiveChildrenNow().finally(() => { stoppingActiveChildren = null })
+  stoppingActiveChildren ??= (async () => {
+    const stops = Promise.allSettled([...activeCommandStops].map((stop) => stop()))
+    try {
+      await stopActiveChildrenNow()
+    } finally {
+      await stops
+    }
+  })().finally(() => { stoppingActiveChildren = null })
   return stoppingActiveChildren
 }
 
@@ -879,12 +904,13 @@ function runAsyncRaw(bin: string, args: string[], options: RunCommandOptions | u
         if (!windowsCleanupConfirmed && processGroupHasMembers(child)) processStateUnverified = true
         child.unref()
         settle(pendingTimeoutOutcome ?? {
-          status: null,
-          // The child never emitted `close`, so this is a bounded abandonment,
-          // not an observed signal. The timeout remains authoritative, but
-          // claiming SIGKILL here would turn a synthetic fallback into false
-          // process-state evidence.
-          signal: null,
+          // The child never emitted `close`, so this is a bounded abandonment.
+          // The timeout remains authoritative, but claiming SIGKILL here would
+          // turn a synthetic fallback into false process-state evidence. How
+          // the child itself ended is known once it has exited, even while a
+          // descendant still holds its pipes.
+          status: child.exitCode ?? null,
+          signal: child.signalCode ?? null,
           timedOut: true,
           // Through `decode`, like the `close` path: a caller that asked for
           // untrimmed output is reading NUL-delimited records, and an abandoned
@@ -942,6 +968,13 @@ function runAsyncRaw(bin: string, args: string[], options: RunCommandOptions | u
       if (!child.pid) {
         settle({ status: null, signal: null, timedOut, stdout: '', stderr: '', spawnError: error })
       }
+    })
+
+    child.on('exit', () => {
+      // A group signal can miss a process that is being forked at that moment
+      // (seen on macOS). The leader has only just been reaped, so its group id
+      // is still ours; from here on `forceKill` declines to use it.
+      if (timedOut && process.platform !== 'win32') signalProcessTree(child, forceKillSent ? 'SIGKILL' : 'SIGTERM')
     })
 
     child.on('close', (status, signal) => {

@@ -660,12 +660,7 @@ export class SessionManager {
 
   private async finishSession(sessionId: string, terminalState: 'completed' | 'abandoned'): Promise<void> {
     const found = findSessionRecord(sessionId)
-    if (!found) return
-    const current = found.projectDb.select({ state: opencodeSessions.state })
-      .from(opencodeSessions)
-      .where(eq(opencodeSessions.sessionId, sessionId))
-      .get()
-    if (!current || current.state !== 'active') return
+    if (!found || found.record.state !== 'active') return
 
     try {
       if (!await this.adapter.abortSession(sessionId, { retire: true }))
@@ -704,13 +699,7 @@ export class SessionManager {
    */
   async abortAndAbandonSession(sessionId: string): Promise<boolean> {
     const found = findSessionRecord(sessionId)
-    if (found) {
-      const current = found.projectDb.select({ state: opencodeSessions.state })
-        .from(opencodeSessions)
-        .where(eq(opencodeSessions.sessionId, sessionId))
-        .get()
-      if (current && current.state !== 'active') return true
-    }
+    if (found && found.record.state !== 'active') return true
 
     try {
       if (found) {

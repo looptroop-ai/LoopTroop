@@ -326,7 +326,10 @@ async function listSessionRequests(
   signal: AbortSignal,
 ): Promise<unknown[]> {
   const response = await fetchCatalogEndpoint(baseUrl, connection, path, {}, signal, SDK_OPERATION_TIMEOUT_MS)
-  if (response.status === 404) return []
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined)
+    return []
+  }
   const value: unknown = await readJsonResponse(response, 'OpenCode pending request list')
   const data = isRecord(value) && 'data' in value ? value.data : value
   if (!Array.isArray(data)) throw new Error('OpenCode pending request list returned an unexpected response')

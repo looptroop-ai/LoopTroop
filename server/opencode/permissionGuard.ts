@@ -2807,7 +2807,12 @@ function classifyFileMutation(commandName: string, args: string[], dynamic: bool
       targets.push(arg.slice(arg.search(/[:=]/) + 1))
       continue
     }
-    if (!afterSeparator && ['-t', '--target-directory', '-targetdirectory'].includes(option)) {
+    // `-T` means the destination is not a directory; read as `-t` it hid the real destination.
+    if (!afterSeparator && arg === '-T') continue
+    if (!afterSeparator && (
+      ['-t', '--target-directory', '-targetdirectory'].includes(option)
+      || (['cp', 'mv', 'ln', 'install'].includes(command) && /^-[a-zA-Z]{1,6}t$/.test(arg))
+    )) {
       targetDirectory = args[++i]
       continue
     }

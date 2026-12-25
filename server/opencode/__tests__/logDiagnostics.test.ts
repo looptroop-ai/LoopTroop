@@ -127,6 +127,29 @@ describe('OpenCode log diagnostics', () => {
     }
   })
 
+  it('reads the provider failure OpenCode 2.x logs as a session cause', () => {
+    const dir = makeLogDir()
+    const cause = (message: string, reason: string) => JSON.stringify(
+      `AI.Error: ${message}\n    at run (/$bunfs/root/server.js:1:1)\n {\n  [cause]: AI.Error.${reason}: ${message}\n      at run (/$bunfs/root/server.js:1:1)\n}`,
+    )
+    const line = (fields: string) => `timestamp=2026-12-20T10:00:00.000Z level=ERROR run=0a1b2c3d message="Failed to drain Session" ${fields}`
+    writeLog(dir, [
+      line(`cause=${cause('Your "team" key expired', 'Authentication')} role=server sessionID=ses_auth`),
+      line(`cause=${cause('Provider returned error', 'Provider')} role=server sessionID=ses_generic`),
+      line('cause="TypeError: undefined is not a function\\n    at x" role=server sessionID=ses_other_cause'),
+      line(`cause=${cause('mentions sessionID=ses_mentioned here', 'Provider')} role=server sessionID=ses_owner`),
+      line(`cause=${cause('Slow down', 'RateLimit')} role=server sessionID=ses_warning`).replace('level=ERROR', 'level=WARN'),
+    ].join('\n'), 'opencode.log')
+    const find = (sessionId: string) => findOpenCodeLogErrorDetails(sessionId, { logDirs: [dir] })
+
+    expect(find('ses_auth')).toMatchObject({ name: 'AI.Error.Authentication', message: 'Your "team" key expired' })
+    for (const sessionId of ['ses_generic', 'ses_other_cause', 'ses_mentioned', 'ses_warning', 'ses_aut']) {
+      expect(find(sessionId), sessionId).toBeUndefined()
+    }
+    expect(enrichGenericOpenCodeProviderError('Provider returned error', 'ses_auth', { logDirs: [dir] }))
+      .toMatchObject({ source: 'opencode_log', message: 'Your "team" key expired' })
+  })
+
   it('returns a troubleshooting hint when a generic provider error has no matching local log', () => {
     const enrichment = enrichGenericOpenCodeProviderError('Provider returned error', 'ses-missing', {
       logDirs: [join(makeLogDir(), 'missing')],
@@ -175,6 +198,26 @@ describe('readOpenCodeNativeLogs', () => {
       expect(entries).toHaveLength(1)
       expect(entries[0]?.timestamp).toBe('2026-09-25T07:46:43.645Z')
       expect(entries[0]?.content).toContain('authentication expired')
+    }
+  })
+
+  it('reads the sessionID field OpenCode 2.x writes, without matching another session', async () => {
+    const dir = makeLogDir()
+    writeLog(dir, [
+      'timestamp=2026-12-20T10:00:00.000Z level=INFO run=0a1b2c3d message="sending session generation request" role=server sessionID=ses_new providerID=p modelID=m',
+      'timestamp=2026-12-20T10:00:01.000Z level=INFO run=0a1b2c3d message="mentions sessionID=ses_new" role=server sessionID=ses_other',
+      'timestamp=2026-12-20T10:00:02.000Z level=INFO run=0a1b2c3d message="listening" role=server',
+      'time=2026-12-20T10:00:03.000Z level=INFO session.id=ses_other sessionID=ses_new msg="owned by session.id"',
+    ].join('\n'), 'opencode.log')
+
+    const immediate = readOpenCodeNativeLogs(['ses_new'], { logDirs: [dir] })
+    const [file] = listOpenCodeNativeLogFiles({ logDirs: [dir] })
+    assert(file)
+    const indexed = await readOpenCodeNativeLogFile(file, ['ses_new'])
+    for (const entries of [immediate, indexed]) {
+      expect(entries.map(entry => [entry.sessionId, entry.timestamp, entry.content])).toEqual([
+        ['ses_new', '2026-12-20T10:00:00.000Z', '[DEBUG] [INFO] [opencode] sending session generation request'],
+      ])
     }
   })
 

@@ -1178,19 +1178,20 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
         throw new Error("OpenCode returned too many sessions to confirm retirement");
       visited.set(session.id, session.directory);
       directories.add(session.directory);
+      let messages: Message[];
       try {
         // A cancelled shell can wake the model later; keep its native tools denied.
         await this.updateSession(session.id, session.directory, {
           permission: [{ permission: "*", pattern: "*", action: "deny" }],
         }, signal);
         await this.interruptSession(session.id, session.directory, signal);
+        // A long-lived command's receipt can precede the normal response window.
+        messages = await this.readSessionMessages(session.id, signal, Infinity);
       } catch (error) {
         if (!isSessionNotFound(error)) throw error;
         if (session.id === sessionId) return true;
         continue;
       }
-      // A long-lived command's receipt can precede the normal response window.
-      const messages = await this.readSessionMessages(session.id, signal, Infinity);
       for (const message of messages) {
         if (message.role !== "assistant" || message.info?.sessionID !== session.id) continue;
         for (const part of message.parts ?? []) {
@@ -1594,6 +1595,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     let cursor = initialCursor;
     let coverageGap = initialCoverageGap;
     let reconnects = 0;
+    let connectedAt = Date.now();
     const seen = new Set<number>(
       backlog.flatMap((event) =>
         event.cursor === undefined ? [] : [event.cursor],
@@ -1681,6 +1683,8 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
               : enriched;
         } catch (error) {
           if (signal?.aborted) throw signal.reason;
+          // An idle stream sends no event to reset the budget; a connection that lasted was healthy.
+          if (!coverageGap && Date.now() - connectedAt >= EVENT_CONNECT_TIMEOUT_MS) reconnects = 0;
           let reconnectError = error;
           while (true) {
             if (++reconnects > EVENT_RECONNECT_ATTEMPTS) {
@@ -1726,6 +1730,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
               await connection.close();
               ownedConnections.delete(connection);
               connection = reconnected;
+              connectedAt = Date.now();
               state = replayState;
               coverageGap = replayGap;
               if (!replayGap && replay.cursor > cursor) reconnects = 0;

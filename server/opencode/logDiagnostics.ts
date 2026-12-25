@@ -158,9 +158,27 @@ function extractBalancedJsonAfter(line: string, marker: string): string | undefi
   return undefined
 }
 
+/** OpenCode 2.x logs a failed turn as an inspected Error in `cause`, with no service field. */
+function parseV2LogLineError(line: string, sessionId: string): ModelErrorInfo | undefined {
+  if (!line.includes(' cause="AI.Error') || readField(line, 'sessionID') !== sessionId) return undefined
+  if (readField(line, 'level') !== 'ERROR') return undefined
+
+  let cause: unknown
+  try {
+    cause = JSON.parse(readField(line, 'cause') ?? '')
+  } catch {
+    return undefined
+  }
+  if (typeof cause !== 'string') return undefined
+  const message = /^AI\.Error(?:\.\w+)?: ([\s\S]*?)(?:\n\s+(?:at |\{)|$)/.exec(cause)?.[1]?.trim()
+  if (!message || isGenericProviderErrorMessage(message)) return undefined
+  return extractModelErrorInfo({ name: /\bAI\.Error\.\w+(?=: )/.exec(cause)?.[0], message })
+}
+
 function parseLogLineError(line: string, sessionId: string): ModelErrorInfo | undefined {
-  // Both readField matches below need these literal substrings; skipping their regex scan keeps large logs cheap.
-  if (!line.includes('service=llm') || !line.includes(sessionId)) return undefined
+  if (!line.includes(sessionId)) return undefined
+  // readField can only match these literals; skipping its regex scan keeps large logs cheap.
+  if (!line.includes('service=llm')) return parseV2LogLineError(line, sessionId)
   if (readField(line, 'service') !== 'llm' || readField(line, 'session.id') !== sessionId) return undefined
 
   const errorJson = extractBalancedJsonAfter(line, ' error=')
@@ -302,9 +320,10 @@ function parseNativeLogLine(
   line: string,
   sessionIdSet: Set<string>,
 ): { record: OpenCodeNativeLogEntry; timestampUnreadable: boolean } | null {
-  // readField can only match this literal; most lines lack it, and its regex scan is the expensive part.
-  if (!line.includes('session.id=')) return null
-  const rawSessionId = readField(line, 'session.id')
+  // readField can only match these literals; most lines lack them, and its regex scan is the expensive part.
+  if (!line.includes('session.id=') && !line.includes('sessionID=')) return null
+  // OpenCode 1.x writes `session.id`, 2.x `sessionID`.
+  const rawSessionId = readField(line, 'session.id') ?? readField(line, 'sessionID')
   if (!rawSessionId || !sessionIdSet.has(rawSessionId)) return null
 
   // Read like every other field: a quoted timestamp read raw came back with its

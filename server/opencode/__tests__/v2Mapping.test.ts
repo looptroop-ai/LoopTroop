@@ -420,6 +420,11 @@ describe('OpenCode v2 wire mappings', () => {
       durable: { aggregateID: 'session-1', seq: 12 },
     }, 'session-1')).toEqual({ cursor: 12 })
     expect(mapV2Event({
+      type: 'session.tool.durable',
+      data: { sessionID: 'session-1', assistantMessageID: 'assistant-1', id: 'call-1', data: {} },
+      durable: { aggregateID: 'session-1', seq: 12 },
+    }, 'session-1')).toEqual({ cursor: 12 })
+    expect(mapV2Event({
       type: 'session.future.unknown',
       data: { sessionID: 'session-1' },
       durable: { aggregateID: 'session-1', seq: 13 },

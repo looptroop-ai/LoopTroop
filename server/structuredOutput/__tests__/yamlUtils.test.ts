@@ -54,6 +54,15 @@ describe.concurrent('collectStructuredCandidates', () => {
     expect(candidates[1]).toBe(document)
   })
 
+  it.each(['```yaml\n%\n```', '<result>\n%\n</result>'])('offers a wrapped value as written before its transcript-stripped form (%j)', (wrapper) => {
+    const document = 'note: |\n  Output:\n  [error] refused'
+    const candidates = collectStructuredCandidates(`Done.\n${wrapper.replace('%', document)}`, { tags: ['result'] })
+    const stripped = candidates.indexOf('note: |\n  Output:\nrefused')
+
+    expect(stripped).toBeGreaterThan(0)
+    expect(candidates.slice(0, stripped)).toContain(document)
+  })
+
   it('deduplicates raw, transcript-stripped, fenced, tagged, and top-level candidates', () => {
     const candidates = collectStructuredCandidates([
       '[assistant] Please parse this response:',
@@ -149,6 +158,30 @@ describe.concurrent('structured output normalization helpers', () => {
     const warnings: string[] = []
     appendWrapperKeyRepairWarning(warnings, ['outer', 'inner', 'payload'])
     expect(warnings).toEqual(['Removed wrapper key chain "outer -> inner -> payload" from top level.'])
+  })
+
+  it.each([
+    ['1.foo\n2.src/bar.ts', ['foo', 'src/bar.ts']],
+    ['1)foo\n\n2) bar', ['foo', 'bar']],
+    ['1. - foo\n2. bar', ['foo', 'bar']],
+    ['1.x branch\n2.x branch', ['1.x branch', '2.x branch']],
+    ['2.x branch\n3.js', ['2.x branch', '3.js']],
+    ['1.foo\nbar', ['1.foo', 'bar']],
+    ['1.foo\n3.bar', ['1.foo', '3.bar']],
+    ['1.5 s\n2.5 s', ['1.5 s', '2.5 s']],
+    ['2FA\n--flag x', ['2FA', '--flag x']],
+  ])('strips a number stuck to its text only in a list counting from 1 (%j)', (value, expected) => {
+    expect(toStringArray(value)).toEqual(expected)
+  })
+
+  it('gives back a list sentence that YAML read as a mapping', () => {
+    const sentence = `Conflict: ${'keep the stored value and tell the operator about it, '.repeat(4)}then stop`
+    const entries = [sentence, 'Default: yes', 'Alias: @/lib and *', 'Empty:', 'Quote: it\'s "fine"']
+    expect(toStringArray(entries.map((entry) => {
+      const [key, ...rest] = entry.split(':')
+      return { [key!]: rest.join(':').trim() || null }
+    }))).toEqual(entries)
+    expect(toStringArray([{ nested: { reason: sentence } }])).toEqual([`nested:\n  reason: '${sentence}'`])
   })
 
   it('normalizes list entries, dates, multiline values, and unsupported input', () => {
@@ -319,6 +352,19 @@ describe.concurrent('parseYamlOrJsonCandidate', () => {
     expect(parsed.body[0]).toContain('x: same x: same x: same')
     expect(parsed.title).toBe('same')
     expect(repairWarnings).toContain('Removed duplicate YAML mapping keys before parsing.')
+  })
+
+  it('keeps key-shaped lines of a multi-line quoted value when another line needs repair', () => {
+    expect(parseYamlOrJsonCandidate([
+      'items:', '  - id: a', '    note: "Say', '      title: first', '      - then this"', '   title: wrong indent', '  - id: b',
+    ].join('\n'))).toEqual({
+      items: [{ id: 'a', note: 'Say title: first - then this', title: 'wrong indent' }, { id: 'b' }],
+    })
+  })
+
+  it('still ends an unclosed quote at the next sibling key', () => {
+    expect(parseYamlOrJsonCandidate('items:\n  - id: a\n    note: "Say\n    title: "x"\n'))
+      .toEqual({ items: [{ id: 'a', note: 'Say', title: 'x' }] })
   })
 
   it('keeps the cache marker tied to both complete parser sources', () => {

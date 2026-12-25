@@ -2276,6 +2276,17 @@ function collectMultilineSingleQuotedFreeText(
   }
 }
 
+/** The untrimmed body of every code fence, most plausible document first. */
+export function matchCodeFenceBodies(source: string, languages = 'yaml|yml|jsonl|json'): string[] {
+  // Callers trim, so the patterns do not: `\s*` around the lazy group is cubic on blank runs.
+  // A fence closed on its own line, no deeper than it opened, goes first: the lazy pattern ends at the first
+  // code block nested in a value and cuts the document there.
+  return [
+    new RegExp(`(?<![^\\n])([ \\t]*)\`\`\`(?:${languages})?[ \\t]*\\r?\\n((?:(?!\\1\`\`\`)[^\\n]*\\n)*)\\1\`\`\`[ \\t]*(?=\\r?\\n|$)|\`\`\`(?:${languages})?([\\s\\S]*?)\`\`\``, 'gi'),
+    new RegExp(`\`\`\`(?:${languages})?()()([\\s\\S]*?)\`\`\``, 'gi'),
+  ].flatMap(pattern => [...source.matchAll(pattern)].map(match => match[2] || match[3] || ''))
+}
+
 /**
  * Strip markdown code fences wrapping YAML/JSON content.
  *

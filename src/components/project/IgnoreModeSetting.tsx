@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { ConfigurationDocsLink } from '@/components/config/ConfigurationDocsLink'
+import { handleRadioGroupKeyDown } from '@/components/settings/radioGroupNavigation'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { IgnoreMode } from '@shared/ignoreMode'
 import { cn } from '@/lib/utils'
@@ -64,6 +65,7 @@ export function IgnoreModeSetting({
           className="inline-flex rounded-md border border-input bg-muted/30 p-0.5"
           role="radiogroup"
           aria-label="Folder-ignore policy"
+          onKeyDown={handleRadioGroupKeyDown}
         >
           {OPTIONS.map((option) => {
             const selected = option.value === value
@@ -76,6 +78,7 @@ export function IgnoreModeSetting({
                     role="radio"
                     aria-label={option.label}
                     aria-checked={selected}
+                    tabIndex={selected ? 0 : -1}
                     data-state={selected ? 'checked' : 'unchecked'}
                     disabled={disabled}
                     onClick={() => onChange(option.value)}

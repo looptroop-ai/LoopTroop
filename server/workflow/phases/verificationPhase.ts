@@ -74,6 +74,7 @@ import { parseFinalTestCommands } from "../../phases/finalTest/parser";
 import { executeFinalTestCommands } from "../../phases/finalTest/runner";
 import { EXECUTION_SETUP_PROFILE_ARTIFACT_TYPE } from "../../phases/executionSetup/types";
 import {
+  renderCommandSpec,
   runtimeEnvironmentSchema,
   type RuntimeEnvironment,
 } from "@shared/commandSpec";
@@ -3225,6 +3226,41 @@ async function runPrdCoverageExtraFix(params: {
   );
   const uiDiffArtifact = buildPrdCoverageRevisionUiDiff(revisionArtifact);
 
+  params.ticketState.prd = revisionArtifact.refinedContent;
+  clearContextCache(params.context.externalId);
+
+  const auditPromptContent = buildPromptFromTemplate(
+    getCoveragePromptTemplate("prd"),
+    [
+      ...buildMinimalContext("prd_coverage", params.ticketState),
+      buildCoveragePromptConfiguration({
+        phase: "prd",
+        coverageRunNumber: auditCoverageRunNumber,
+        maxCoveragePasses: auditMaxCoveragePasses,
+        isFinalAllowedRun: false,
+      }),
+    ],
+  );
+  const auditResult = await runPrdCoverageAuditPrompt({
+    ticketId: params.ticketId,
+    externalId: params.context.externalId,
+    stateLabel,
+    winnerId: params.auditorId,
+    candidateVersion: nextCandidateVersion,
+    extraFixNumber,
+    modelVariant: auditorVariant,
+    worktreePath: params.worktreePath,
+    promptContent: auditPromptContent,
+    councilSettings: params.councilSettings,
+    coverageRunNumber: auditCoverageRunNumber,
+    maxCoveragePasses: auditMaxCoveragePasses,
+    structuredRetryCount: resolveStructuredRetryRuntimeSettings(params.context)
+      .structuredRetryCount,
+    signal: params.signal,
+  });
+
+  // Stored only once the audit is in: a failed or stopped fix must leave the PRD
+  // matching the coverage history the next fix starts from.
   if (changed) {
     insertPhaseArtifact(params.ticketId, {
       phase: stateLabel,
@@ -3268,39 +3304,6 @@ async function runPrdCoverageExtraFix(params: {
       revisionArtifact.refinedContent,
     );
   }
-
-  params.ticketState.prd = revisionArtifact.refinedContent;
-  clearContextCache(params.context.externalId);
-
-  const auditPromptContent = buildPromptFromTemplate(
-    getCoveragePromptTemplate("prd"),
-    [
-      ...buildMinimalContext("prd_coverage", params.ticketState),
-      buildCoveragePromptConfiguration({
-        phase: "prd",
-        coverageRunNumber: auditCoverageRunNumber,
-        maxCoveragePasses: auditMaxCoveragePasses,
-        isFinalAllowedRun: false,
-      }),
-    ],
-  );
-  const auditResult = await runPrdCoverageAuditPrompt({
-    ticketId: params.ticketId,
-    externalId: params.context.externalId,
-    stateLabel,
-    winnerId: params.auditorId,
-    candidateVersion: nextCandidateVersion,
-    extraFixNumber,
-    modelVariant: auditorVariant,
-    worktreePath: params.worktreePath,
-    promptContent: auditPromptContent,
-    councilSettings: params.councilSettings,
-    coverageRunNumber: auditCoverageRunNumber,
-    maxCoveragePasses: auditMaxCoveragePasses,
-    structuredRetryCount: resolveStructuredRetryRuntimeSettings(params.context)
-      .structuredRetryCount,
-    signal: params.signal,
-  });
 
   const hasRemainingGaps = auditResult.envelope.status === "gaps";
   const latestExtraFixSummary = buildExtraFixTransitionSummary({
@@ -5511,7 +5514,9 @@ function buildFinalTestRetryErrorContext(input: {
       "",
       "## Planned Commands",
       input.generation.commandPlan.commands.length > 0
-        ? input.generation.commandPlan.commands.join("\n")
+        ? input.generation.commandPlan.commands
+            .map((command) => renderCommandSpec(command))
+            .join("\n")
         : "No commands returned.",
       "",
       "## Test Files",

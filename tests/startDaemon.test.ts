@@ -24,6 +24,7 @@ import * as processIdentity from '../server/lib/processIdentity'
 import { getDaemonLockPath, getDaemonStatePath, writeDaemonStartFailure, writeDaemonState, type DaemonState } from '../server/lib/daemonPaths'
 import { resolveSettings } from '../server/lib/appSettings'
 import { APP_SCHEMA_VERSION } from '../server/db/schemaVersion'
+import { isRuntimeStopping } from '../server/workflow/phases/state'
 import { initializeDatabase } from '../server/db/init'
 import { removeTempDir } from '../server/test/tempDir'
 
@@ -162,6 +163,25 @@ describe('daemon startup and shutdown', () => {
       expect(existsSync(getDaemonLockPath(configDir))).toBe(false)
       expect(existsSync(getDaemonStatePath(configDir))).toBe(false)
       expect(stopSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      stopSpy.mockRestore()
+    }
+  })
+
+  it('halts ticket work before it stops OpenCode, and lets a later start work again', async () => {
+    const haltedAtStop: boolean[] = []
+    const stopSpy = vi.spyOn(OpenCodeSupervisor.prototype, 'stop').mockImplementation(async () => {
+      haltedAtStop.push(isRuntimeStopping())
+      return true
+    })
+    try {
+      const handle = await start(makeConfigDir())
+      expect(isRuntimeStopping()).toBe(false)
+      await handle.stop()
+      expect(haltedAtStop).toEqual([true])
+
+      await start(makeConfigDir())
+      expect(isRuntimeStopping()).toBe(false)
     } finally {
       stopSpy.mockRestore()
     }

@@ -12,9 +12,24 @@ import { configureOpenCodeRuntime } from './opencode/runtimeConfig'
 import { resetOpenCodeAdapter } from './opencode/factory'
 import { startMergePoller } from './workflow/mergePoller'
 import { stopActiveCommands } from './git/runCommand'
+import { resetAfterRuntimeShutdown } from './machines/persistence'
+import { beginRuntimeShutdown, runningPhases } from './workflow/phases/state'
 
 /** How long `close()` lets in-flight responses finish before cutting their connections. */
 export const SERVER_CLOSE_GRACE_MS = 3_000
+
+/** How long `close()` waits for aborted work that keeps going. */
+const UNWIND_GRACE_MS = 500
+
+/** Work whose command was killed can start another one, a rollback for example, before it returns. */
+async function drainWhile(isUnwinding: () => boolean): Promise<void> {
+  const deadline = Date.now() + UNWIND_GRACE_MS
+  while (isUnwinding() && Date.now() < deadline) {
+    // A failure is reported by the final drain, which sees the same children.
+    await stopActiveCommands().catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
 
 export interface RuntimeConfig extends CreateAppOptions {
   /** Overrides the resolved settings. Use 0 to let the OS assign a free port. */
@@ -175,6 +190,7 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
       ensureStorageDirs()
 
       if (!config.skipStartupSequence) {
+        resetAfterRuntimeShutdown()
         await startupSequence()
       }
 
@@ -220,6 +236,8 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
    */
   async function close(): Promise<void> {
     if (closing) return closing
+    // Before any command is killed: a phase must not record that as its own failure.
+    if (!config.skipStartupSequence) beginRuntimeShutdown()
     const shutdown = (async () => {
       if (starting) await starting.catch(() => undefined)
       const currentHandle = handle
@@ -243,6 +261,9 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
       sseScope.closeAllClients()
       const pollerStopped = stopMergePoller?.()
       stopMergePoller = null
+      let pollerRunning = pollerStopped !== undefined
+      const pollerDone = (): void => { pollerRunning = false }
+      pollerStopped?.then(pollerDone, pollerDone)
       // Git and gh are detached so their hooks and descendants share the
       // timeout process group. Runtime shutdown owns those children too;
       // otherwise a daemon close can return while a mutation still writes.
@@ -252,6 +273,9 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
       } catch (error) {
         stopError = error
       }
+      const workUnwound = config.skipStartupSequence
+        ? undefined
+        : drainWhile(() => pollerRunning || runningPhases.size > 0)
       await pollerStopped
       // `server.close()` waits for every open connection, and a client that
       // stopped reading a streamed file holds one open forever (#415). The work
@@ -260,13 +284,20 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
       const cutConnections = setTimeout(() => {
         if (currentHandle && 'closeAllConnections' in currentHandle) currentHandle.closeAllConnections()
       }, SERVER_CLOSE_GRACE_MS)
+      let handlersOverdue: ReturnType<typeof setTimeout> | undefined
+      const handlerGrace = new Promise((resolve) => {
+        handlersOverdue = setTimeout(resolve, SERVER_CLOSE_GRACE_MS + UNWIND_GRACE_MS)
+      })
       try {
         await serverClosed
       } finally {
         clearTimeout(cutConnections)
       }
-      // No connection is left to admit a request, so this set is final.
-      await Promise.allSettled(pendingHandlers)
+      // No connection is left to admit a request, so this set is final. A handler
+      // waiting for a model can take minutes, for an answer nobody is there to read.
+      await Promise.race([Promise.allSettled(pendingHandlers), handlerGrace])
+      clearTimeout(handlersOverdue)
+      await workUnwound
       // A request already admitted before the listener closed may start one
       // last child while its handler unwinds; drain that generation only after
       // the listener and poller have both stopped admitting work.

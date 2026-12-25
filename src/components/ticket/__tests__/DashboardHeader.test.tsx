@@ -250,6 +250,45 @@ describe('DashboardHeader', () => {
     expect(screen.getByRole('textbox')).toHaveValue('Renamed in another tab')
   })
 
+  it('reopens the field with the saved title rather than the padded text that was typed', async () => {
+    const ticket = makeTicket({ status: 'DRAFT', title: 'Original title' })
+    const header = (title: string) => (
+      <UIContext.Provider value={makeUIValue(ticket.id, ticket.externalId)}>
+        <DashboardHeader ticket={{ ...ticket, title }} />
+      </UIContext.Provider>
+    )
+    // The cache holds the new title before the save promise closes the field.
+    const updateTicket = vi.fn(async ({ title }: { title: string }) => { rerender(header(title)) })
+    mockUseUpdateTicket.mockReturnValue({ mutateAsync: updateTicket })
+    const { rerender } = renderWithProviders(header('Original title'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '  Updated title  ' } })
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+    expect(screen.getByRole('textbox')).toHaveValue('Updated title')
+  })
+
+  it('does not undo a rename made elsewhere when the open title field was left untouched', () => {
+    const updateTicket = vi.fn().mockResolvedValue(undefined)
+    mockUseUpdateTicket.mockReturnValue({ mutateAsync: updateTicket })
+    const ticket = makeTicket({ status: 'DRAFT', title: 'Original title' })
+    const header = (title: string) => (
+      <UIContext.Provider value={makeUIValue(ticket.id, ticket.externalId)}>
+        <DashboardHeader ticket={{ ...ticket, title }} />
+      </UIContext.Provider>
+    )
+    const { rerender } = renderWithProviders(header('Original title'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit title' }))
+    rerender(header('Renamed in another tab'))
+    expect(screen.getByRole('textbox')).toHaveValue('Renamed in another tab')
+    fireEvent.blur(screen.getByRole('textbox'))
+    expect(updateTicket).not.toHaveBeenCalled()
+  })
+
   it('does not submit an empty title and restores the title if saving fails', async () => {
     const updateTicket = vi.fn().mockRejectedValue(new Error('Failed to update ticket (HTTP 400: Invalid input)'))
     mockUseUpdateTicket.mockReturnValue({ mutateAsync: updateTicket })

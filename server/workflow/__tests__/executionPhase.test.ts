@@ -32,8 +32,9 @@ import {
   recoverCodingBeadWithReset,
   writeTicketBeads,
 } from "../phases/beadsPhase";
-import { phaseIntermediate } from "../phases/state";
+import { beginRuntimeShutdown, endRuntimeShutdown, phaseIntermediate } from "../phases/state";
 import {
+  BEAD_FINALIZATION_FAILED,
   BEAD_RETRY_BUDGET_EXHAUSTED,
   OPENCODE_PROVIDER_ERROR,
 } from "../../../shared/errorCodes";
@@ -514,6 +515,182 @@ describe("handleCoding", () => {
 
     const finalBeads = readTicketBeads(ticket.id);
     expect(finalBeads.find((b) => b.id === "bead-1")?.status).toBe("error");
+  });
+
+  it.each([
+    {
+      kind: "execution",
+      bead: { iteration: 2 },
+      expected: { type: "BEAD_ERROR", errors: ["typecheck failed"], codes: ["SOME_CODE"] },
+    },
+    {
+      kind: "finalization",
+      bead: {
+        iteration: 3,
+        finalizationFailureNotes: [makeNote("Finalization failed", 3)],
+      },
+      expected: {
+        type: "BEAD_ERROR",
+        errors: ["Finalization failed"],
+        codes: [BEAD_FINALIZATION_FAILED],
+      },
+    },
+    {
+      kind: "reset",
+      bead: { iteration: 4 },
+      expected: {
+        type: "BEAD_ERROR",
+        errors: ["Bead bead-1 failed before LoopTroop was restarted."],
+      },
+    },
+  ])(
+    "reports a bead's unrecorded $kind failure after a restart instead of starting the next bead",
+    async ({ kind, bead, expected }) => {
+      const { ticket, context } = createExecutionTestTicket(repoManager, {
+        title: `Unrecorded ${kind} failure`,
+      });
+      writeTicketBeads(ticket.id, [
+        makePendingBead("bead-1", 1, { ...bead, status: "error" }),
+        makePendingBead("bead-2", 2),
+      ]);
+      // Belongs to iteration 2, so only the first case may use it.
+      upsertLatestPhaseArtifact(
+        ticket.id,
+        "bead_execution:bead-1",
+        "CODING",
+        JSON.stringify({
+          success: false,
+          beadId: "bead-1",
+          iteration: 2,
+          output: "",
+          errors: ["typecheck failed"],
+          errorCodes: ["SOME_CODE"],
+        }),
+      );
+      const sendEvent = vi.fn();
+
+      await handleCoding(
+        ticket.id,
+        context,
+        sendEvent,
+        new AbortController().signal,
+      );
+
+      expect(sendEvent.mock.calls).toEqual([[expected]]);
+      expect(executeBeadMock).not.toHaveBeenCalled();
+      expect(readTicketBeads(ticket.id).map((item) => item.status)).toEqual([
+        "error",
+        "pending",
+      ]);
+    },
+  );
+
+  it("does not record a commit killed by a server stop as a bead failure", async () => {
+    const { ticket, context } = createExecutionTestTicket(repoManager, {
+      title: "Stop during finalization",
+    });
+    writeTicketBeads(ticket.id, [makePendingBead("bead-1", 1)]);
+    executeBeadMock.mockResolvedValueOnce({
+      success: true,
+      beadId: "bead-1",
+      iteration: 1,
+      output: "done",
+      errors: [],
+    });
+    commitBeadChangesMock.mockImplementationOnce(async () => {
+      beginRuntimeShutdown();
+      return { committed: false, pushed: false, error: "git was killed" };
+    });
+    const sendEvent = vi.fn();
+
+    try {
+      await expect(
+        handleCoding(ticket.id, context, sendEvent, new AbortController().signal),
+      ).rejects.toThrow();
+    } finally {
+      endRuntimeShutdown();
+    }
+
+    expect(sendEvent).not.toHaveBeenCalled();
+    const [bead] = readTicketBeads(ticket.id);
+    expect(bead?.status).toBe("in_progress");
+    expect(bead?.finalizationFailureNotes).toEqual([]);
+
+    // The next start finalizes from the checkpoint, without running the bead again.
+    await handleCoding(ticket.id, context, sendEvent, new AbortController().signal);
+    expect(executeBeadMock).toHaveBeenCalledTimes(1);
+    expect(sendEvent).toHaveBeenCalledWith({ type: "ALL_BEADS_DONE" });
+  });
+
+  it("does not finish a bead whose diff capture was killed by a server stop", async () => {
+    const { ticket, context } = createExecutionTestTicket(repoManager, {
+      title: "Stop during diff capture",
+    });
+    writeTicketBeads(ticket.id, [makePendingBead("bead-1", 1)]);
+    executeBeadMock.mockResolvedValueOnce({
+      success: true,
+      beadId: "bead-1",
+      iteration: 1,
+      output: "done",
+      errors: [],
+    });
+    captureBeadDiffMock.mockImplementationOnce(() => {
+      beginRuntimeShutdown();
+      return { ok: false, error: "git was killed" };
+    });
+
+    try {
+      await expect(
+        handleCoding(ticket.id, context, vi.fn(), new AbortController().signal),
+      ).rejects.toThrow();
+    } finally {
+      endRuntimeShutdown();
+    }
+    // A done bead is never returned to, so its diff would be missing for good.
+    expect(readTicketBeads(ticket.id)[0]?.status).not.toBe("done");
+
+    await handleCoding(ticket.id, context, vi.fn(), new AbortController().signal);
+    expect(executeBeadMock).toHaveBeenCalledTimes(1);
+    expect(
+      getLatestPhaseArtifact(ticket.id, "bead_diff:bead-1", "CODING")?.content,
+    ).toContain("diff --git");
+  });
+
+  it("does not record a worktree reset killed by a server stop as a bead failure", async () => {
+    const { ticket, context } = createExecutionTestTicket(repoManager, {
+      title: "Stop during context wipe",
+    });
+    writeTicketBeads(ticket.id, [makePendingBead("bead-1", 1)]);
+    resetToBeadStartMock.mockImplementationOnce(async () => {
+      beginRuntimeShutdown();
+      throw new Error("git was killed");
+    });
+    executeBeadMock.mockImplementationOnce(async (...args: unknown[]) => {
+      const callbacks = args[7] as { onContextWipe: (input: unknown) => Promise<void> };
+      await callbacks.onContextWipe({
+        beadId: "bead-1",
+        failedIterationNotes: [makeNote("attempt failed")],
+        iteration: 1,
+        reason: "error",
+        attempt: 1,
+        nextAttempt: 2,
+        maxAttempts: 5,
+      });
+    });
+
+    try {
+      await expect(
+        handleCoding(ticket.id, context, vi.fn(), new AbortController().signal),
+      ).rejects.toThrow();
+    } finally {
+      endRuntimeShutdown();
+    }
+
+    expect(readTicketBeads(ticket.id)[0]).toMatchObject({
+      status: "in_progress",
+      iteration: 1,
+      failedIterationNotes: [],
+    });
   });
 
   it("propagates retry-budget exhaustion codes when a bead uses its per-bead window", async () => {

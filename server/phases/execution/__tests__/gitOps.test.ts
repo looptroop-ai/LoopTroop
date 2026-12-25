@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { disableGitAutoMaintenance, makeTempDir, pinGitLineEndings, removeTempDir } from '../../../test/tempDir'
 import {
@@ -311,6 +311,19 @@ describe('captureBeadDiff', () => {
     expect(result.diff).toContain('hello.ts')
   })
 
+  it('writes the plain file headers the diff viewer reads, whatever the Git configuration', () => {
+    const [dir, sha] = makeFreshRepo()
+    writeFileSync(join(dir, 'café.ts'), 'export {}\n')
+    execFileSync('git', ['-C', dir, 'add', '.'], { stdio: 'pipe' })
+    execFileSync('git', ['-C', dir, 'commit', '-m', 'add'], { stdio: 'pipe' })
+    for (const key of ['diff.noprefix', 'diff.mnemonicPrefix']) {
+      execFileSync('git', ['-C', dir, 'config', key, 'true'], { stdio: 'pipe' })
+    }
+    const result = captureBeadDiff(dir, sha)
+    if (!result.ok) throw new Error(result.error)
+    expect(result.diff.split('\n')[0]).toBe('diff --git a/café.ts b/café.ts')
+  })
+
   it('excludes both LoopTroop control directories from the diff', () => {
     const [dir, sha] = makeFreshRepo()
     // Commit a regular file change
@@ -514,6 +527,19 @@ describe('commitBeadChanges', () => {
     const tracked = execFileSync('git', ['-C', dir, 'ls-tree', '--name-only', '-r', 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
     expect(tracked).toContain('renamed.ts')
     expect(tracked).not.toContain('hello.ts')
+  })
+
+  it('commits a case-only rename made on a case-insensitive disk', async () => {
+    const dir = makeFreshRepo()
+    execFileSync('git', ['-C', dir, 'config', 'core.ignoreCase', 'true'], { stdio: 'pipe' })
+    execFileSync('git', ['-C', dir, 'mv', '-f', 'hello.ts', 'Hello.ts'], { stdio: 'pipe' })
+    // Such a disk answers to both names with the same file.
+    if (!existsSync(join(dir, 'hello.ts'))) linkSync(join(dir, 'Hello.ts'), join(dir, 'hello.ts'))
+    writeFileSync(join(dir, 'other.ts'), 'export {}\n')
+
+    expect(await commitBeadChanges(dir, 'bead-case', 'Rename a file')).toMatchObject({ committed: true })
+
+    expect(lastCommit(dir)).toEqual(['A\tHello.ts', 'D\thello.ts', 'A\tother.ts'])
   })
 
   it('commits the source deletion when a staged rename destination is deleted', async () => {

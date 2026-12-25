@@ -1,5 +1,5 @@
 import { ensureNoTrackedWorktreeChanges, ensureNoUntrackedPathsClobberedBy, ensureNoUntrackedPathsOverwrittenBy } from '../../git/github'
-import { literalPathspec, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
+import { batchPaths, literalPathspec, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
 import { resolveBaseBranchRef } from '../../git/repository'
 import { readWorktreeGitHookPolicy, shouldBypassGitHooks } from '../../git/hookPolicy'
 import { uniqueRepoScopedPaths } from '../../git/repoScopedPath'
@@ -118,7 +118,7 @@ export async function filterUnknownFiles(worktreePath: string, files: string[], 
   for (let index = 0; index < files.length; index += GIT_ADD_BATCH_SIZE) {
     const batch = files.slice(index, index + GIT_ADD_BATCH_SIZE).map(literalPathspec)
     const touched = await runSquashGit(worktreePath, [
-      'log', '-m', '--format=', '--name-only', '--no-renames', '-z', `${mergeBase}..HEAD`, '--', ...batch,
+      'log', '--no-show-signature', '-m', '--format=', '--name-only', '--no-renames', '-z', `${mergeBase}..HEAD`, '--', ...batch,
     ])
     const inBase = await runSquashGit(worktreePath, ['ls-tree', '-r', '--name-only', '-z', mergeBase, '--', ...batch])
     for (const file of [...parsePathList(touched), ...parsePathList(inBase)]) known.add(file)
@@ -189,6 +189,11 @@ export async function prepareSquashCandidate(
     // Set first: a reset that was stopped halfway has to be undone too.
     resetForSquash = true
     await runGit(['reset', '--mixed', mergeBase])
+    // Start from what the ticket committed: `git add` alone cannot bring back an
+    // executable bit (core.fileMode=false) or a case-only rename (core.ignoreCase=true).
+    for (const batch of batchPaths(candidateFiles.filter((file) => committed.has(file)))) {
+      await runGit(['reset', '-q', preSquashHead, '--', ...batch.map(literalPathspec)])
+    }
 
     // Candidate paths are explicit, validated delivery decisions. `-f`
     // lets an explicitly declared permanent artifact override a repository
@@ -275,16 +280,16 @@ export async function rewriteCandidateCommitWithFiles(
       }
     }
 
-    const changedFiles = new Set(parsePathList(await runGit([
+    const statuses = new Map(parseNameStatus(await runGit([
       'diff',
-      '--name-only',
+      '--name-status',
       '--no-renames',
       '-z',
       `${mergeBase}..${candidateCommitSha}`,
       '--',
       ...REPO_SCOPE_PATHSPECS,
-    ])))
-    const includedChangedFiles = candidateFiles.filter((file) => changedFiles.has(file))
+    ])).map((entry) => [entry.path, entry.status]))
+    const includedChangedFiles = candidateFiles.filter((file) => statuses.has(file))
 
     if (includedChangedFiles.length === 0) {
       return {
@@ -295,19 +300,8 @@ export async function rewriteCandidateCommitWithFiles(
       }
     }
 
-    const nameStatus = parseNameStatus(await runGit([
-      'diff',
-      '--name-status',
-      '--no-renames',
-      '-z',
-      `${mergeBase}..${candidateCommitSha}`,
-      '--',
-      ...includedChangedFiles.map(literalPathspec),
-    ]))
-    const deletedFiles = nameStatus
-      .filter((entry) => entry.status.startsWith('D'))
-      .map((entry) => entry.path)
-    const presentFiles = includedChangedFiles.filter((file) => !deletedFiles.includes(file))
+    const deletedFiles = includedChangedFiles.filter((file) => statuses.get(file) === 'D')
+    const presentFiles = includedChangedFiles.filter((file) => statuses.get(file) !== 'D')
 
     // The rewrite starts by discarding everything back to the merge base, so
     // tracked uncommitted work is about to be destroyed. Failing first sends

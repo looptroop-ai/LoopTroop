@@ -63,7 +63,7 @@ import {
   resolveAiResponseRuntimeSettings,
   resolveStructuredRetryRuntimeSettings,
 } from './helpers'
-import { adapter } from './state'
+import { adapter, throwIfRuntimeStopping } from './state'
 import { handleMockExecutionUnsupported } from './executionPhase'
 import { MAX_DIFF_PATCH_LENGTH } from '../../lib/constants'
 import { getErrorMessage, isRecord } from '@shared/typeGuards'
@@ -1774,6 +1774,7 @@ export async function handleCreatePullRequest(
           body: prDraft.body,
         })
       } catch (error) {
+        throwIfRuntimeStopping(ticketId)
         if (error instanceof EarlyMergeRecoveryManualError) throw error
         const message = getErrorMessage(error)
         recordGitRecoveryReceipt(
@@ -1978,6 +1979,7 @@ export async function completeMergedPullRequest(input: {
 
     return report
   } catch (error) {
+    throwIfRuntimeStopping(input.ticketId)
     const message = getErrorMessage(error)
     const receipt = captureGitRecoveryReceipt({
       projectPath: input.projectPath,

@@ -18,9 +18,12 @@ import {
   ensureActorForTicket,
   getTicketState,
   hydrateAllTickets,
+  resetAfterRuntimeShutdown,
   revertTicketToApprovalStatus,
+  sendTicketEvent,
   stopActor,
 } from "../persistence";
+import { beginRuntimeShutdown } from "../../workflow/phases/state";
 import { attachWorkflowRunner } from "../../workflow/runner";
 
 vi.mock("../../workflow/runner", () => ({
@@ -464,6 +467,67 @@ describe("hydrateAllTickets", () => {
         readFileSync(`${paths.ticketDir}/runtime/state.yaml`, "utf8"),
       ).toContain("status: WAITING_INTERVIEW_APPROVAL");
     } finally {
+      stopActor(ticket.id);
+    }
+  });
+
+  it("drops the blocked error when a planning edit rewinds a blocked ticket", async () => {
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      title: "Rewind from blocked error",
+    });
+    patchTicket(ticket.id, {
+      status: "BLOCKED_ERROR",
+      errorMessage: "PRD drafting failed",
+      xstateSnapshot: JSON.stringify({
+        status: "active",
+        value: "BLOCKED_ERROR",
+        historyValue: {},
+        context: makeTicketContextFromTicket(ticket, {
+          status: "BLOCKED_ERROR",
+          previousStatus: "DRAFTING_PRD",
+          error: "PRD drafting failed",
+          errorCodes: ["SOME_CODE"],
+        }),
+        children: {},
+      }),
+    });
+
+    try {
+      ensureActorForTicket(ticket.id);
+      const rewound = revertTicketToApprovalStatus(
+        ticket.id,
+        "WAITING_INTERVIEW_APPROVAL",
+      ).getSnapshot();
+      expect(rewound.context.error).toBeNull();
+      expect(rewound.context.errorCodes).toEqual([]);
+      expect(rewound.context.errorDiagnostics).toBeNull();
+      expect(getTicketByRef(ticket.id)?.errorMessage).toBeNull();
+    } finally {
+      stopActor(ticket.id);
+    }
+  });
+
+  it("keeps a ticket in its phase when a failure is reported while the server stops", async () => {
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      title: "Stop during a phase",
+    });
+    patchTicket(ticket.id, { status: "INTEGRATING_CHANGES" });
+    const failure = { type: "ERROR" as const, message: "git was killed", codes: [] };
+    try {
+      const actor = ensureActorForTicket(ticket.id);
+      const sendFromPhase = vi.mocked(attachWorkflowRunner).mock.lastCall![2];
+      beginRuntimeShutdown();
+      sendFromPhase(failure);
+      sendTicketEvent(ticket.id, failure);
+      expect(getTicketByRef(ticket.id)?.status).toBe("INTEGRATING_CHANGES");
+
+      // A runtime started again in this process works from the database.
+      resetAfterRuntimeShutdown();
+      expect(ensureActorForTicket(ticket.id)).not.toBe(actor);
+      sendTicketEvent(ticket.id, failure);
+      expect(getTicketByRef(ticket.id)?.status).toBe("BLOCKED_ERROR");
+    } finally {
+      resetAfterRuntimeShutdown();
       stopActor(ticket.id);
     }
   });

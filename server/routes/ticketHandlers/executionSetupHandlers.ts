@@ -18,6 +18,7 @@ import { lockExecutionSetupPlanDetectedHooks } from '../../phases/executionSetup
 import { normalizeExecutionSetupPlanOutput } from '../../structuredOutput'
 import { getErrorMessage } from '@shared/typeGuards'
 import { assertExpectedContentSha256, StaleArtifactApprovalError } from '../../lib/artifactApproval'
+import { ContainedPathError } from '../../lib/containedPath'
 import { writeUserEditReceipt } from '../../workflow/artifactEditReceipts'
 import {
   assertPlanningEditClaim,
@@ -231,6 +232,8 @@ export async function handlePutExecutionSetupPlan(c: Context) {
 
     const body = await c.req.json().catch(() => ({}))
     const respondSaveError = (err: unknown) => {
+      // Canceled while its sessions were stopping: the router answers 409, not an invalid plan.
+      if (err instanceof PlanningEditClaimLostError) throw err
       if (err instanceof MissingSetupPlanSavePreconditionError) {
         return c.json({ error: err.message, artifactType: 'execution_setup_plan' }, 428)
       }
@@ -388,10 +391,19 @@ async function handleRegenerateExecutionSetupPlanLocked(
   const existingNotes = readExecutionSetupPlanNotes(ticketId)
 
   // Archive old attempts and create fresh generation/approval versions.
-  if (rewindsRuntimeSetup) {
-    await prepareExecutionSetupRuntimeRegeneration(ticketId)
-  } else {
-    await prepareExecutionSetupPlanRestart(ticketId)
+  try {
+    if (rewindsRuntimeSetup) {
+      await prepareExecutionSetupRuntimeRegeneration(ticketId)
+    } else {
+      await prepareExecutionSetupPlanRestart(ticketId)
+    }
+  } catch (err) {
+    // The router answers these two with their own status.
+    if (err instanceof PlanningEditClaimLostError || err instanceof ContainedPathError) throw err
+    return c.json({
+      error: 'Failed to start execution setup plan regeneration',
+      details: getErrorMessage(err),
+    }, 500)
   }
 
   let requestArtifactId: number

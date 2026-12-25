@@ -4,6 +4,7 @@ import { isTerminalWorkflowStatus, isWorkflowPhaseId } from '@shared/workflowMet
 import { normalizeSettingSource, type ManualQaConfigurationSource, type SettingSource, type TicketContext } from './types'
 import { PROFILE_DEFAULTS } from '../db/defaults'
 import { attachWorkflowRunner } from '../workflow/runner'
+import { endRuntimeShutdown, isRuntimeStopping } from '../workflow/phases/state'
 import { broadcaster } from '../sse/broadcaster'
 import { appendLogEvent, createLogEvent } from '../log/executionLog'
 import { logSafe, logSafeError } from '../lib/logSafe'
@@ -581,6 +582,13 @@ function persistSnapshot(
   }
 }
 
+/** A phase outcome reported while the server stops may only be the shutdown itself. */
+function createWorkflowSender(actor: ReturnType<typeof createActor<typeof ticketMachine>>) {
+  return (event: Parameters<typeof actor.send>[0]) => {
+    if (!isRuntimeStopping()) actor.send(event)
+  }
+}
+
 export function createTicketActor(
   ticketRef: string | number,
   input: TicketActorInput,
@@ -616,7 +624,7 @@ export function createTicketActor(
 
   actor.start()
   activeActors.set(resolvedTicketRef, actor)
-  attachWorkflowRunner(resolvedTicketRef, actor, (event) => actor.send(event))
+  attachWorkflowRunner(resolvedTicketRef, actor, createWorkflowSender(actor))
   return actor
 }
 
@@ -660,7 +668,7 @@ function hydrateTicketActor(
 
   actor.start()
   activeActors.set(resolvedTicketRef, actor)
-  attachWorkflowRunner(resolvedTicketRef, actor, (event) => actor.send(event), {
+  attachWorkflowRunner(resolvedTicketRef, actor, createWorkflowSender(actor), {
     processInitialSnapshot: options?.skipInitialWorkflowRun !== true,
   })
   return actor
@@ -738,7 +746,9 @@ export function sendTicketEvent(
   if (!actor) {
     throw new Error(`No active actor for ticket ${resolvedTicketRef}`)
   }
-  actor.send(event)
+  // Background work reports failures through here too, and a failure seen while the
+  // server stops may only be the shutdown itself.
+  if (event.type !== 'ERROR' || !isRuntimeStopping()) actor.send(event)
   return actor.getSnapshot()
 }
 
@@ -774,6 +784,10 @@ export function revertTicketToApprovalStatus(
   const context = snapshot.context as Record<string, unknown>
   context.previousStatus = currentState
   context.status = targetApprovalStatus
+  // A rewind out of BLOCKED_ERROR leaves the failure behind, as Retry does.
+  context.error = null
+  context.errorCodes = []
+  context.errorDiagnostics = null
   context.updatedAt = new Date().toISOString()
 
   const ticket = getTicketContext(resolvedTicketRef)
@@ -807,6 +821,13 @@ export function revertTicketToApprovalStatus(
     skipFirstPersist: false,
     skipInitialWorkflowRun: options?.skipInitialWorkflowRun,
   })
+}
+
+/** Lets a runtime started again in this process hydrate its tickets from the database. */
+export function resetAfterRuntimeShutdown(): void {
+  if (!isRuntimeStopping()) return
+  for (const ticketRef of [...activeActors.keys()]) stopActor(ticketRef)
+  endRuntimeShutdown()
 }
 
 export function stopActor(ticketRef: string | number) {

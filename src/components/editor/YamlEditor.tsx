@@ -1,6 +1,6 @@
 import { useRef, useEffect, useLayoutEffect, useCallback } from 'react'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { yaml } from '@codemirror/lang-yaml'
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language'
 import { closeBrackets } from '@codemirror/autocomplete'
@@ -38,7 +38,8 @@ export function YamlEditor({ value, onChange, readOnly = false, wordWrap = false
         yaml(),
         keymap.of([]),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          // A value handed in from outside is not an edit, and CodeMirror may have normalised its line endings.
+          if (update.docChanged && !update.transactions.some((tr) => tr.annotation(Transaction.remote))) {
             onChangeRef.current(update.state.doc.toString())
           }
         }),
@@ -88,6 +89,7 @@ export function YamlEditor({ value, onChange, readOnly = false, wordWrap = false
     if (current !== value) {
       view.dispatch({
         changes: { from: 0, to: current.length, insert: value },
+        annotations: Transaction.remote.of(true),
       })
     }
   }, [value])

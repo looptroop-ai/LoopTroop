@@ -107,6 +107,36 @@ describe('daemon session auth', () => {
     expect(response.status).toBe(200)
   })
 
+  it('caps DELETE bodies and passes everything the client sends through unchanged', async () => {
+    const credentials = createSessionCredentials()
+    const app = createApp({ mode: 'production', credentials, clientDir: makeClientDir() })
+    app.delete('/api/echo', async (c) => c.text(await c.req.text()))
+    const remove = (init: RequestInit = {}) => app.request('/api/echo', {
+      ...init,
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${credentials.apiToken}`, ...init.headers },
+    })
+
+    expect((await remove({ body: 'x'.repeat(2 * 1024 * 1024 + 1), headers: { 'Content-Type': 'application/json' } })).status).toBe(413)
+    const withoutBody = await remove()
+    expect([withoutBody.status, await withoutBody.text()]).toEqual([200, ''])
+    const withBody = await remove({ body: '{"actionId":"a"}', headers: { 'Content-Type': 'application/json' } })
+    expect([withBody.status, await withBody.text()]).toEqual([200, '{"actionId":"a"}'])
+    expect((await remove({ body: 'not json', headers: { 'Content-Type': 'text/plain' } })).status).toBe(200)
+  })
+
+  it('keeps the signed-in user working while another site loads API addresses as images', async () => {
+    const credentials = createSessionCredentials()
+    const app = createApp({ mode: 'production', credentials, clientDir: makeClientDir() })
+    for (let index = 0; index < 250; index += 1) {
+      await app.request('/api/projects', { headers: { 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Dest': 'image' } })
+    }
+    const response = await app.request('/api/projects', {
+      headers: { Cookie: `${SESSION_COOKIE_NAME}=${credentials.sessionToken}`, 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(response.status).toBe(200)
+  })
+
   it('rejects a wrong bearer token', async () => {
     const response = await makeApp().request('/api/projects', {
       headers: { Authorization: 'Bearer not-the-token' },

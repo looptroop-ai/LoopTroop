@@ -371,7 +371,7 @@ export function ExecutionSetupPlanView({
                   <p className="mt-2 text-xs text-muted-foreground leading-5">{step.purpose}</p>
                   {step.commands.length > 0 ? (
                     <pre className="mt-3 overflow-x-auto rounded-md border border-border bg-muted/30 p-3 text-[11px] font-mono whitespace-pre-wrap">
-                      <code>{step.commands.join('\n')}</code>
+                      <code>{step.commands.map((command) => renderCommandSpec(command, plan.hostContext.preferredShell)).join('\n')}</code>
                     </pre>
                   ) : (
                     <div className="mt-3 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">

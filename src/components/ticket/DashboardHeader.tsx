@@ -269,6 +269,7 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
   const [titleDraft, setTitleDraft] = useState(ticket.title)
   const inputRef = useRef<HTMLInputElement>(null)
   const savingTitleRef = useRef<string | null>(null)
+  const syncedTitleRef = useRef(ticket.title)
   const manualQaOrigin = ticket.manualQaOrigin ?? null
 
   const [isCalculatingSize, setIsCalculatingSize] = useState(false)
@@ -294,8 +295,10 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
   }
 
   useEffect(() => {
+    const syncedTitle = syncedTitleRef.current
+    syncedTitleRef.current = ticket.title
     // Mounted only while editing: a refetch must not replace what is being typed.
-    if (!inputRef.current) setTitleDraft(ticket.title)
+    setTitleDraft(draft => inputRef.current && draft !== syncedTitle ? draft : ticket.title)
   }, [ticket.title])
 
   useEffect(() => {
@@ -403,7 +406,7 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
                                     <TooltipTrigger asChild>
                                       <button
                                                     type="button"
-                                                    onClick={() => setIsEditingTitle(true)}
+                                                    onClick={() => { setTitleDraft(ticket.title); setIsEditingTitle(true) }}
                                                     className="opacity-0 group-hover:opacity-100 transition-opacity p-1 hover:bg-muted rounded shrink-0"
                                                     aria-label="Edit title"
                                                   >

@@ -15,6 +15,10 @@ export function createTestRepoManager(prefix = 'test-') {
 }
 
 export function resetTestDb() {
+  // A script run outside vitest resolves the user's own database.
+  if (!process.env.VITEST && !process.env.LOOPTROOP_CONFIG_DIR && !process.env.LOOPTROOP_APP_DB_PATH) {
+    throw new Error('Set LOOPTROOP_CONFIG_DIR to a temporary directory before resetting the test database')
+  }
   clearProjectDatabaseCache()
   initializeDatabase()
   sqlite.exec('DELETE FROM attached_projects; DELETE FROM profiles;')

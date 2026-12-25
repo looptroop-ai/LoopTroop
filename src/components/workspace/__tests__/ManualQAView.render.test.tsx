@@ -66,6 +66,7 @@ vi.mock('@/hooks/useManualQA', async (importOriginal) => {
 })
 
 import { ManualQAView } from '../ManualQAView'
+import { clearTicketUiStateRevisions } from '@/lib/ticketUiStateRevision'
 
 const round: ManualQaRound = {
   version: 1,
@@ -130,6 +131,7 @@ function waitingTicket() {
 describe('ManualQAView recovery behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearTicketUiStateRevisions(waitingTicket().id)
     mocks.index.mockReturnValue({
       data: { activeVersion: 1, completedRounds: 0, latestOutcome: null, artifactAvailable: true, versions: [{ version: 1, status: 'waiting', artifactAvailable: true, phaseAttempt: 1 }] },
       isLoading: false,
@@ -151,7 +153,10 @@ describe('ManualQAView recovery behavior', () => {
     mocks.discardDrift.mockResolvedValue({ success: true })
   })
 
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
   it('defaults required checks to Pending first without showing result-specific fields', () => {
     renderWithProviders(<ManualQAView ticket={waitingTicket()} />)
@@ -492,6 +497,31 @@ describe('ManualQAView recovery behavior', () => {
     expect(mocks.submit.mock.calls[0]![0].draft.results[0].evidenceIds).toEqual(['evidence-1'])
   })
 
+  it.each(['submit', 'skip', 'resumed skip'] as const)('links a file whose upload ended after its view was left on %s', async (decision) => {
+    // The upload reached the server, but the closed view could not add it to the draft.
+    mocks.round.mockReturnValue({
+      data: {
+        ...round,
+        evidence: [evidenceFile(1)],
+        draft: { results: { 'item-1': { itemId: 'item-1', status: 'pass', evidenceIds: [] } } },
+        ...(decision === 'resumed skip'
+          ? { operation: { actionId: 'manual-qa-skip:resume-1', operationType: 'skip', state: 'staged', status: 'staged' } }
+          : {}),
+      },
+      isLoading: false,
+      error: null,
+      refetch: mocks.refetchRound,
+    })
+    renderWithProviders(<ManualQAView ticket={waitingTicket()} />)
+
+    expect(screen.getByText('evidence-1.png')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: { submit: 'Submit QA', skip: 'Skip Manual QA…', 'resumed skip': 'Resume skip' }[decision] }))
+    if (decision === 'skip') fireEvent.click(screen.getByRole('button', { name: 'Skip and integrate' }))
+    const request = decision === 'submit' ? mocks.submit : mocks.skip
+    await waitFor(() => expect(request).toHaveBeenCalled())
+    expect(request.mock.calls[0]![0].draft.results[0].evidenceIds).toEqual(['evidence-1'])
+  })
+
   it('shows matching Add link and Add files actions and reveals Link and Details only on request', () => {
     renderWithProviders(<ManualQAView ticket={waitingTicket()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
@@ -782,6 +812,18 @@ describe('ManualQAView recovery behavior', () => {
     expect(screen.getByText('Source ticket')).toBeInTheDocument()
     expect(screen.getByText('EP-1/ST-1/AC-1')).toBeInTheDocument()
     expect(screen.getByText(/1 HTTP link/)).toBeInTheDocument()
+  })
+
+  it('does not call a skip reason saved before the autosave has run', async () => {
+    vi.useFakeTimers()
+    renderWithProviders(<ManualQAView ticket={waitingTicket()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS))
+    expect(screen.getByText(/Last save/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip Manual QA…' }))
+    fireEvent.change(screen.getByLabelText(/Reason/), { target: { value: 'No environment.' } })
+    expect(screen.queryByText(/Last save/)).not.toBeInTheDocument()
   })
 
   it('saves the skip reason with the archived draft and skip request', async () => {

@@ -1,4 +1,5 @@
 import { readPhaseRetryNote, savePhaseRetryNote } from '../../../workflow/retryNotes'
+import { beginRuntimeShutdown, endRuntimeShutdown } from '../../../workflow/phases/state'
 import * as fixBeadGeneration from '../fixBeads'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -37,6 +38,7 @@ import {
   persistManualQaSummary,
   readManualQaEvents,
   readManualQaResults,
+  readManualQaSummary,
   streamManualQaEvidence,
 } from '../storage'
 import type { ManualQaChecklist, ManualQaDraft, ManualQaSummary } from '../types'
@@ -1031,6 +1033,77 @@ describe('Manual QA submission recovery and integrity', () => {
 
     expect(summary.outcome).toBe('passed')
     expect(readManualQaResults(setup.paths.ticketDir, 1)?.results[0]?.note).toBe('')
+  })
+
+  it('creates nothing when the ticket is canceled while fixes are being generated', async () => {
+    const setup = await prepareFixture([checklistItem('item-one'), checklistItem('item-two')])
+    setImprovementDraft(setup)
+    setup.draft.results[1] = { ...setup.draft.results[1]!, outcome: 'fail', observation: 'It broke.' }
+    const beadsBefore = existsSync(setup.paths.beadsPath) ? readFileSync(setup.paths.beadsPath, 'utf8') : null
+
+    await expect(submitManualQa({
+      ticketId: setup.ticket.id,
+      version: 1,
+      draft: setup.draft,
+      guard: setup.guard,
+      sendEvent: vi.fn(),
+      generateFixBeads: async () => {
+        patchTicket(setup.ticket.id, { status: 'CANCELED' })
+        return [{
+          groupId: 'item:item-two',
+          title: 'Repair item two behavior',
+          description: 'Correct the implementation.',
+          prdRefs: [],
+          contextGuidance: { patterns: ['Follow the boundary.'], anti_patterns: ['Do not mask it.'] },
+          acceptanceCriteria: ['Item two works.'],
+          tests: ['Add a regression test.'],
+          testCommands: [],
+          testCommandReason: 'Verify manually.',
+          labels: ['manual-qa'],
+          blockedByGroupIds: [],
+          targetFiles: ['src/item-two.ts'],
+        }]
+      },
+    })).rejects.toThrow('was canceled')
+
+    expect(listTickets()).toHaveLength(1)
+    expect(existsSync(setup.paths.beadsPath) ? readFileSync(setup.paths.beadsPath, 'utf8') : null).toBe(beadsBefore)
+  })
+
+  it.each([
+    ['submit', submitManualQa],
+    ['skip', skipManualQa],
+  ] as const)('stops a %s when the ticket is canceled during the model lookup', async (operationType, run) => {
+    const setup = await prepareFixture()
+    if (operationType === 'submit') setImprovementDraft(setup)
+    const sendEvent = vi.fn()
+    const pending = run({
+      ticketId: setup.ticket.id,
+      version: 1,
+      draft: setup.draft,
+      guard: { ...setup.guard, operationType },
+      sendEvent,
+    })
+    patchTicket(setup.ticket.id, { status: 'CANCELED' })
+
+    await expect(pending).rejects.toThrow('was canceled')
+    expect(listTickets()).toHaveLength(1)
+    expect(readManualQaSummary(setup.paths.ticketDir, 1)).toBeNull()
+    expect(sendEvent).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing for a submission still waiting when the server stops', async () => {
+    const setup = await prepareFixture()
+    setImprovementDraft(setup)
+    const pending = submitManualQa({ ticketId: setup.ticket.id, version: 1, draft: setup.draft, guard: setup.guard, sendEvent: vi.fn() })
+    beginRuntimeShutdown()
+    try {
+      await expect(pending).rejects.toThrow()
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(listTickets()).toHaveLength(1)
+    expect(readManualQaSummary(setup.paths.ticketDir, 1)).toBeNull()
   })
 
   it('repeats a submission interrupted after its fixes were recorded but before its final summary', async () => {

@@ -82,6 +82,17 @@ export function normalizeRepoScopedPath(filePath: string): string | null {
   return normalized
 }
 
+/** True when two names that differ only in case are one file, as on a case-insensitive disk. */
+export function isCaseVariantOfSameFile(rootPath: string, left: string, right: string): boolean {
+  if (left === right || left.toLowerCase() !== right.toLowerCase()) return false
+  try {
+    const [leftEntry, rightEntry] = [left, right].map((path) => lstatSync(join(rootPath, path), { bigint: true }))
+    return leftEntry!.dev === rightEntry!.dev && leftEntry!.ino === rightEntry!.ino
+  } catch {
+    return false
+  }
+}
+
 /** Normalises a list, dropping what cannot be normalised, and de-duplicates. */
 export function uniqueRepoScopedPaths(files: readonly string[], rootPath?: string): string[] {
   return [...new Set(

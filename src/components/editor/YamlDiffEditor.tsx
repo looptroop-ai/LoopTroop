@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { EditorView, lineNumbers, highlightActiveLine } from '@codemirror/view'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { MergeView } from '@codemirror/merge'
 import { yaml } from '@codemirror/lang-yaml'
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language'
@@ -89,7 +89,10 @@ export function YamlDiffEditor({ original, modified, onChange, wordWrap = false,
           diffTheme(INSERTION_RGB),
           wrapExt,
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChangeRef.current(update.state.doc.toString())
+            // A value handed in from outside is not an edit, and CodeMirror may have normalised its line endings.
+            if (update.docChanged && !update.transactions.some((tr) => tr.annotation(Transaction.remote))) {
+              onChangeRef.current(update.state.doc.toString())
+            }
           }),
         ],
       },
@@ -130,7 +133,7 @@ export function YamlDiffEditor({ original, modified, onChange, wordWrap = false,
     if (!view) return
     const current = view.b.state.doc.toString()
     if (current !== modified) {
-      view.b.dispatch({ changes: { from: 0, to: current.length, insert: modified } })
+      view.b.dispatch({ changes: { from: 0, to: current.length, insert: modified }, annotations: Transaction.remote.of(true) })
     }
   }, [modified])
 

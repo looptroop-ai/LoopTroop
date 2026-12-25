@@ -184,6 +184,65 @@ describe('ticketRouter POST /tickets/:id/retry', () => {
     repoManager.cleanup()
   })
 
+  describe('the project execution slot while a retry is still working', () => {
+    function setupTwoBlockedTickets(previousStatus: string) {
+      const { app, ticket } = setupRetryTicketApp()
+      const other = createTicket({ projectId: ticket.projectId, title: 'Other blocked ticket' })
+      for (const { id } of [ticket, other]) {
+        patchTicket(id, {
+          status: 'BLOCKED_ERROR',
+          xstateSnapshot: JSON.stringify({ context: { previousStatus } }),
+        })
+      }
+      const retry = (id: string) => app.request(`/api/tickets/${id}/retry`, { method: 'POST' })
+      return { app, ticket, other, retry }
+    }
+
+    it('lets only one of two parallel retries into the execution band', async () => {
+      const { ticket, other, retry } = setupTwoBlockedTickets('RUNNING_FINAL_TEST')
+
+      const [first, second] = await Promise.all([retry(ticket.id), retry(other.id)])
+
+      expect([first!.status, second!.status]).toEqual([200, 409])
+      expect((await second!.json() as { error: string }).error).toContain(
+        `${other.externalId} can’t enter execution yet because ${ticket.externalId} is still running and currently at`,
+      )
+      expect(getTicketByRef(ticket.id)?.status).toBe('RUNNING_FINAL_TEST')
+      expect(getTicketByRef(other.id)?.status).toBe('BLOCKED_ERROR')
+    })
+
+    it('refuses a beads approval while another ticket is being retried', async () => {
+      const { app, ticket, other, retry } = setupTwoBlockedTickets('CODING')
+      patchTicket(other.id, { status: 'WAITING_BEADS_APPROVAL' })
+      let approval: Response | undefined
+      vi.mocked(recoverCodingBeadWithReset).mockImplementationOnce(async () => {
+        approval = await app.request(`/api/tickets/${other.id}/approve-beads`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expectedContentSha256: '0'.repeat(64) }),
+        })
+        return { id: 'B1' } as never
+      })
+
+      expect((await retry(ticket.id)).status).toBe(200)
+      expect(approval?.status).toBe(409)
+      expect((await approval!.json() as { error: string }).error).toContain(`because ${ticket.externalId} is still running`)
+    })
+
+    it('frees the slot when a retry is refused or fails', async () => {
+      const { ticket, other, retry } = setupTwoBlockedTickets('CODING')
+      vi.mocked(recoverCodingBeadWithReset).mockResolvedValueOnce(null as never)
+      expect((await retry(ticket.id)).status).toBe(409)
+      vi.mocked(recoverCodingBeadWithReset).mockRejectedValueOnce(new Error('reset failed'))
+      expect((await retry(ticket.id)).status).toBe(409)
+      vi.mocked(sendTicketEvent).mockImplementationOnce(() => { throw new Error('dispatch failed') })
+      expect((await retry(ticket.id)).status).toBe(500)
+
+      expect((await retry(other.id)).status).toBe(200)
+      expect(getTicketByRef(other.id)?.status).toBe('CODING')
+    })
+  })
+
   afterEach(() => vi.restoreAllMocks())
 
   it('rejects an overlapping retry before it can stop the newly restarted work', async () => {

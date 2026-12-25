@@ -2,10 +2,12 @@ import { useEffect, useRef, useState, useCallback, type Dispatch, type SetStateA
 import {
   createTicketUiStateActionId,
   getTicketUiStateRevision,
+  holdTicketUiStateRevision,
+  recordSentTicketUiState,
   rememberTicketUiStateRevision,
 } from '@/lib/ticketUiStateRevision'
 import type { AutosaveStatusState } from './AutosaveStatus'
-import type { QueryClient } from '@tanstack/react-query'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import * as ticketUiStateWrites from '@/hooks/useTickets'
 import { apiTicketPath } from '@/lib/apiPaths'
 import { throwIfNotOk } from '@/lib/fetchError'
@@ -128,6 +130,7 @@ export function flushTicketUiStateSnapshot<T>(
 ): boolean {
   const expectedRevision = getTicketUiStateRevision(ticketId, scope)
   const writeGeneration = beginUiStateWrite(ticketId, scope)
+  const checkOwnWrite = recordSentTicketUiState(ticketId, scope, expectedRevision, data)
   const payload = JSON.stringify({ scope, data, expectedRevision, actionId: createTicketUiStateActionId() })
   const queryKey = ['ticket-ui-state', ticketId, scope] as const
   const sequenceMap = options.queryClient
@@ -179,12 +182,18 @@ export function flushTicketUiStateSnapshot<T>(
     }
     const result = saved as { conflict?: unknown; data?: unknown; updatedAt?: unknown; revision?: unknown; clientRevision?: unknown }
     if (typeof result.revision === 'number') rememberTicketUiStateRevision(ticketId, scope, result.revision)
+    const ownWrite = result.conflict === true ? checkOwnWrite(result) : null
+    if (ownWrite === 'behind') {
+      onFailure()
+      return
+    }
+    const isConflict = result.conflict === true && ownWrite === null
     options.queryClient.setQueryData<Record<string, unknown>>(queryKey, (current) => ({
       ...(current ?? {}),
       scope,
       ticketId,
-      exists: result.conflict === true ? result.data !== null : true,
-      data: result.conflict === true ? result.data ?? null : data,
+      exists: isConflict ? result.data !== null : true,
+      data: isConflict ? result.data ?? null : data,
       flushPending: false,
       flushFailed: false,
       updatedAt: typeof result.updatedAt === 'string' ? result.updatedAt : current?.updatedAt ?? null,
@@ -193,7 +202,7 @@ export function flushTicketUiStateSnapshot<T>(
     }))
     // An editor can still be open: a page may survive `pagehide` or a refused `beforeunload`. The answer
     // taught it the newer revision, so without this its next save would overwrite the other draft.
-    if (result.conflict === true) reportUiStateFlushError(ticketId, scope, 'A newer draft was saved in another tab.', writeGeneration, true)
+    if (isConflict) reportUiStateFlushError(ticketId, scope, 'A newer draft was saved in another tab.', writeGeneration, true)
     else reportUiStateFlushSuccess(ticketId, scope, JSON.stringify(data), writeGeneration)
   }
 
@@ -258,6 +267,37 @@ export function useApprovalDraftReset(
   }, [lastSavedSnapshotRef, restoredDraftRef, restoredSnapshotRef, ticketId])
 }
 
+/** How long a pane waits for a read of the saved draft that never answers. */
+export const UI_STATE_READ_TIMEOUT_MS = 10_000
+
+/**
+ * True while the saved draft is being read, which a restore has to wait for. A read that never
+ * answers would lock the pane, so it is cancelled: its answer can then no longer teach this tab a
+ * newer revision, and a cached draft restored without it cannot overwrite another tab's.
+ */
+export function useUiStateRead(
+  ticketId: string,
+  scope: string,
+  query: { isFetching: boolean; isPaused: boolean },
+): { isReading: boolean; timedOut: boolean } {
+  const queryClient = useQueryClient()
+  const key = uiStateWriteKey(ticketId, scope)
+  const [timedOutKey, setTimedOutKey] = useState<string | null>(null)
+  // Paused is a retry waiting for a hidden tab to be shown again: its answer is still to come.
+  const isReading = query.isFetching || query.isPaused
+
+  useEffect(() => {
+    if (!isReading) return
+    const timer = window.setTimeout(() => {
+      setTimedOutKey(key)
+      void queryClient.cancelQueries({ queryKey: ['ticket-ui-state', ticketId, scope], exact: true })
+    }, UI_STATE_READ_TIMEOUT_MS)
+    return () => window.clearTimeout(timer)
+  }, [isReading, key, queryClient, scope, ticketId])
+
+  return { isReading, timedOut: timedOutKey === key }
+}
+
 interface UseApprovalDraftRestoreOptions<TPersisted, TDocument> {
   /**
    * The document the draft belongs to. Null or undefined means it has not
@@ -282,6 +322,8 @@ interface UseApprovalDraftRestoreOptions<TPersisted, TDocument> {
   ready: boolean
   /** The persisted UI state for this pane, if the server had any. */
   persisted: TPersisted | undefined
+  /** Where `persisted` came from. A read made while an earlier view held the revision left it to this restore. */
+  persistedSource?: { ticketId: string; scope: string; revision: number | undefined }
   restoredDraftRef: RefObject<boolean>
   lastSavedSnapshotRef: RefObject<string>
   restoredSnapshotRef?: RefObject<string | null>
@@ -317,6 +359,7 @@ export function useApprovalDraftRestore<TPersisted, TDocument>({
   document,
   ready,
   persisted,
+  persistedSource,
   restoredDraftRef,
   lastSavedSnapshotRef,
   restore,
@@ -331,8 +374,10 @@ export function useApprovalDraftRestore<TPersisted, TDocument>({
   // over state that was never committed, and the baseline snapshot below would
   // be computed from it. Declared first so it commits before that effect runs.
   const restoreRef = useRef(restore)
+  const persistedSourceRef = useRef(persistedSource)
   useEffect(() => {
     restoreRef.current = restore
+    persistedSourceRef.current = persistedSource
   })
 
   const [restored, setRestored] = useState(false)
@@ -354,6 +399,9 @@ export function useApprovalDraftRestore<TPersisted, TDocument>({
     const restoredSnapshot = JSON.stringify(restoreRef.current(persisted, document))
     if (restoredSnapshotRef) restoredSnapshotRef.current = restoredSnapshot
     lastSavedSnapshotRef.current = flushState ? '' : restoredSnapshot
+    // An unconfirmed flush kept this tab's text, which may be older than the revision stored beside it.
+    const source = persistedSourceRef.current
+    if (source && !flushState) rememberTicketUiStateRevision(source.ticketId, source.scope, source.revision)
     restoredDraftRef.current = true
     setRestored(true)
   }, [document, flushState, lastSavedSnapshotRef, persisted, ready, restored, restoredDraftRef, restoredSnapshotRef, skipRestoreRef])
@@ -417,6 +465,8 @@ export function useDebouncedApprovalUiState<T>({
   const clearConflict = useCallback(() => { gateRef.current = { conflict: false, inFlight: null } }, [])
 
   useEffect(() => clearConflict(), [clearConflict, scope, ticketId])
+
+  useEffect(() => (enabled ? holdTicketUiStateRevision(ticketId, scope) : undefined), [enabled, scope, ticketId])
 
   useEffect(() => {
     lastFlushedSnapshotRef.current = null

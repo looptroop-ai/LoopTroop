@@ -222,6 +222,7 @@ export async function executeFinalTestWithRetries(
         notes: [...notes],
       })
     } catch {
+      throwIfAborted(signal)
       note = null
     }
 

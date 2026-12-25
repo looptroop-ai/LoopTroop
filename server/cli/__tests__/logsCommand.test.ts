@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EventEmitter } from 'node:events'
+import { spawn } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, type BigIntStats, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { getDaemonLogPath } from '../../lib/daemonPaths'
 
 const TAIL_CHUNK_BYTES = 64 * 1024
@@ -367,4 +368,27 @@ describe('logsCommand', () => {
     expect(await logsCommand({ follow: true, lines: 1 })).toBe(0)
     expect(stdout.text()).toBe(`tail\n${phase === 'active read' ? 'last old bytes\n' : ''}${replacement}`)
   })
+})
+
+describe('logs into a pipe', () => {
+  // `looptroop logs | head`, which used to end in an unhandled EPIPE stack trace.
+  it.runIf(process.platform !== 'win32').each([false, true])('ends quietly when the reader closes early (follow: %s)', async (follow) => {
+    const root = mkdtempSync(join(tmpdir(), 'looptroop-logs-pipe-'))
+    roots.push(root)
+    const logPath = getDaemonLogPath(root)
+    mkdirSync(dirname(logPath), { recursive: true })
+    writeFileSync(logPath, 'a line of the daemon log\n'.repeat(100_000))
+
+    const child = spawn(process.execPath, [
+      resolve('node_modules/tsx/dist/cli.mjs'), resolve('server/cli/cli.ts'),
+      'logs', '--lines', '100000', ...(follow ? ['--follow'] : []),
+    ], { env: { ...process.env, LOOPTROOP_CONFIG_DIR: root }, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stderr = ''
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
+    child.stdout.once('data', () => child.stdout.destroy())
+
+    const [code] = await once(child, 'close') as [number | null]
+    expect(stderr).toBe('')
+    expect(code).toBe(0)
+  }, 30_000)
 })

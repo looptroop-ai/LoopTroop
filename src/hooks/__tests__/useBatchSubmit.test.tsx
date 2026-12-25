@@ -3,6 +3,7 @@ import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createJsonResponse, createTestQueryClient } from '@/test/renderHelpers'
+import { rememberTicketUiStateRevision } from '@/lib/ticketUiStateRevision'
 import { useBatchSubmit } from '../useBatchSubmit'
 import type { PersistedInterviewBatch } from '@shared/interviewSession'
 
@@ -223,7 +224,7 @@ describe('useBatchSubmit draft restore', () => {
     const otherTab = { draftAnswers: { [BATCH_KEY]: { q1: 'other tab' } }, skippedQuestions: {}, selectedOptions: {}, skipReasons: {} }
 
     /** The server's compare-and-set, with the other tab's save already in it when this tab first writes. */
-    async function renderIntoConflict(ticketId: string) {
+    async function renderIntoConflict(ticketId: string, isOtherTabFirst = true) {
       const row = { data: null as unknown, revision: 0 }
       const respond = (conflict: boolean) => new Response(JSON.stringify({
         conflict, scope: SCOPE, exists: row.data !== null, data: row.data, updatedAt: null, revision: row.revision, clientRevision: row.revision,
@@ -245,7 +246,7 @@ describe('useBatchSubmit draft restore', () => {
       })
       const view = renderBatchSubmit(ticketId, queryClient)
       await waitFor(() => expect(view.result.current.autosaveState).toBe('saved'))
-      Object.assign(row, { data: otherTab, revision: 1 })
+      if (isOtherTabFirst) Object.assign(row, { data: otherTab, revision: 1 })
       return { ...view, row, posted, holdPuts: (until: Promise<void> | null) => { holdPut = until } }
     }
 
@@ -271,6 +272,20 @@ describe('useBatchSubmit draft restore', () => {
       type(view, 'mine, continued')
       await settle()
       expect(view.row.data).toEqual(otherTab)
+    })
+
+    it('is not mistaken for one when both leave events fire and the page stays open', async () => {
+      const view = await renderIntoConflict('1:T-own-leave', false)
+      type(view, 'mine')
+      act(() => {
+        window.dispatchEvent(new Event('beforeunload'))
+        window.dispatchEvent(new Event('pagehide'))
+      })
+      await settle()
+      type(view, 'mine, continued')
+      await settle()
+      expect(view.row.data).toMatchObject({ draftAnswers: { [BATCH_KEY]: { q1: 'mine, continued' } } })
+      expect(view.result.current.autosaveState).toBe('saved')
     })
 
     it('does not overwrite it on the next keystroke, and keeps the typed answer on screen', async () => {
@@ -358,6 +373,201 @@ describe('useBatchSubmit draft restore', () => {
       type(view, 'on the other ticket')
 
       await waitFor(() => expect(view.row.data).toMatchObject({ draftAnswers: { [BATCH_KEY]: { q1: 'on the other ticket' } } }))
+    })
+  })
+
+  describe('returning with a cached draft', () => {
+    const draft = (answer: string) => ({ draftAnswers: { [BATCH_KEY]: { q1: answer } }, skippedQuestions: {}, selectedOptions: {}, skipReasons: {} })
+    const settle = (ms = 450) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
+    const typeAnswer = (view: ReturnType<typeof renderBatchSubmit>, value: string) =>
+      act(() => { view.result.current.handleBatchAnswer(BATCH_KEY, 'q1', value) })
+    const answer = (view: ReturnType<typeof renderBatchSubmit>) => view.result.current.draftAnswers[BATCH_KEY]?.q1
+
+    /** The cache holds revision 1, the server revision 2 from another tab, and reads wait for `finishRead`. */
+    function returnToView(ticketId: string, cacheMeta: object = {}) {
+      const row = { data: draft('other tab') as unknown, revision: 2 }
+      let answerRead!: (response: Response | PromiseLike<Response>) => void
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        if (init?.method !== 'PUT') return new Promise<Response>((resolve) => { answerRead = resolve })
+        const body = JSON.parse(String(init.body)) as { data: unknown; expectedRevision: number }
+        const conflict = body.expectedRevision !== row.revision
+        if (!conflict) Object.assign(row, { data: body.data, revision: row.revision + 1 })
+        return Response.json({ ...makeUiStatePayload(row), conflict }, { status: conflict ? 409 : 200 })
+      })
+      queryClient.setQueryData(['ticket-ui-state', ticketId, SCOPE], {
+        ...makeUiStatePayload({ data: draft('cached'), revision: 1 }), ticketId, ...cacheMeta,
+      }, { updatedAt: 1 })
+      rememberTicketUiStateRevision(ticketId, SCOPE, 1)
+      const view = renderBatchSubmit(ticketId, queryClient)
+      return {
+        view,
+        row,
+        finishRead: () => act(async () => { answerRead(Response.json(makeUiStatePayload(row))) }),
+        failRead: () => act(async () => { answerRead(Promise.reject(new TypeError('offline'))) }),
+      }
+    }
+
+    it('shows the newer draft the read brings, and saves on top of that one', async () => {
+      const { view, row, finishRead } = returnToView('1:T-return')
+      await finishRead()
+      await waitFor(() => expect(answer(view)).toBe('other tab'))
+      typeAnswer(view, 'other tab, continued')
+      await settle()
+      expect(row).toEqual({ data: draft('other tab, continued'), revision: 3 })
+    })
+
+    it('replaces a cached draft that was already on screen', async () => {
+      const { view, row, finishRead } = returnToView('1:T-return-late')
+      await waitFor(() => expect(answer(view)).toBe('cached'))
+      await finishRead()
+      await waitFor(() => expect(answer(view)).toBe('other tab'))
+      await settle()
+      expect(row).toEqual({ data: draft('other tab'), revision: 2 })
+    })
+
+    it('reports a conflict instead of saving over the newer draft what was typed on the cached one', async () => {
+      const { view, row, finishRead } = returnToView('1:T-return-typed')
+      await waitFor(() => expect(answer(view)).toBe('cached'))
+      typeAnswer(view, 'cached, continued')
+      await finishRead()
+      await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+      await settle()
+      view.unmount()
+      await settle(20)
+      expect(row).toEqual({ data: draft('other tab'), revision: 2 })
+      expect(answer(view)).toBe('cached, continued')
+    })
+
+    it('shows the cached draft while the read hangs and after it fails, and keeps saving', async () => {
+      const { view, row, failRead } = returnToView('1:T-return-fail')
+      row.revision = 1
+      await waitFor(() => expect(answer(view)).toBe('cached'))
+      typeAnswer(view, 'typed while waiting')
+      await settle()
+      expect(row.data).toEqual(draft('typed while waiting'))
+      await failRead()
+      await settle(20)
+      expect(answer(view)).toBe('typed while waiting')
+      expect(view.result.current.autosaveState).toBe('saved')
+    })
+
+    it('does not take its own save, seen by the read first, for a newer draft', async () => {
+      const { view, row, finishRead } = returnToView('1:T-return-own')
+      row.revision = 1
+      await waitFor(() => expect(answer(view)).toBe('cached'))
+      let releasePut!: () => void
+      const server = vi.mocked(globalThis.fetch).getMockImplementation()!
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+        const response = await server(input, init)
+        if (init?.method === 'PUT') await new Promise<void>((resolve) => { releasePut = resolve })
+        return response
+      })
+      typeAnswer(view, 'mine')
+      await settle()
+      typeAnswer(view, 'mine, continued')
+      await finishRead()
+      await settle(20)
+      expect(answer(view)).toBe('mine, continued')
+      expect(view.result.current.autosaveState).not.toBe('conflict')
+      await act(async () => { releasePut() })
+      await settle()
+      expect(row.data).toEqual(draft('mine, continued'))
+      await act(async () => { releasePut() })
+    })
+
+    it.each(['flushPending', 'flushFailed'])('keeps a draft with %s over the one the read brings', async (flag) => {
+      const { view, finishRead } = returnToView(`1:T-return-${flag}`, { [flag]: true })
+      await waitFor(() => expect(answer(view)).toBe('cached'))
+      await finishRead()
+      await settle(20)
+      expect(answer(view)).toBe('cached')
+    })
+
+    it('leaves typed answers alone on a later background read', async () => {
+      const { view, row, finishRead } = returnToView('1:T-return-refetch')
+      await finishRead()
+      await waitFor(() => expect(answer(view)).toBe('other tab'))
+      typeAnswer(view, 'typed')
+      await settle()
+      expect(row.data).toEqual(draft('typed'))
+      typeAnswer(view, 'typed more')
+      act(() => { void queryClient.refetchQueries({ queryKey: ['ticket-ui-state', '1:T-return-refetch', SCOPE] }) })
+      await finishRead()
+      await settle()
+      expect(answer(view)).toBe('typed more')
+      expect(row.data).toEqual(draft('typed more'))
+    })
+
+    it.each([
+      ['what was typed stays and is not saved over it', true],
+      ['an untouched view takes it over', false],
+    ])('when a later read finds a newer draft: %s', async (_label, isTyping) => {
+      const ticketId = `1:T-later-${isTyping}`
+      const { view, row, finishRead } = returnToView(ticketId)
+      await finishRead()
+      await waitFor(() => expect(answer(view)).toBe('other tab'))
+
+      Object.assign(row, { data: draft('other tab, newer'), revision: 3 })
+      act(() => { void queryClient.refetchQueries({ queryKey: ['ticket-ui-state', ticketId, SCOPE] }) })
+      if (isTyping) typeAnswer(view, 'mine')
+      await finishRead()
+      await settle(20)
+      await settle()
+
+      expect(row).toEqual({ data: draft('other tab, newer'), revision: 3 })
+      expect(answer(view)).toBe(isTyping ? 'mine' : 'other tab, newer')
+      expect(view.result.current.autosaveState).toBe(isTyping ? 'conflict' : 'saved')
+      if (isTyping) return
+      typeAnswer(view, 'mine, on top')
+      await settle()
+      expect(row.data).toEqual(draft('mine, on top'))
+    })
+
+    describe('typing before the saved answers arrive', () => {
+      const saved = {
+        draftAnswers: { [BATCH_KEY]: { q1: 'saved one' } },
+        skippedQuestions: { [BATCH_KEY]: ['q3'] },
+        selectedOptions: { [BATCH_KEY]: { q4: ['a'] } },
+        skipReasons: { [BATCH_KEY]: { q3: 'later' } },
+      }
+
+      function openWithoutCache(ticketId: string) {
+        const setup = returnToView(ticketId)
+        setup.view.unmount()
+        queryClient.clear()
+        Object.assign(setup.row, { data: saved, revision: 1 })
+        return { ...setup, view: renderBatchSubmit(ticketId, queryClient) }
+      }
+
+      it('keeps both, and saves them together', async () => {
+        const { view, row, finishRead } = openWithoutCache('1:T-early-merge')
+        act(() => {
+          view.result.current.handleBatchAnswer(BATCH_KEY, 'q2', 'typed two')
+          view.result.current.handleSkipQuestion(BATCH_KEY, 'q5')
+          view.result.current.handleOptionToggle(BATCH_KEY, 'q6', 'b', true)
+        })
+        await finishRead()
+        await waitFor(() => expect(view.result.current.draftAnswers[BATCH_KEY]).toHaveProperty('q1'))
+        await settle()
+        expect(row.data).toEqual({
+          draftAnswers: { [BATCH_KEY]: { q1: 'saved one', q2: 'typed two', q5: '' } },
+          skippedQuestions: { [BATCH_KEY]: ['q3', 'q5'] },
+          selectedOptions: { [BATCH_KEY]: { q4: ['a'], q6: ['b'] } },
+          skipReasons: { [BATCH_KEY]: { q3: 'later' } },
+        })
+      })
+
+      it('does not save over a stored answer the question did not show yet', async () => {
+        const { view, row, finishRead } = openWithoutCache('1:T-early-same')
+        typeAnswer(view, 'typed one')
+        await finishRead()
+        await waitFor(() => expect(view.result.current.autosaveState).toBe('conflict'))
+        await settle()
+        expect(answer(view)).toBe('typed one')
+        expect(view.result.current.skippedQuestions[BATCH_KEY]).toEqual(new Set(['q3']))
+        expect(view.result.current.autosaveState).toBe('conflict')
+        expect(row).toEqual({ data: saved, revision: 1 })
+      })
     })
   })
 

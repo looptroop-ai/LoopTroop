@@ -25,7 +25,7 @@ import {
 import { clearContextCache } from '../../opencode/contextBuilder'
 import { getErrorMessage } from '@shared/typeGuards'
 
-import { adapter, phaseIntermediate } from './state'
+import { adapter, phaseIntermediate, throwIfRuntimeStopping } from './state'
 import {
   emitPhaseLog,
   emitAiDetail,
@@ -867,6 +867,7 @@ export async function handlePrdRefine(
     resolveCouncilMembers(context).members.find((member) => member.modelId === winnerDraft.memberId)?.variant,
     )
   } catch (error) {
+    throwIfRuntimeStopping(ticketId)
     const rawAttempts = getRawAttemptsFromRefinementError(error)
     if (rawAttempts.length > 0) {
       insertPhaseArtifact(ticketId, {

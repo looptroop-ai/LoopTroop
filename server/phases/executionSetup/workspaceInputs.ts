@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync } from 'nod
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { runGitSync } from '../../git/runCommand'
 import { literalPathspec } from '../../git/pathspecs'
+import { parseGitPathListZ, parseGitStatusPorcelainZ } from '../../git/statusPorcelain'
 import { normalizeRepoScopedPath } from '../../git/repoScopedPath'
 import type { ExecutionSetupWorkspaceInputPayload } from '../../structuredOutput/types'
 import { escapesRoot, resolveContainedPath } from '../../lib/containedPath'
@@ -72,11 +73,63 @@ function isTracked(projectRoot: string, path: string): boolean {
   return runGit(projectRoot, ['ls-files', '--error-unmatch', '--', literalPathspec(path)]).status === 0
 }
 
-function inspectEligiblePath(input: {
+type EligibilityCheck = (file: string) => boolean
+
+function ancestorsOf(path: string): string[] {
+  const parts = path.split('/')
+  return parts.slice(1).map((_, index) => parts.slice(0, index + 1).join('/'))
+}
+
+/**
+ * Decides which files under one approved input may be copied: untracked in both
+ * checkouts and in the approved source state.
+ *
+ * Reads each checkout once. Asking git about every file took several processes
+ * per file, which froze the server for close to a minute on a 1,000 file folder.
+ * A file the listings do not settle is still asked about on its own.
+ */
+function createEligibilityCheck(input: {
   projectRoot: string
   worktreePath: string
   path: string
   sourceStatus: ExecutionSetupWorkspaceInputPayload['sourceStatus']
+}): EligibilityCheck {
+  const listTracked = (root: string): Set<string> | null => {
+    const result = runGitSync(root, ['ls-files', '-z', '--', literalPathspec(input.path)], { trimOutput: false })
+    // A path that is a directory in the index counts as tracked too.
+    return result.ok
+      ? new Set(parseGitPathListZ(result.stdout).flatMap((path) => [path, ...ancestorsOf(path)]))
+      : null
+  }
+  const trackedByRoot = new Map([input.projectRoot, input.worktreePath].map((root) => [root, listTracked(root)]))
+  const status = runGitSync(input.projectRoot, [
+    'status', '--porcelain=v1', '-z', '--ignored=matching', '--untracked-files=all', '--', literalPathspec(input.path),
+  ], { trimOutput: false })
+  const states = new Map((status.ok ? parseGitStatusPorcelainZ(status.stdout) : [])
+    .map((record) => [record.path, `${record.indexStatus}${record.worktreeStatus}`]))
+
+  return (file) => {
+    // Git composes a decomposed macOS name in arguments, but these lists hold the composed one.
+    const listed = file === file.normalize('NFC')
+    const tracked = (root: string) => {
+      const paths = listed ? trackedByRoot.get(root) : null
+      return paths ? paths.has(file) : isTracked(root, file)
+    }
+    if (tracked(input.projectRoot) || tracked(input.worktreePath)) return false
+    if (listed) {
+      if (states.get(file) === '??') return input.sourceStatus === 'untracked'
+      if (states.get(file) === '!!' || ancestorsOf(file).some((parent) => states.get(`${parent}/`) === '!!')) {
+        return input.sourceStatus === 'ignored'
+      }
+    }
+    return sourceStatusMatches(input.projectRoot, file, input.sourceStatus)
+  }
+}
+
+function inspectEligiblePath(input: {
+  projectRoot: string
+  path: string
+  isEligible: EligibilityCheck
 }): { fileCount: number; totalBytes: number } {
   const sourcePath = resolve(input.projectRoot, input.path)
   assertResolvedWithin(input.projectRoot, sourcePath, input.path)
@@ -94,14 +147,7 @@ function inspectEligiblePath(input: {
       { fileCount: 0, totalBytes: 0 },
     )
   }
-  if (
-    !stat.isFile()
-    || isTracked(input.projectRoot, input.path)
-    || isTracked(input.worktreePath, input.path)
-    || !sourceStatusMatches(input.projectRoot, input.path, input.sourceStatus)
-  ) {
-    return { fileCount: 0, totalBytes: 0 }
-  }
+  if (!stat.isFile() || !input.isEligible(input.path)) return { fileCount: 0, totalBytes: 0 }
   return { fileCount: 1, totalBytes: stat.size }
 }
 
@@ -137,9 +183,8 @@ export function validateExecutionSetupWorkspaceInputs(input: {
   return validated.map((entry) => {
     const totals = inspectEligiblePath({
       projectRoot: input.projectRoot,
-      worktreePath: input.worktreePath,
       path: entry.path,
-      sourceStatus: entry.sourceStatus,
+      isEligible: createEligibilityCheck({ ...entry, projectRoot: input.projectRoot, worktreePath: input.worktreePath }),
     })
     return {
       ...entry,
@@ -154,6 +199,7 @@ function copyEligiblePath(input: {
   worktreePath: string
   path: string
   sourceStatus: ExecutionSetupWorkspaceInputPayload['sourceStatus']
+  isEligible: EligibilityCheck
 }): number {
   const sourcePath = resolve(input.projectRoot, input.path)
   const destinationPath = resolve(input.worktreePath, input.path)
@@ -177,8 +223,7 @@ function copyEligiblePath(input: {
   }
 
   if (!stat.isFile()) return 0
-  if (isTracked(input.projectRoot, input.path) || isTracked(input.worktreePath, input.path)) return 0
-  if (!sourceStatusMatches(input.projectRoot, input.path, input.sourceStatus)) return 0
+  if (!input.isEligible(input.path)) return 0
   assertResolvedWithin(input.worktreePath, destinationPath, input.path)
   mkdirSync(dirname(destinationPath), { recursive: true })
   assertResolvedWithin(input.projectRoot, sourcePath, input.path)
@@ -218,6 +263,7 @@ export function materializeExecutionSetupWorkspaceInputs(input: {
       worktreePath: input.worktreePath,
       path: entry.path,
       sourceStatus: entry.sourceStatus,
+      isEligible: createEligibilityCheck({ ...entry, projectRoot: input.projectRoot, worktreePath: input.worktreePath }),
     })
     if (copied > 0 || entry.kind === 'directory') copiedPaths.push(entry.path)
   }

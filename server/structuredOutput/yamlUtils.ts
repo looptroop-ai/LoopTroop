@@ -1,7 +1,7 @@
 import * as jsYaml from 'js-yaml'
 import { createHash } from 'node:crypto'
 import type { PromptPart } from '../opencode/types'
-import { isBlockScalarHeaderLine, MAPPING_BLOCK_SCALAR_HEADER, repairYamlDoubleQuotedInvalidEscapes, repairYamlDoubleQuotedScalarInnerQuotes, repairYamlDuplicateKeys, repairYamlFreeTextScalars, repairYamlIndentation, repairYamlInlineKeys, repairYamlInlineSequenceParents, repairYamlListDashSpace, repairYamlMappingKeyColonSpace, repairYamlNestedMappingChildren, repairYamlPlainScalarColons, repairYamlQuotedScalarFragments, repairYamlReservedIndicatorScalars, repairYamlSequenceEntryIndent, repairYamlSequenceItemPrimaryKeys, repairYamlTypeUnionScalars, repairYamlUnclosedQuotes, repairYamlWrappedPlainListScalars, stripCodeFences, type YamlSequenceItemPrimaryKeyOptions, type YamlSequenceItemPrimaryKeyRepair } from '@shared/yamlRepair'
+import { isBlockScalarHeaderLine, MAPPING_BLOCK_SCALAR_HEADER, matchCodeFenceBodies, repairYamlDoubleQuotedInvalidEscapes, repairYamlDoubleQuotedScalarInnerQuotes, repairYamlDuplicateKeys, repairYamlFreeTextScalars, repairYamlIndentation, repairYamlInlineKeys, repairYamlInlineSequenceParents, repairYamlListDashSpace, repairYamlMappingKeyColonSpace, repairYamlNestedMappingChildren, repairYamlPlainScalarColons, repairYamlQuotedScalarFragments, repairYamlReservedIndicatorScalars, repairYamlSequenceEntryIndent, repairYamlSequenceItemPrimaryKeys, repairYamlTypeUnionScalars, repairYamlUnclosedQuotes, repairYamlWrappedPlainListScalars, stripCodeFences, type YamlSequenceItemPrimaryKeyOptions, type YamlSequenceItemPrimaryKeyRepair } from '@shared/yamlRepair'
 import { isRecord } from '@shared/typeGuards'
 import { stripTranscriptPrefixes as stripSharedTranscriptPrefixes } from '@shared/transcriptPrefix'
 import { cacheParse, getCachedParse } from './parseCache'
@@ -47,25 +47,17 @@ export function collectStructuredCandidates(
 
   // Rescanning identical text could only find candidates `seen` already holds.
   for (const source of stripped === raw ? [raw] : [raw, stripped]) {
-    // addCandidate trims, so the pattern does not: `\s*` around the lazy group is cubic on blank runs.
-    // A fence closed on its own line, no deeper than it opened, goes first: the lazy pattern ends at the first
-    // code block nested in a value and cuts the document there.
-    for (const pattern of [
-      /(?<![^\n])([ \t]*)```(?:yaml|yml|jsonl|json)?[ \t]*\r?\n((?:(?!\1```)[^\n]*\n)*)\1```[ \t]*(?=\r?\n|$)|```(?:yaml|yml|jsonl|json)?([\s\S]*?)```/gi,
-      /```(?:yaml|yml|jsonl|json)?()()([\s\S]*?)```/gi,
-    ]) {
-      for (const match of source.matchAll(pattern)) {
-        const body = match[2] || match[3] || ''
-        addCandidate(candidates, seen, stripTranscriptPrefixes(body))
-        addCandidate(candidates, seen, body)
-      }
+    for (const body of matchCodeFenceBodies(source)) {
+      // Verbatim first: `[error] refused` inside a value is the author's text, not a speaker prefix.
+      addCandidate(candidates, seen, body)
+      addCandidate(candidates, seen, stripTranscriptPrefixes(body))
     }
 
     for (const tag of options?.tags ?? []) {
       const tagPattern = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'gi')
       for (const match of source.matchAll(tagPattern)) {
-        addCandidate(candidates, seen, stripTranscriptPrefixes(match[1] ?? ''))
         addCandidate(candidates, seen, match[1] ?? '')
+        addCandidate(candidates, seen, stripTranscriptPrefixes(match[1] ?? ''))
       }
     }
 
@@ -630,14 +622,17 @@ function foldMultilineQuotedScalars(content: string): string {
     const match = line.match(/^(\s*(?:-\s+|[A-Za-z_][\w-]*\s*:\s+|-\s+[A-Za-z_][\w-]*\s*:\s+))(["'].*)$/)
     let folded: string | null = null
     if (match) {
+      const siblingIndent = match[1]!.match(/^\s*(?:-\s+(?=[A-Za-z_]))?/)![0].length
       const closing = match[2]![0] === '"' ? /^(?:[^"\\]|\\.|\\$)*"/ : /^(?:[^']|'')*'(?!')/
       if (!closing.test(match[2]!.slice(1))) {
         for (let end = index + 1; end < lines.length; end += 1) {
           const next = lines[end]!
           const trimmed = next.trim()
           if (!trimmed) continue
-          // Deeper prose only: a line shaped like YAML may follow an unclosed quote.
-          if (next.length - next.trimStart().length <= indent || /^(?:-\s|[A-Za-z_][\w-]*\s*:(?:\s|$))/.test(trimmed)) break
+          const nextIndent = next.length - next.trimStart().length
+          if (nextIndent <= indent) break
+          // A line shaped like YAML may follow an unclosed quote, unless it is too deep to be a sibling.
+          if (nextIndent <= siblingIndent && /^(?:-\s|[A-Za-z_][\w-]*\s*:(?:\s|$))/.test(trimmed)) break
           const closed = next.match(closing)?.[0]
           if (closed === undefined) continue
           const rest = next.slice(closed.length)
@@ -699,7 +694,7 @@ function applyInlineRepairPipeline(candidate: string, options?: ParseYamlOrJsonC
 // The test suite hashes the complete yamlRepair/yamlUtils sources after
 // normalising this literal. Keeping only the resulting marker at runtime
 // makes cache invalidation work in bundled builds without reading source files.
-export const REPAIR_PIPELINE_VERSION = '35f3e38361e90bcb5e7fb9203210ab1023fe737a5180dcc24f057426497eae9c'
+export const REPAIR_PIPELINE_VERSION = '6a5b390805c8cb2f5ed1e862eae084e4872faca5c95e54b3bcd37b2db61ddf88'
 
 /** Parse or reuse a candidate while preserving per-call repairs and mutable result ownership. */
 export function parseYamlOrJsonCandidate(
@@ -1377,13 +1372,23 @@ export function unwrapExplicitWrapperRecord(
 }
 
 export function toStringArray(value: unknown): string[] {
+  const dumpUnfolded = (entry: object): string => (
+    jsYaml.dump(entry, { lineWidth: -1, noRefs: true }) as string
+  ).trim()
   const normalizeEntry = (entry: unknown): string => {
     if (entry instanceof Date) return entry.toISOString()
     if (typeof entry === 'string') return entry.trim()
     if (entry === null || entry === undefined) return ''
-    if (typeof entry === 'object') {
-      return (jsYaml.dump(entry, { lineWidth: 120, noRefs: true }) as string).trim()
+    if (isRecord(entry)) {
+      // YAML read `- Conflict: keep the old value` as a mapping. Give back the sentence:
+      // a dump would add quotes, or `>-` and line breaks to a long one.
+      return Object.entries(entry).map(([key, value]) => (
+        typeof value === 'object' && value !== null
+          ? dumpUnfolded({ [key]: value })
+          : `${key}: ${value ?? ''}`.trim()
+      )).join('\n')
     }
+    if (typeof entry === 'object') return dumpUnfolded(entry)
     return String(entry).trim()
   }
 
@@ -1396,9 +1401,13 @@ export function toStringArray(value: unknown): string[] {
     const trimmed = value.trim()
     if (!trimmed) return []
     if (trimmed.includes('\n')) {
-      return trimmed
-        .split('\n')
-        .map((line) => line.trim().replace(/^(?:(?:[-*]|\d+[.)])(?:\s+|$))+/, ''))
+      const lines = trimmed.split('\n').map((line) => line.trim()).filter(Boolean)
+      // `1.foo` is a marker only when the lines count up from 1; alone it may be text, as may `1.x` and `2.x`.
+      const numbered = lines.every((line, index) => (
+        /^(\d+)(?:[.)]\s|\)[a-z]|\.(?!x\b)[a-z])/i.exec(line)?.[1] === String(index + 1)
+      ))
+      return lines
+        .map((line) => (numbered ? line.replace(/^\d+[.)]\s*/, '') : line).replace(/^(?:(?:[-*]|\d+[.)])(?:\s+|$))+/, ''))
         .filter(Boolean)
     }
     return [trimmed]

@@ -1,4 +1,4 @@
-import type { ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FORCE_KILL_DELAY_MS } from '../constants'
 
@@ -34,7 +34,7 @@ describe.runIf(process.platform === 'linux')('terminateProcessTreeWithEscalation
     readdirSyncMock.mockReset()
     processKill = vi.spyOn(process, 'kill').mockImplementation(() => undefined as never)
 
-    vi.doMock('../processIdentity', () => ({ readProcessStartToken: readProcessStartTokenMock }))
+    vi.doMock('../processIdentity', () => ({ groupHasOnlyZombies: () => false, readProcessStartToken: readProcessStartTokenMock }))
     vi.doMock('node:fs', async () => {
       const actual = await vi.importActual<typeof import('node:fs')>('node:fs')
       return { ...actual, readFileSync: readFileSyncMock, readdirSync: readdirSyncMock }
@@ -224,5 +224,36 @@ describe.runIf(process.platform === 'linux')('terminateProcessTreeWithEscalation
 
     await vi.advanceTimersByTimeAsync(FORCE_KILL_DELAY_MS)
     expect(directKill).toHaveBeenCalledWith('SIGKILL')
+  })
+})
+
+describe.runIf(process.platform === 'linux')('a group left with only unreaped members', () => {
+  // As in a container whose PID 1 does not reap: the parent of the short `sleep`
+  // leaves the group and never collects it.
+  it('no longer counts as running', async () => {
+    const { captureProcessGroup, hasCapturedProcessGroupMember } = await import('../processTree')
+    const { readProcessStartToken } = await import('../processIdentity')
+    const { isProcessGroupAlive } = await import('../../cli/processControl')
+    const leader = spawn('sh', ['-c', '(sleep 2 & exec setsid sleep 60) & echo $!; exec sleep 1'], {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const pid = leader.pid!
+    const exited = new Promise((resolve) => { leader.once('exit', resolve) })
+    const parent = Number(await new Promise((resolve) => { leader.stdout.once('data', resolve) }))
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const snapshot = captureProcessGroup(pid, 'linux', readProcessStartToken(pid)!)!
+      await exited
+      expect(isProcessGroupAlive(pid)).toBe(true)
+      expect(hasCapturedProcessGroupMember(snapshot)).toBe(true)
+
+      await vi.waitFor(() => { expect(isProcessGroupAlive(pid)).toBe(false) }, { timeout: 5_000, interval: 50 })
+      expect(hasCapturedProcessGroupMember(snapshot)).toBe(false)
+      // The kernel still finds the group, which is what used to keep the shutdown waiting.
+      expect(() => process.kill(-pid, 0)).not.toThrow()
+    } finally {
+      try { process.kill(parent, 'SIGKILL') } catch { /* already gone */ }
+    }
   })
 })

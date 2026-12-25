@@ -2,11 +2,13 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BeadDiffViewer } from '../BeadDiffViewer'
+import { DiffFileList } from '../artifactViewers/beadDiffViews'
 import {
   computeLineNumbersWithWordDiff,
   groupFileDiffsByPath,
   parseBeadCommitsDiffContent,
   parseDiffStats,
+  parseFileDiffs,
   serializeBeadCommitsDiffContent,
 } from '../diffUtils'
 import * as diffUtils from '../diffUtils'
@@ -64,6 +66,43 @@ describe('parseDiffStats', () => {
     expect(stats.files).toBe(2)
     expect(stats.additions).toBe(2)
     expect(stats.deletions).toBe(2)
+  })
+
+  it('counts and numbers changed lines whose own text starts with -- or ++', () => {
+    const diff = [
+      'diff --git a/schema.sql b/schema.sql',
+      'new file mode 100644',
+      '--- a/schema.sql',
+      '+++ b/schema.sql',
+      '@@ -10,3 +10,3 @@',
+      '--- old comment',
+      '+++ new comment',
+      ' select 1;',
+      '-last',
+      '\\ No newline at end of file',
+      '+end',
+      '\\ No newline at end of file',
+    ].join('\n')
+
+    expect(parseDiffStats(diff)).toEqual({ files: 1, additions: 2, deletions: 2 })
+    const [file] = parseFileDiffs(diff)
+    expect(file).toMatchObject({ additions: 2, deletions: 2 })
+    const numbered = computeLineNumbersWithWordDiff(file!.lines)
+    expect(numbered.slice(1).map(({ oldNum, newNum }) => [oldNum, newNum])).toEqual([
+      [null, null],
+      [null, null],
+      [null, null],
+      [null, null],
+      [10, null],
+      [null, 10],
+      [11, 11],
+      [12, null],
+      [null, null],
+      [null, 12],
+      [null, null],
+    ])
+    expect(numbered[5]!.wordDiffSegments).toBeDefined()
+    expect(numbered[8]!.wordDiffSegments).toBeDefined()
   })
 
   it('returns zeros for empty diff', () => {
@@ -257,5 +296,32 @@ describe('BeadDiffViewer', () => {
     rerender(view())
     expect(diffLines).not.toHaveBeenCalled()
     diffLines.mockRestore()
+  })
+})
+
+describe('a deleted line that starts with --', () => {
+  const diff = [
+    'diff --git a/schema.sql b/schema.sql',
+    '--- a/schema.sql',
+    '+++ b/schema.sql',
+    '@@ -1 +1 @@',
+    '--- old comment',
+    '+-- new comment',
+  ].join('\n')
+
+  it('is a removed line in the bead diff, not a file header', async () => {
+    fetchSpy.mockResolvedValue(new Response(JSON.stringify({ diff, captured: true }), { status: 200 }))
+    const { container } = renderBeadDiffViewer()
+    fireEvent.click(await screen.findByRole('button', { name: /schema\.sql/ }))
+    const rows = [...container.querySelectorAll('span.grid')]
+    expect(rows.find((row) => row.textContent?.includes('--- old comment'))?.className).toContain('text-red-700')
+    expect(rows.find((row) => row.textContent?.includes('--- a/schema.sql'))?.className).not.toContain('text-red-700')
+  })
+
+  it('is shown in the net diff, which hides the file header', () => {
+    const { container } = render(<DiffFileList diff={diff} />)
+    fireEvent.click(screen.getByRole('button', { name: /schema\.sql/ }))
+    expect(container.textContent).toContain('--- old comment')
+    expect(container.textContent).not.toContain('--- a/schema.sql')
   })
 })

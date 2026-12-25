@@ -719,7 +719,7 @@ export function PhaseLogPanel({
             ) : null}
             {historicalLogs.isFetchingOlder ? <LoadingRemainingLogsLine /> : null}
             {hasLogs ? (
-              shouldVirtualize && scrollParent ? (
+              shouldVirtualize ? scrollParent && (
                 <Virtuoso
                   data={virtualItems}
                   computeItemKey={(_, item) => item.key}

@@ -11,15 +11,19 @@ export function parseDiffStats(diff: string): DiffStats {
   let files = 0
   let additions = 0
   let deletions = 0
+  let inHunk = false
   for (const line of diff.split('\n')) {
-    if (line.startsWith('diff --git')) files++
-    else if (line.startsWith('+') && !line.startsWith('+++')) additions++
-    else if (line.startsWith('-') && !line.startsWith('---')) deletions++
+    if (line.startsWith('diff --git')) {
+      files++
+      inHunk = false
+    } else if (line.startsWith('@@')) inHunk = true
+    else if (isAdditionLine(line, inHunk)) additions++
+    else if (isRemovalLine(line, inHunk)) deletions++
   }
   return { files, additions, deletions }
 }
 
-interface DiffLineInfo {
+export interface DiffLineInfo {
   text: string
   oldNum: number | null
   newNum: number | null
@@ -212,12 +216,18 @@ export function sortBeadCommitsByPriority(beads: BeadCommitDiffEntry[]): BeadCom
     .map(({ bead }) => bead)
 }
 
-function isAdditionLine(line: string): boolean {
-  return line.startsWith('+') && !line.startsWith('+++')
+// `---` and `+++` name the files only before the first hunk. Inside one they are
+// changed lines whose own text starts with `--` or `++`, such as a SQL comment.
+function isAdditionLine(line: string, inHunk: boolean): boolean {
+  return line.startsWith('+') && (inHunk || !line.startsWith('+++'))
 }
 
-function isRemovalLine(line: string): boolean {
-  return line.startsWith('-') && !line.startsWith('---')
+function isRemovalLine(line: string, inHunk: boolean): boolean {
+  return line.startsWith('-') && (inHunk || !line.startsWith('---'))
+}
+
+export function isFileHeaderLine({ text, oldNum, newNum }: DiffLineInfo): boolean {
+  return oldNum === null && newNum === null && (text.startsWith('---') || text.startsWith('+++'))
 }
 
 function hasChangedSegments(segments: TextDiffSegment[]): boolean {
@@ -251,18 +261,17 @@ function parseHunkHeader(line: string): { oldStart: number; newStart: number } |
 function computeLineNumbers(lines: string[]): DiffLineInfo[] {
   let oldNum = 0
   let newNum = 0
+  let inHunk = false
   return lines.map((line) => {
-    if (line.startsWith('diff --git') || line.startsWith('---') || line.startsWith('+++') || line.startsWith('index ')) {
+    const hunk = parseHunkHeader(line)
+    if (hunk) {
+      oldNum = hunk.oldStart
+      newNum = hunk.newStart
+      inHunk = true
       return { text: line, oldNum: null, newNum: null }
     }
-    if (line.startsWith('@@')) {
-      const hunk = parseHunkHeader(line)
-      if (hunk) {
-        oldNum = hunk.oldStart
-        newNum = hunk.newStart
-      }
-      return { text: line, oldNum: null, newNum: null }
-    }
+    // File headers, and `\ No newline at end of file`, are lines of neither file.
+    if (!inHunk || line.startsWith('\\')) return { text: line, oldNum: null, newNum: null }
     if (line.startsWith('+')) {
       const info: DiffLineInfo = { text: line, oldNum: null, newNum: newNum }
       newNum++
@@ -297,7 +306,7 @@ export function computeLineNumbersWithWordDiff(lines: string[]): HighlightedDiff
       const currentLine = numbered[index]?.text ?? ''
       if (currentLine.startsWith('@@') || currentLine.startsWith('diff --git')) break
 
-      if (!isRemovalLine(currentLine) && !isAdditionLine(currentLine)) {
+      if (!isRemovalLine(currentLine, true) && !isAdditionLine(currentLine, true)) {
         index += 1
         continue
       }
@@ -307,12 +316,16 @@ export function computeLineNumbersWithWordDiff(lines: string[]): HighlightedDiff
 
       while (index < numbered.length) {
         const line = numbered[index]?.text ?? ''
-        if (isRemovalLine(line)) {
+        if (line.startsWith('\\')) {
+          index += 1
+          continue
+        }
+        if (isRemovalLine(line, true)) {
           removedIndices.push(index)
           index += 1
           continue
         }
-        if (isAdditionLine(line)) {
+        if (isAdditionLine(line, true)) {
           addedIndices.push(index)
           index += 1
           continue
@@ -333,15 +346,18 @@ export function computeLineNumbersWithWordDiff(lines: string[]): HighlightedDiff
 export function parseFileDiffs(diff: string): FileDiff[] {
   const result: FileDiff[] = []
   let current: FileDiff | null = null
+  let inHunk = false
 
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git')) {
+      inHunk = false
       current = { filename: parseDiffHeaderFilename(line), additions: 0, deletions: 0, lines: [line] }
       result.push(current)
     } else if (current) {
       current.lines.push(line)
-      if (line.startsWith('+') && !line.startsWith('+++')) current.additions++
-      else if (line.startsWith('-') && !line.startsWith('---')) current.deletions++
+      if (line.startsWith('@@')) inHunk = true
+      else if (isAdditionLine(line, inHunk)) current.additions++
+      else if (isRemovalLine(line, inHunk)) current.deletions++
     }
   }
 

@@ -259,16 +259,9 @@ export const defaultTermination: ProcessTermination = {
         // a detached group was captured, require its own absence; otherwise
         // there is no evidence that surviving descendants are not still ours.
         if (captured !== undefined) {
-          try {
-            process.kill(-captured.groupId, 0)
-            return false
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-              capturedGroups.delete(key)
-              return true
-            }
-            return false
-          }
+          if (isProcessGroupAlive(captured.groupId)) return false
+          capturedGroups.delete(key)
+          return true
         }
         return false
       }

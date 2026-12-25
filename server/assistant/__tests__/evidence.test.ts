@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_VERSION } from '../../lib/appVersion'
@@ -17,12 +17,13 @@ const mocks = vi.hoisted(() => ({
   listPhaseAttempts: vi.fn(),
   queryLogPage: vi.fn(),
   opendir: vi.fn(),
+  readdir: vi.fn(),
   runGit: vi.fn(),
 }))
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...actual, opendir: mocks.opendir }
+  return { ...actual, opendir: mocks.opendir, readdir: mocks.readdir }
 })
 
 vi.mock('../../storage/ticketQueries', () => ({
@@ -137,6 +138,7 @@ beforeEach(async () => {
   const actualFsPromises = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   const originalOpendir = actualFsPromises.opendir.bind(actualFsPromises)
   mocks.opendir.mockImplementation((...args: Parameters<typeof actualFsPromises.opendir>) => originalOpendir(...args))
+  mocks.readdir.mockImplementation(actualFsPromises.readdir)
   ticketMap = new Map()
   contextMap = new Map()
   mocks.getTicketByRef.mockImplementation((id: string) => ticketMap.get(id))
@@ -713,6 +715,42 @@ describe('assistant evidence workspace', () => {
     expect(mocks.queryLogPage).toHaveBeenCalledTimes(pages * 2)
     expect(existsSync(join(cwd, 'evidence/projects/7/source/source.ts'))).toBe(false)
     expect(await readFile(join(cwd, 'evidence/projects/7/source/other.ts'), 'utf8')).toBe('selected second')
+  })
+
+  it('does not reuse cached evidence when a directory is swapped while it is being fingerprinted', async () => {
+    const { cwd, projectRoot, root } = await fixture()
+    const ticket = makeTicket('7:SWAP-CACHE', 7)
+    attachTicket(ticket, projectRoot)
+    const swapped = join(projectRoot, 'swapped')
+    const replacement = join(root, 'replacement')
+    await Promise.all([mkdir(swapped), mkdir(replacement), writeFile(join(projectRoot, 'source.ts'), 'source')])
+    const paths = {
+      executionLogPath: join(root, 'normal.jsonl'), debugLogPath: join(root, 'debug.jsonl'),
+      aiLogPath: join(root, 'ai.jsonl'), beadsPath: join(root, 'beads.jsonl'),
+    }
+    mocks.getTicketPaths.mockReturnValue(paths)
+    await Promise.all(Object.values(paths).map(path => writeFile(path, '')))
+    const scope = { ticketId: ticket.id }
+    await prepareAssistantEvidence(scope, cwd)
+    const pages = mocks.queryLogPage.mock.calls.length
+    await prepareAssistantEvidence(scope, cwd)
+    expect(mocks.queryLogPage).toHaveBeenCalledTimes(pages)
+
+    // Swapped after its entry was recorded, so the fingerprint alone still matches the cached one.
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    let done = false
+    mocks.readdir.mockImplementation(async (...args: Parameters<typeof actual.readdir>) => {
+      const entries = await actual.readdir(...args)
+      if (!done && String(args[0]) === swapped) {
+        done = true
+        await rename(swapped, join(root, 'moved-away'))
+        await rename(replacement, swapped)
+      }
+      return entries
+    })
+    await prepareAssistantEvidence(scope, cwd)
+    expect(done).toBe(true)
+    expect(mocks.queryLogPage.mock.calls.length).toBeGreaterThan(pages)
   })
 
   it('invalidates cached evidence when workflow artifacts change', async () => {

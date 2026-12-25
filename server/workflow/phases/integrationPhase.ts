@@ -8,6 +8,7 @@ import {
   restoreTrackedFinalTestLocalFilesAsync,
 } from '../../phases/finalTest/fileEffectsAudit'
 import { emitPhaseLog } from './helpers'
+import { throwIfRuntimeStopping } from './state'
 import { handleMockExecutionUnsupported } from './executionPhase'
 import { withCommandLoggingAsync } from '../../log/commandLogger'
 import { CancelledError } from '../../council/types'
@@ -198,6 +199,7 @@ export async function handleIntegration(
       'Remote ticket branch update deferred until draft PR creation.', { source: 'system', audience: 'all' })
   }
 
+  throwIfRuntimeStopping(ticketId)
   const report = {
     status: squash.success ? 'passed' : 'failed',
     completedAt: new Date().toISOString(),

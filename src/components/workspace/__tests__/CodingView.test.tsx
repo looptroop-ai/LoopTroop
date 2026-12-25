@@ -67,6 +67,7 @@ vi.mock('../VerificationSummaryPanel', () => ({
 }))
 
 import { CodingView } from '../CodingView'
+import * as logFormat from '../logFormat'
 
 type CodingTestOverrides = Omit<Partial<Ticket>, 'runtime'> & {
   runtime?: Omit<Partial<Ticket['runtime']>, 'beads'> & { beads?: RuntimeBeadInput[] }
@@ -179,6 +180,32 @@ afterEach(() => {
 })
 
 describe('CodingView', () => {
+  it('reads the beads again when you come back after they changed', async () => {
+    const beads = [{ id: 'bead-1', title: 'Dated bead', status: 'in_progress', iteration: 1, startedAt: '2026-05-28T10:00:00.000Z' }]
+    fetchSpy.mockImplementation((input: RequestInfo | URL) => Promise.resolve(
+      new Response(JSON.stringify(String(input).endsWith('/beads') ? beads : []), { status: 200 }),
+    ))
+    const ticket = makeTicket({ status: 'CODING' })
+    ticket.runtime = { ...ticket.runtime, totalBeads: 1 }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = () => render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider><CodingView ticket={ticket} /></TooltipProvider>
+      </QueryClientProvider>,
+    )
+    const { unmount } = view()
+    await screen.findByRole('button', { name: /Dated bead/ })
+    unmount()
+
+    // What a finished bead does while another view is open.
+    Object.assign(beads[0]!, { status: 'done', completedAt: '2026-05-28T10:05:00.000Z' })
+    await qc.invalidateQueries({ queryKey: ['ticket-beads', ticket.id] })
+
+    view()
+    fireEvent.click(await screen.findByRole('button', { name: /Dated bead/ }))
+    expect(await screen.findByText('Implementation Time')).toBeInTheDocument()
+  })
+
   it('waits for phase history before showing version-scoped logs', () => {
     mockUseTicketPhaseAttempts.mockReturnValue({ data: undefined, isPending: true })
 
@@ -267,6 +294,42 @@ describe('CodingView', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Second bead/ })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: /First bead/ }))
     await waitFor(() => expect(firstBeadRetries()).toBe(2))
+  })
+
+  it('virtualizes a large bead log, and again after switching bead', () => {
+    const logs: LogEntry[] = ['bead-1', 'bead-2'].flatMap((beadId) => Array.from({ length: 250 }, (_, index) => ({
+      id: `${beadId}-${index}`,
+      entryId: `${beadId}-${index}`,
+      line: `[MODEL] Bulk row ${index}`,
+      source: 'model:openai/gpt-5.4',
+      status: 'CODING',
+      audience: 'ai',
+      kind: 'text',
+      beadId,
+      streaming: false,
+      op: 'append',
+      timestamp: new Date(Date.UTC(2026, 4, 28, 10, 0, index)).toISOString(),
+    } as LogEntry)))
+    vi.mocked(useLogs).mockReturnValue(makeLogContext({ getLogsForPhase: () => logs, getAllLogs: () => logs }))
+    const formatTimestamp = vi.spyOn(logFormat, 'formatTimestamp')
+    renderCoding({
+      runtime: {
+        beads: [
+          { id: 'bead-1', title: 'First bead', status: 'in_progress', iteration: 1 },
+          { id: 'bead-2', title: 'Second bead', status: 'in_progress', iteration: 1 },
+        ],
+      },
+    })
+
+    for (const title of [/First bead/, /Second bead/]) {
+      fireEvent.click(screen.getByRole('button', { name: title }))
+      fireEvent.click(screen.getByRole('button', { name: 'Log' }))
+      expect(screen.getByText('250 entries')).toBeInTheDocument()
+      const list = screen.getByTestId('virtualized-log-list')
+      expect(list.closest('[data-radix-scroll-area-viewport]')).not.toBeNull()
+      expect(formatTimestamp.mock.calls.length).toBeLessThan(50)
+    }
+    formatTimestamp.mockRestore()
   })
 
   it('follows a streaming bead log whose row grows without the count changing', async () => {

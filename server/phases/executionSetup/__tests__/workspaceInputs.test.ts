@@ -8,6 +8,7 @@ import {
   materializeExecutionSetupWorkspaceInputs,
   validateExecutionSetupWorkspaceInputs,
 } from '../workspaceInputs'
+import { withCommandLoggingAsync } from '../../../log/commandLogger'
 import { makeTempDir, pinGitLineEndings, removeTempDir } from '../../../test/tempDir'
 
 vi.mock('node:fs', async (importOriginal) => ({
@@ -228,6 +229,41 @@ describe('execution setup workspace inputs', () => {
     materializeExecutionSetupWorkspaceInputs({ ...fixture, workspaceInputs })
 
     expect(readFileSync(join(fixture.worktreePath, 'ignored-inputs', 'nested', 'state.txt'), 'utf8')).toBe('prepared input\n')
+  })
+
+  it.each(['ignored', 'untracked'] as const)('copies only the %s files of a mixed folder, with few git commands', async (sourceStatus) => {
+    const fixture = createWorkspaceFixture()
+    const root = join(fixture.projectRoot, 'mixed-inputs')
+    writeFileSync(join(fixture.projectRoot, '.git/info/exclude'), '*.log\nbuild/\n!keep.log\n')
+    mkdirSync(join(root, 'build', 'deep'), { recursive: true })
+    const files = {
+      ignored: ['[a] caf\u00e9.log', 'build/deep/out.js'],
+      untracked: ['plain [1].txt', 'keep.log', 'e\u0301.txt'],
+    }
+    for (const file of [...files.ignored, ...files.untracked, 'only-in-ticket']) writeFileSync(join(root, file), 'x')
+    for (let index = 0; index < 30; index += 1) {
+      writeFileSync(join(root, `many-${index}.${sourceStatus === 'ignored' ? 'log' : 'txt'}`), 'x')
+    }
+    mkdirSync(join(fixture.worktreePath, 'mixed-inputs', 'only-in-ticket'), { recursive: true })
+    writeFileSync(join(fixture.worktreePath, 'mixed-inputs', 'only-in-ticket', 'file'), 'ticket')
+    runGit(fixture.worktreePath, ['add', '.'])
+
+    const commands: string[] = []
+    const result = await withCommandLoggingAsync('T-1', 'T-1', 'PREPARING_EXECUTION_ENV', async () => (
+      materializeExecutionSetupWorkspaceInputs({
+        ...fixture, workspaceInputs: [input('mixed-inputs', 'directory', sourceStatus)],
+      })
+    ), (_phase, _type, content) => { commands.push(content) })
+
+    expect(result.previews[0]!.fileCount).toBe(30 + files[sourceStatus].length)
+    for (const [status, names] of Object.entries(files)) {
+      for (const name of names) {
+        expect(fs.existsSync(join(fixture.worktreePath, 'mixed-inputs', name)), name).toBe(status === sourceStatus)
+      }
+    }
+    expect(readFileSync(join(fixture.worktreePath, 'mixed-inputs/only-in-ticket/file'), 'utf8')).toBe('ticket')
+    expect(commands.length).toBeGreaterThan(0)
+    expect(commands.length).toBeLessThan(40)
   })
 
   it('requires an explicit override before copying a large workspace input', () => {

@@ -20,6 +20,7 @@ import { matchProcess, readProcessStartToken } from '../lib/processIdentity'
 import { createSessionCredentials, BootstrapNonceStore, type SessionCredentials } from '../middleware/sessionAuth'
 import { bindsDaemonAddress, OpenCodeSupervisor, type OpenCodeStatus } from '../opencode/supervisor'
 import { resetOpenCodeAdapterTransport } from '../opencode/factory'
+import { beginRuntimeShutdown } from '../workflow/phases/state'
 import { getErrorMessage } from '@shared/typeGuards'
 import { getBackendHost } from '@shared/appConfig'
 
@@ -506,6 +507,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<DaemonHa
         // the HTTP listener before the owned process is proven gone.
         heartbeat?.ref()
         markShutdownPending()
+        // Before OpenCode goes away: running phases would record that as a failure.
+        beginRuntimeShutdown()
         // Keep the heartbeat and daemon.json while either half of shutdown is
         // unresolved. A failed OpenCode stop is retried by the same handle and
         // must not leave a successor free to adopt its still-live server.

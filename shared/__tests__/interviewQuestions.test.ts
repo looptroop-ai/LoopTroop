@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   extractInterviewQuestionPreviews,
   parseInterviewQuestions,
-  unwrapInterviewYamlFence,
 } from '../interviewQuestions'
 
 describe('shared interview question parsing', () => {
@@ -89,10 +88,6 @@ describe('shared interview question parsing', () => {
     ]), { allowTopLevelArray: true })).toEqual([
       { id: 'Q08', phase: 'Assembly', question: 'How will the parts fit together?' },
     ])
-  })
-
-  it('returns the original nonempty content when no candidate can be unwrapped', () => {
-    expect(unwrapInterviewYamlFence('  no structured artifact here  ')).toBe('no structured artifact here')
   })
 
   it('reads nested question maps and keeps custom phases and IDs', () => {
@@ -291,6 +286,48 @@ describe('shared interview question parsing', () => {
     ])
   })
 
+  it.each([
+    ['a phase-like line', ['Which stage do you mean?', 'stage: Foundation', 'or the roof?']],
+    ['a transcript-like line', ['What does this log line mean?', '[error] refused', 'is all it says']],
+    ['a dash line', ['Which flag?', '-v', 'or none?']],
+  ])('keeps a valid quoted question with %s as written and reports no repair', (_name, lines) => {
+    const onCandidateRepairApplied = vi.fn()
+    const document = ['questions:', '  - id: Q01', '    phase: Foundation', `    question: "${lines.join('\n      ')}"`].join('\n')
+    const expected = [{ id: 'Q01', phase: 'Foundation', question: lines.join(' ') }]
+
+    expect(parseInterviewQuestions(document, { onCandidateRepairApplied })).toEqual(expected)
+    expect(parseInterviewQuestions(`Here it is:\n\`\`\`yaml\n${document}\n\`\`\``)).toEqual(expected)
+    expect(onCandidateRepairApplied).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '2-factor login for everyone?',
+    '10:30 or 11:00 for the nightly job?',
+    '3.5 seconds or less?',
+    'Q1-Q3 or the whole year?',
+    '[Admin] pages too?',
+    '"Fast" or "cheap"',
+  ])('keeps the start and end of a question that only look like metadata: %s', (question) => {
+    // The id repeats the leading number, so only the pattern can tell text from metadata.
+    const id = /^\d+/.exec(question)?.[0].padStart(2, '0') ?? '01'
+    expect(parseInterviewQuestions(JSON.stringify({ questions: [{ id: `Q${id}`, phase: 'Foundation', question }] })))
+      .toEqual([{ id: `Q${id}`, phase: 'Foundation', question }])
+  })
+
+  it('still strips a number and a phase that repeat the record fields', () => {
+    expect(parseInterviewQuestions(JSON.stringify({
+      questions: [{ id: 'Q01', phase: 'Foundation', question: '[Foundation] Q1: "Which port?"' }],
+    }))).toEqual([{ id: 'Q01', phase: 'Foundation', question: 'Which port?' }])
+  })
+
+  it('reads a fenced document past a code block nested in a question', () => {
+    expect(parseInterviewQuestions([
+      'Here it is:', '```yaml', 'questions:', '  - id: Q01', '    phase: Foundation', '    question: |',
+      '      What does this print?', '      ```sh', '      ls', '      ```',
+      '  - id: Q02', '    phase: Structure', '    question: Which port?', '```', 'Done.',
+    ].join('\n')).map(({ id }) => id)).toEqual(['Q01', 'Q02'])
+  })
+
   it('reads a long blank run after an unclosed fence in linear time', () => {
     const start = performance.now()
     extractInterviewQuestionPreviews(`\`\`\`${' \n'.repeat(1500)}x`)
@@ -300,5 +337,15 @@ describe('shared interview question parsing', () => {
 
   it('returns no previews for an empty nested question wrapper', () => {
     expect(extractInterviewQuestionPreviews(JSON.stringify({ result: { items: {} } }))).toEqual([])
+  })
+
+  it('does not let a complete example win over the answer', () => {
+    const doc = (text: string) => `questions:\n  - id: Q01\n    phase: Foundation\n    question: ${text}`
+    const jsonExample = JSON.stringify({ questions: [{ id: 'Q01', phase: 'Foundation', question: 'Example?' }] })
+    const read = (content: string) => parseInterviewQuestions(content).map(({ question }) => question)
+
+    expect(read(`\`\`\`json\n${jsonExample}\n\`\`\`\n\`\`\`yaml\n${doc('Which API?')}\n\`\`\``)).toEqual(['Which API?'])
+    // The answer needs a repair and the older plan after it does not.
+    expect(read(`\`\`\`yaml\n${doc('Which API?').replace('- id', '-id')}\n\`\`\`\nWas:\n\`\`\`yaml\n${doc('Old?')}\n\`\`\``)).toEqual(['Which API?'])
   })
 })

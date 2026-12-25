@@ -1,12 +1,14 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { appendFileSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInitializedTestTicket, createTestRepoManager, resetTestDb } from '../../test/integration'
 import { writeJsonl } from '../../io/jsonl'
 import { createTicket, ensureActivePhaseAttempt, upsertLatestPhaseArtifact, getTicketByRef, getTicketContext, getTicketPaths, listNonTerminalTicketRefs, listTicketRefs, listTickets, listWaitingPullRequestTicketRefs, readTicketFile, resolveTicketContainedPath } from '../tickets'
 import { DISPLAY_ONLY_MOCK_BRANCH_NAME, getTicketIdContext, parseTicketRef, resolveReviewCutoffStatus } from '../ticketQueries'
-import { opencodeSessions, phaseArtifacts, questionWaits, ticketErrorOccurrences, ticketStatusHistory, tickets } from '../../db/schema'
+import { db } from '../../db/index'
+import { clearProjectDatabaseCache } from '../../db/project'
+import { attachedProjects, opencodeSessions, phaseArtifacts, questionWaits, ticketErrorOccurrences, ticketStatusHistory, tickets } from '../../db/schema'
 import { canRetryWithExtraNote } from '../../workflow/retryNotes'
 import { recoverTicketRuntimeArtifacts } from '../../startup'
 
@@ -197,6 +199,18 @@ describe('runtime Manual QA bead origin projection', () => {
     } finally {
       projection.mockRestore()
     }
+  })
+
+  it('lists the tickets of more projects than are kept open at once', async () => {
+    const setup = await createInitializedTestTicket(runtimeRepoManager, { title: 'Many projects', shortname: 'MANY' })
+    clearProjectDatabaseCache()
+    for (let index = 0; index < 50; index += 1) {
+      const folderPath = join(setup.repoDir, `copy-${index}`)
+      cpSync(join(setup.repoDir, '.looptroop'), join(folderPath, '.looptroop'), { recursive: true })
+      db.insert(attachedProjects).values({ folderPath }).run()
+    }
+
+    expect(new Set(listTickets().map((ticket) => ticket.projectId)).size).toBe(51)
   })
 
   it('looks each project up once per board refresh however many tickets it has', async () => {

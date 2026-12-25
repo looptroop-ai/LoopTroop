@@ -1095,6 +1095,63 @@ describe("OpenCode v2 fetch transport", () => {
     });
   });
 
+  it("parses event frames the same way wherever the network splits them", async () => {
+    const wire = new TextEncoder().encode(
+      '\r\n: note\r\n\r\ndata: {"type":"log.synced","text":"\u00e9",\rdata: "aggregateID":"session-1","seq":4}',
+    );
+    for (let size = 1; size <= wire.length; size += 1) {
+      const { transport } = createTransport(() => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let at = 0; at < wire.length; at += size) controller.enqueue(wire.slice(at, at + size));
+          controller.close();
+        },
+      }), { headers: { "content-type": "text/event-stream" } }));
+      await expect(transport.readSessionLog("session-1", 4), `chunks of ${size}`)
+        .resolves.toMatchObject({ coverageComplete: true });
+    }
+  });
+
+  it("searches one large event once instead of again for every network chunk", async () => {
+    const original = String.prototype.indexOf;
+    let searched = 0;
+    const spy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, ...args) {
+      if (args[0] === "\n\n") searched += this.length;
+      return original.apply(this, args);
+    });
+    try {
+      const wire = new TextEncoder().encode(
+        `data: ${JSON.stringify({ type: "log.synced", aggregateID: "session-1", seq: 4, text: "a".repeat(400_000) })}\n\n`,
+      );
+      const { transport } = createTransport(() => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let at = 0; at < wire.length; at += 4_000) controller.enqueue(wire.slice(at, at + 4_000));
+          controller.close();
+        },
+      }), { headers: { "content-type": "text/event-stream" } }));
+      await transport.readSessionLog("session-1", 4);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(searched).toBeGreaterThan(0);
+    expect(searched).toBeLessThan(1_000_000);
+  });
+
+  it("times out a refused event stream whose error body never finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { transport } = createTransport((_request, init) => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason), { once: true });
+        },
+      }), { status: 503 }));
+      const outcome = transport.subscribeToEvents("session-1", "/workspace").then(() => "opened", (error: Error) => error.message);
+      await vi.advanceTimersByTimeAsync(120_000);
+      await expect(Promise.race([outcome, Promise.resolve("still waiting")])).resolves.toContain("connection timed out");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("closes an opened event stream when the consumer returns before its first next", async () => {
     const eventSignals: AbortSignal[] = [];
     const { transport } = createTransport((request, init) => {

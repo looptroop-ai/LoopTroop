@@ -2,6 +2,7 @@ import { getOpenCodeAdapter } from '../../opencode/factory'
 import type { OpenCodeAdapter } from '../../opencode/adapter'
 import type { PhaseIntermediateData } from './types'
 import { logSafe, logSafeError } from '../../lib/logSafe'
+import { CancelledError } from '../../council/types'
 import { clearTicketWorkBudget } from '../workBudget'
 import { forgetTicketQuestionMemory } from '../questionWindows'
 import { clearTicketSessionContinuations } from '../../opencode/sessionContinuation'
@@ -12,6 +13,7 @@ export const runningPhases = new Set<string>()
 const cancellationPendingTickets = new Set<string>()
 let cancellationGenerationSequence = 0
 const cancellationGenerations = new Map<string, number>()
+let runtimeStopping = false
 const CANCELLATION_PENDING_ARTIFACT = 'runtime/cancellation-pending.json'
 
 /**
@@ -31,6 +33,8 @@ const CANCELLATION_PENDING_ARTIFACT = 'runtime/cancellation-pending.json'
  */
 export const adapter: OpenCodeAdapter = new Proxy({} as OpenCodeAdapter, {
   get: (_target, property) => {
+    // A killed daemon retires no session: the rows stay active for the next start.
+    if (runtimeStopping && property === 'abortSession') return async () => false
     const instance = getOpenCodeAdapter()
     const value = Reflect.get(instance, property) as unknown
     return typeof value === 'function' ? value.bind(instance) : value
@@ -194,5 +198,35 @@ export function getOrCreateAbortSignal(ticketId: string): AbortSignal {
     controller = new AbortController()
     ticketAbortControllers.set(ticketId, controller)
   }
+  if (runtimeStopping) controller.abort()
   return controller.signal
+}
+
+/**
+ * Stops all workflow work because the server is stopping, not because a ticket was
+ * canceled. Tickets must be left as a killed process would leave them, so the next
+ * start resumes them: events are dropped, and handlers must not record a failure
+ * that is only the shutdown killing their commands.
+ */
+export function beginRuntimeShutdown(): void {
+  if (runtimeStopping) return
+  runtimeStopping = true
+  for (const controller of ticketAbortControllers.values()) controller.abort()
+}
+
+export function isRuntimeStopping(): boolean {
+  return runtimeStopping
+}
+
+export function throwIfRuntimeStopping(ticketId: string): void {
+  if (runtimeStopping) throw new CancelledError(ticketId)
+}
+
+/** Forgets the stopped generation, as a new process would, before a runtime starts again. */
+export function endRuntimeShutdown(): void {
+  runtimeStopping = false
+  ticketAbortControllers.clear()
+  runningPhases.clear()
+  interviewQASessions.clear()
+  phaseIntermediate.clear()
 }

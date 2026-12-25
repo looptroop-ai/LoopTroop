@@ -77,6 +77,17 @@ export function createApiRateLimitMiddleware(options: ApiRateLimitOptions = {}) 
       return
     }
 
+    // Another site can load API addresses as images, scripts or frames. Those carry no Origin and no
+    // usable credential, so they are refused before they can use up the budget of the signed-in user.
+    // A link the user follows (a top-level document) is left to authentication, as before.
+    if (
+      c.req.header('origin') === undefined
+      && c.req.header('sec-fetch-site') === 'cross-site'
+      && c.req.header('sec-fetch-dest') !== 'document'
+    ) {
+      return c.json({ error: 'Forbidden: cross-origin requests are not accepted.' }, 403)
+    }
+
     const now = nowFn()
     pruneExpiredBuckets(now)
     const bucketKind = classifyRateLimitBucket(c)

@@ -1,5 +1,5 @@
 import * as jsYaml from 'js-yaml'
-import { repairYamlIndentation, repairYamlInlineKeys, repairYamlInlineSequenceParents, repairYamlListDashSpace, repairYamlSequenceEntryIndent } from './yamlRepair'
+import { matchCodeFenceBodies, repairYamlIndentation, repairYamlInlineKeys, repairYamlInlineSequenceParents, repairYamlListDashSpace, repairYamlSequenceEntryIndent } from './yamlRepair'
 import { getErrorMessage, isRecord } from './typeGuards'
 import { stripTranscriptLinePrefix, stripTranscriptPrefixes } from './transcriptPrefix'
 
@@ -71,8 +71,10 @@ const ID_FIELD_KEYS = ['id', 'questionid', 'qid', 'key']
 const PHASE_FIELD_KEYS = ['phase', 'category', 'section', 'stage']
 const QUESTION_FIELD_KEYS = ['question', 'prompt', 'text', 'content']
 const PHASE_HEADING_PATTERN = /^(?:#{1,6}\s*|\*{1,2})\s*(foundation|structure|assembly)\s*(?:\*{1,2})?\s*:?\s*$/i
+const PHASE_NAMES = new Set(['Foundation', 'Structure', 'Assembly'])
 const INLINE_PHASE_PATTERN = /^\[([^\]]+)\]\s*/
-const INLINE_ID_PATTERN = /^(?:question\s*)?(q?\d+)\s*[:.)-]\s*/i
+// Not `2-factor`, `10:30`, `3.5` or `Q1-Q3`: there the number is the question's own text.
+const INLINE_ID_PATTERN = /^(?:question\s*)?(q?\d+)\s*(?:[:.)](?!\d)|-(?=\s))\s*/i
 
 function normalizeKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z]/g, '')
@@ -104,15 +106,14 @@ function getInterviewContentCandidates(content: string): string[] {
   const seen = new Set<string>()
   const stripped = stripTranscriptPrefixes(trimmed).trim()
 
-  addCandidate(candidates, seen, stripped)
   addCandidate(candidates, seen, trimmed)
+  addCandidate(candidates, seen, stripped)
 
-  for (const source of [stripped, trimmed]) {
-    // addCandidate trims, so the pattern does not: `\s*` around the lazy group is cubic on blank runs.
-    const fencedMatches = source.matchAll(/```(?:yaml|yml)?([\s\S]*?)```/gi)
-    for (const match of fencedMatches) {
-      addCandidate(candidates, seen, stripTranscriptPrefixes(match[1] ?? ''))
-      addCandidate(candidates, seen, match[1] ?? '')
+  for (const source of [trimmed, stripped]) {
+    // Not JSON fences: the answer is asked for as YAML, so a JSON block next to it is usually an example.
+    for (const body of matchCodeFenceBodies(source, 'yaml|yml')) {
+      addCandidate(candidates, seen, body)
+      addCandidate(candidates, seen, stripTranscriptPrefixes(body))
     }
 
     const lines = source.split('\n').map(stripTranscriptLinePrefix)
@@ -242,20 +243,26 @@ function normalizeQuestionId(rawId: string | undefined, index: number): string {
   return trimmed
 }
 
-function extractInlineMetadata(text: string): { id?: string; phase?: string; question: string } {
+/** A prefix is metadata when it repeats the `known` field, or fills one the record lacks. Otherwise it is text. */
+function extractInlineMetadata(
+  text: string,
+  known: { id?: string; phase?: string } = {},
+): { id?: string; phase?: string; question: string } {
   let question = text.trim()
   let phase: string | undefined
   let id: string | undefined
 
   const phaseMatch = question.match(INLINE_PHASE_PATTERN)
-  if (phaseMatch?.[1]) {
-    phase = normalizePhaseValue(phaseMatch[1])
+  const inlinePhase = normalizePhaseValue(phaseMatch?.[1])
+  if (phaseMatch && inlinePhase && (!known.phase || PHASE_NAMES.has(inlinePhase) || inlinePhase === known.phase)) {
+    phase = inlinePhase
     question = question.slice(phaseMatch[0].length).trim()
   }
 
   const idMatch = question.match(INLINE_ID_PATTERN)
-  if (idMatch?.[1]) {
-    id = normalizeQuestionId(idMatch[1], 0)
+  const inlineId = idMatch?.[1] && normalizeQuestionId(idMatch[1], 0)
+  if (idMatch && inlineId && (!known.id || inlineId === known.id)) {
+    id = inlineId
     question = question.slice(idMatch[0].length).trim()
   }
 
@@ -269,7 +276,7 @@ function normalizeQuestionPreview(
 ): InterviewQuestionPreview | null {
   if (typeof value === 'string') {
     const { id, phase, question } = extractInlineMetadata(value)
-    const recovered = cleanRecoveredQuestion(question)
+    const recovered = cleanRecoveredQuestion(question, true)
     if (!recovered.question.trim()) return null
     return {
       id,
@@ -285,8 +292,8 @@ function normalizeQuestionPreview(
   const rawQuestion = getRecordString(value, QUESTION_FIELD_KEYS)
   if (!rawQuestion) return null
 
-  const inline = extractInlineMetadata(rawQuestion)
-  const recovered = cleanRecoveredQuestion(inline.question)
+  const inline = extractInlineMetadata(rawQuestion, { id: getRecordString(value, ID_FIELD_KEYS) && id, phase })
+  const recovered = cleanRecoveredQuestion(inline.question, true)
   if (!getRecordString(value, ID_FIELD_KEYS) && inline.id) {
     id = normalizeQuestionId(inline.id, index)
   }
@@ -334,45 +341,50 @@ function extractStructuredQuestionPreviews(
   let lastYamlError: string | null = null
   let lastMalformedCollectionError: Error | null = null
 
-  for (const candidate of candidates) {
-    for (const parseCandidate of [repairInterviewCandidate(candidate), candidate]) {
-      const repairFedTheParser = parseCandidate !== candidate
-      let parsedYaml: unknown
+  // Text that already parses completely is authoritative: the repairs edit lines, so
+  // they can touch the inside of a multi-line question. They run only when it does not.
+  const attempts = candidates.flatMap(candidate =>
+    (['complete', 'repaired', 'partial'] as const).map(mode => ({ candidate, mode })))
 
-      try {
-        parsedYaml = jsYaml.load(parseCandidate)
-      } catch (err) {
-        lastYamlError = getErrorMessage(err)
+  for (const { candidate, mode } of attempts) {
+    const text = mode === 'repaired' ? repairInterviewCandidate(candidate) : candidate
+    if (mode === 'repaired' && text === candidate) continue
+    let parsedYaml: unknown
+
+    try {
+      parsedYaml = jsYaml.load(text)
+    } catch (err) {
+      lastYamlError = getErrorMessage(err)
+      continue
+    }
+
+    let collection: unknown[] | null
+    try {
+      collection = findQuestionCollection(parsedYaml, options)
+    } catch (err) {
+      if (err instanceof MalformedStructuredQuestionCollectionError) {
+        lastMalformedCollectionError = err
         continue
       }
+      throw err
+    }
+    if (!collection) continue
 
-      let collection: unknown[] | null
-      try {
-        collection = findQuestionCollection(parsedYaml, options)
-      } catch (err) {
-        if (err instanceof MalformedStructuredQuestionCollectionError) {
-          lastMalformedCollectionError = err
-          continue
-        }
-        throw err
+    let normalized: InterviewQuestionPreview[]
+    try {
+      normalized = normalizeQuestionCollection(collection, options)
+    } catch (err) {
+      if (err instanceof MalformedStructuredQuestionCollectionError) {
+        lastMalformedCollectionError = err
+        continue
       }
-      if (!collection) continue
+      throw err
+    }
 
-      let normalized: InterviewQuestionPreview[]
-      try {
-        normalized = normalizeQuestionCollection(collection, options)
-      } catch (err) {
-        if (err instanceof MalformedStructuredQuestionCollectionError) {
-          lastMalformedCollectionError = err
-          continue
-        }
-        throw err
-      }
-
-      if (normalized.length > 0) {
-        if (repairFedTheParser) options.onCandidateRepairApplied?.()
-        return normalized
-      }
+    if (mode === 'complete' && !(normalized.length === collection.length && normalized.every(({ phase }) => phase))) continue
+    if (normalized.length > 0) {
+      if (mode === 'repaired') options.onCandidateRepairApplied?.()
+      return normalized
     }
   }
 
@@ -387,8 +399,10 @@ function extractStructuredQuestionPreviews(
   return []
 }
 
-function trimWrappingQuotes(value: string): string {
+/** In a value YAML already unquoted, `"Fast" or "cheap"` opens and closes two quotes; neither wraps the text. */
+function trimWrappingQuotes(value: string, unquoted = false): string {
   const trimmed = value.trim()
+  if (unquoted && trimmed.indexOf(trimmed[0]!, 1) < trimmed.length - 1) return trimmed
   if (
     (trimmed.startsWith('"') && trimmed.endsWith('"'))
     || (trimmed.startsWith('\'') && trimmed.endsWith('\''))
@@ -436,8 +450,8 @@ function looksLikeYamlBoundary(line: string): boolean {
   return /^(?:-\s*)?(?:id|phase|category|section|stage|question|prompt|text|content)\s*:/i.test(trimmed)
 }
 
-function cleanRecoveredQuestion(rawQuestion: string): { question: string; carryId?: string } {
-  const normalized = trimWrappingQuotes(rawQuestion)
+function cleanRecoveredQuestion(rawQuestion: string, unquoted = false): { question: string; carryId?: string } {
+  const normalized = trimWrappingQuotes(rawQuestion, unquoted)
     .replace(/\s+/g, ' ')
     .trim()
 
@@ -703,10 +717,6 @@ export function extractInterviewQuestionPreviews(
   }
 
   return parseLooseQuestionLines(content)
-}
-
-export function unwrapInterviewYamlFence(content: string): string {
-  return getInterviewContentCandidates(content)[0] ?? content.trim()
 }
 
 export function parseInterviewQuestions(

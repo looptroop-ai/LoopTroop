@@ -52,6 +52,7 @@ export function getPermissionGuardRejection(input: {
   directory?: string
   unverifiedDirectory?: boolean
 }): string | null {
+  resolvedPaths.clear()
   const guardedInput = { ...input, protectedDirectory: input.directory ?? input.context?.worktreePath }
   const permission = input.permission?.toLowerCase()
   const resources = permissionResources(input)
@@ -381,6 +382,8 @@ function scanShell(source: string, posixEscapes = false): ShellCommand[] {
   const redirects: string[] = []
   const segments: ShellCommand[] = []
   let word = ''
+  // Known once the word has two characters. Testing the growing word on every backslash was quadratic.
+  let windowsWord: boolean | undefined
   let quote = ''
   let escaped = false
   let dynamic = false
@@ -393,6 +396,7 @@ function scanShell(source: string, posixEscapes = false): ShellCommand[] {
   const flushWord = () => {
     if (word) words.push(word)
     word = ''
+    windowsWord = undefined
   }
   const finish = (separator?: 'pipe' | 'conditional' | 'background') => {
     flushWord()
@@ -405,10 +409,16 @@ function scanShell(source: string, posixEscapes = false): ShellCommand[] {
         if (item === '<') i++
         continue
       }
-      if (item === '>' || item === '>>' || item === '>|') {
+      if (item === '>!') {
+        // zsh writes to the next word. Bash writes to a file named `!` and keeps that word as an argument.
+        const target = words[i + 1]
+        if (target && !['<', '<<', '<>', '>', '>!'].includes(target)) redirects.push(target)
+        continue
+      }
+      if (item === '>' || item === '>>' || item === '>|' || item === '<>') {
         const target = words[++i]
         if (target) redirects.push(target)
-        else commandDynamic = true
+        else if (item !== '<>') commandDynamic = true
         continue
       }
       commandWords.push(item)
@@ -460,8 +470,8 @@ function scanShell(source: string, posixEscapes = false): ShellCommand[] {
       continue
     }
     if (character === '\\') {
-      const windowsPath = /^[A-Za-z]:/.test(word) || word.startsWith('\\\\')
-        || (!word && source[i + 1] === '\\')
+      if (word.length >= 2) windowsWord ??= /^(?:[A-Za-z]:|\\\\)/.test(word)
+      const windowsPath = windowsWord || (!word && source[i + 1] === '\\')
       if (posixEscapes && windowsPath) word += character
       else if (i + 1 < source.length && (posixEscapes || /[\s;&|<>()[\]{}'"\\]/.test(source[i + 1]!))) escaped = true
       else word += character
@@ -487,14 +497,33 @@ function scanShell(source: string, posixEscapes = false): ShellCommand[] {
       if (word && [...word].every((value) => value >= '0' && value <= '9')) word = ''
       flushWord()
       const next = source[i + 1]
-      if (next === '&' && /[\d-]/.test(source[i + 2] ?? '')) {
-        i += 2
-        while (/[\d-]/.test(source[i + 1] ?? '')) i++
+      if (character === '<' && next !== '>') {
+        if (next === '&' && /[\d-]/.test(source[i + 2] ?? '')) {
+          i += 2
+          while (/[\d-]/.test(source[i + 1] ?? '')) i++
+          continue
+        }
+        words.push(next === '<' ? '<<' : '<')
+        if (next === '<') i++
         continue
       }
-      const operator = character + (next === character || (character === '>' && next === '|') ? next : '')
-      words.push(operator)
-      if (operator.length > 1) i++
+      // Every other form can write: `>`, `>>`, `<>`, `>& file`, and the zsh `>!` and `>>|` spellings.
+      let end = i + (next === '>' ? 2 : 1)
+      if (source[end] === '&') {
+        let start = end + 1
+        while (source[start] === ' ' || source[start] === '\t') start++
+        let descriptorEnd = start
+        while (/[\d-]/.test(source[descriptorEnd] ?? '')) descriptorEnd++
+        if (descriptorEnd > start && !/[\w./\\]/.test(source[descriptorEnd] ?? '')) {
+          i = descriptorEnd - 1
+          continue
+        }
+        end++
+      }
+      const force = source[end] === '!'
+      if (force || source[end] === '|') end++
+      words.push(force && /[\s;&|<>()]|^$/.test(source[end] ?? '') ? '>!' : character === '<' ? '<>' : '>')
+      i = end - 1
       continue
     }
     if (character === ';') {
@@ -617,7 +646,7 @@ function unwrapCommand(words: string[], posixEscapes = false): {
       words = [...words.slice(0, index), 'npx', ...words.slice(index + 1)]
       continue
     }
-    if (name === 'busybox') { index++; continue }
+    if (['busybox', '!', 'builtin', 'coproc'].includes(name)) { index++; continue }
     if (!(name in flagOptions)) break
     index++
     while (words[index]?.startsWith('-') && words[index] !== '--') {
@@ -2759,6 +2788,52 @@ function isFileMutationCommand(command: string): boolean {
   return ['cp', 'copy', 'copy-item', 'cpi', 'install', 'ln', 'link', 'mklink', 'mv', 'move', 'move-item', 'mi', 'ren', 'rename', 'rename-item', 'rni', 'tee', 'tee-object', 'truncate', 'touch', 'chmod', 'chown', 'mkdir', 'md', 'new-item', 'ni'].includes(commandBase(command))
 }
 
+// Copy-Item and Move-Item parameters, by whether they take a value. An alias maps to its full name.
+const POWERSHELL_COPY_VALUES = ['path', 'literalpath', 'destination', 'filter', 'include', 'exclude', 'credential',
+  'erroraction', 'warningaction', 'informationaction', 'progressaction', 'errorvariable', 'warningvariable',
+  'informationvariable', 'outvariable', 'outbuffer', 'pipelinevariable']
+const POWERSHELL_COPY_SWITCHES = ['force', 'passthru', 'whatif', 'confirm', 'verbose', 'debug', 'usetransaction']
+const POWERSHELL_COPY_ALIASES: Record<string, string> = {
+  pspath: 'literalpath', lp: 'literalpath', cf: 'confirm', wi: 'whatif', vb: 'verbose', db: 'debug',
+  ea: 'erroraction', wa: 'warningaction', infa: 'informationaction', proga: 'progressaction',
+  ev: 'errorvariable', wv: 'warningvariable', iv: 'informationvariable', ov: 'outvariable', ob: 'outbuffer', pv: 'pipelinevariable',
+}
+
+/**
+ * What `cp`, `mv` and their long names write when PowerShell runs them. Nothing when PowerShell would
+ * refuse the parameters (unknown or ambiguous), or when `-ToSession` sends the copy to another machine.
+ */
+function powershellCopyTargets(args: string[], move: boolean): string[] {
+  const values = move ? POWERSHELL_COPY_VALUES : [...POWERSHELL_COPY_VALUES, 'fromsession']
+  const names = [...values, ...POWERSHELL_COPY_SWITCHES, ...(move ? [] : ['container', 'recurse'])]
+  const sources: string[] = []
+  const operands: string[] = []
+  let destination: string | undefined
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--') { operands.push(...args.slice(i + 1)); break }
+    if (!/^-./.test(arg)) { operands.push(arg); continue }
+    const colon = arg.indexOf(':')
+    const typed = (colon < 0 ? arg.slice(1) : arg.slice(1, colon)).toLowerCase()
+    const matches = names.includes(typed) ? [typed] : names.filter((name) => name.startsWith(typed))
+    const name = POWERSHELL_COPY_ALIASES[typed] ?? (matches.length === 1 ? matches[0]! : undefined)
+    if (!name) return []
+    if (!values.includes(name)) continue
+    const value = colon >= 0 && colon < arg.length - 1 ? arg.slice(colon + 1) : args[++i]
+    if (value === undefined) return []
+    if (name === 'destination') destination = value
+    else if (name === 'path' || name === 'literalpath') sources.push(value)
+  }
+  if (!destination && sources.length + operands.length > 1) destination = operands.pop()
+  if (!destination) return []
+  const copied = [...sources, ...operands].flatMap((source) => source.split(',')).filter(Boolean)
+  const intoDirectory = ['.', '..'].includes(destination) || /[\\/]$/.test(destination)
+  return [
+    ...(intoDirectory ? copied.map((source) => joinPath(destination, basename(source))) : [destination]),
+    ...(move ? copied : []),
+  ]
+}
+
 function classifyFileMutation(commandName: string, args: string[], dynamic: boolean, input: PermissionGuardInput): string | null {
   const command = basename(commandName).toLowerCase().replace(/\.exe$/, '')
   const copy = ['cp', 'copy', 'copy-item', 'cpi', 'install', 'ln', 'link'].includes(command)
@@ -2772,6 +2847,9 @@ function classifyFileMutation(commandName: string, args: string[], dynamic: bool
     : copy || move
       ? ['-t', '--target-directory', '--suffix', '-path', '-literalpath']
       : ['-s', '--size', '-r', '--reference', '--io-block-size', '-b', '--block-size'])
+  const powershellTargets = ['cp', 'copy', 'copy-item', 'cpi', 'mv', 'move', 'move-item', 'mi'].includes(command)
+    ? powershellCopyTargets(args, move)
+    : []
   let targetDirectory: string | undefined
   let namedDestination: string | undefined
   let afterSeparator = false
@@ -2814,8 +2892,16 @@ function classifyFileMutation(commandName: string, args: string[], dynamic: bool
     const bundledTarget = !afterSeparator && ['cp', 'mv', 'ln', 'install'].includes(command)
       && !/^-(?:literal)?path(?:[:=]|$)/i.test(arg)
       && /^-[abcCdDfFHilLnpPrRsTuvxZ]+t(.*)$/.exec(arg)
-    if (bundledTarget && bundledTarget[1]) { targetDirectory = bundledTarget[1]; continue }
-    if (!afterSeparator && (['-t', '--target-directory', '-targetdirectory'].includes(option) || bundledTarget)) {
+    if (bundledTarget) {
+      targetDirectory = bundledTarget[1] || args[++i]
+      // Under PowerShell this value is a filter or a source. As a GNU target, a wildcard name without a
+      // leading dot or a separator cannot reach a protected directory, so it stands for an ordinary name.
+      if (powershellTargets.length && targetDirectory && /^[^.{}~$`\\/][^{}\\/]*$/.test(targetDirectory)) {
+        targetDirectory = targetDirectory.replace(/[*?[\]]/g, 'x')
+      }
+      continue
+    }
+    if (!afterSeparator && ['-t', '--target-directory', '-targetdirectory'].includes(option)) {
       targetDirectory = args[++i]
       continue
     }
@@ -2840,11 +2926,14 @@ function classifyFileMutation(commandName: string, args: string[], dynamic: bool
     const directoryDestination = Boolean(targetDirectory) || Boolean(destination && (['.', '..'].includes(destination) || /[\\/]$/.test(destination)))
     const copySources = [...sources, ...operands.slice(0, destination === targetDirectory || destination === namedDestination ? undefined : -1)]
     if (directoryDestination && destination) {
-      if (!copySources.length) return 'the file mutation destination cannot be verified'
+      if (!copySources.length && !namedDestination) return 'the file mutation destination cannot be verified'
       targets.push(...copySources.map((source) => joinPath(destination, basename(source))))
     } else if (destination) targets.push(destination)
     else if (operands.length > 0 || sources.length > 0) return 'the file mutation destination cannot be verified'
+    // A PowerShell parameter can also read as a bundled GNU `-t`, which must not hide the destination.
+    if (targetDirectory && namedDestination) targets.push(namedDestination)
     if (move) targets.push(...sources, ...(targetDirectory || namedDestination ? operands : operands.slice(0, -1)))
+    targets.push(...powershellTargets)
   } else {
     targets.push(...operands)
   }
@@ -2952,7 +3041,16 @@ function protectedPathEffect(rawPath: string, input: PermissionGuardInput, broad
   return null
 }
 
+// One guard call checks every target against the same few roots, and resolving a root touches the disk.
+const resolvedPaths = new Map<string, NormalizedPath | undefined>()
+
 function normalizePath(raw: string, base?: string): NormalizedPath | undefined {
+  const key = `${base ?? ''}\0${raw}`
+  if (!resolvedPaths.has(key)) resolvedPaths.set(key, resolvePath(raw, base))
+  return resolvedPaths.get(key)
+}
+
+function resolvePath(raw: string, base?: string): NormalizedPath | undefined {
   let value = raw.trim()
   if (!value) return undefined
   if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) value = homedir() + value.slice(1)

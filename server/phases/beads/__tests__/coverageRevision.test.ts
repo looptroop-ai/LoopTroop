@@ -60,6 +60,21 @@ describe.concurrent('beads coverage revision parsing', () => {
     ])
   })
 
+  it('reads the answer rather than a plan quoted before it', () => {
+    const currentCandidateContent = buildBeadsContent()
+    const revised = jsYaml.load(currentCandidateContent) as { beads: Array<{ description: string }>; gap_resolutions?: unknown }
+    revised.beads[0]!.description = 'Now revised.'
+    revised.gap_resolutions = [{ gap: 'A gap.', action: 'updated_beads', rationale: 'Revised.', affected_items: [] }]
+
+    const result = validateBeadsCoverageRevisionOutput(
+      ['Current plan:', '```yaml', currentCandidateContent.trimEnd(), '```', 'Revised plan:', '```yaml', jsYaml.dump(revised).trimEnd(), '```'].join('\n'),
+      { currentCandidateContent, coverageGaps: ['A gap.'] },
+    )
+
+    expect(result.gapResolutions.map(({ action }) => action)).toEqual(['updated_beads'])
+    expect(result.refinedContent).toContain('Now revised.')
+  })
+
   it('canonicalizes harmless quote changes in beads coverage gap references', () => {
     const coverageGap = 'Bead "bead-1" must keep context guidance inspectable.'
     const currentCandidateContent = buildBeadsContent()

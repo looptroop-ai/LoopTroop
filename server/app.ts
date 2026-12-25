@@ -217,14 +217,15 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   app.use('/api/*', createApiRateLimitMiddleware())
+
+  // For the requests `validateJson` does not measure: the sign-in routes, which answer before it, and DELETE.
+  const limitBody = bodyLimit({
+    maxSize: MAX_API_JSON_BODY_BYTES,
+    onError: (c) => c.json({ error: `Request body exceeds ${MAX_API_JSON_BODY_BYTES} bytes` }, 413),
+  })
   if (options.credentials) {
     const credentials = options.credentials
     const nonces = options.bootstrapNonces ?? new BootstrapNonceStore()
-    // These routes answer before `validateJson`, so they need its size limit themselves.
-    const limitBody = bodyLimit({
-      maxSize: MAX_API_JSON_BODY_BYTES,
-      onError: (c) => c.json({ error: `Request body exceeds ${MAX_API_JSON_BODY_BYTES} bytes` }, 413),
-    })
 
     // Mounted before the auth middleware: exchanging the nonce is how a browser
     // gets the cookie, so it cannot itself require one.
@@ -299,6 +300,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   }
 
   app.use('/api/*', validateJson)
+  app.use('/api/*', (c, next) => c.req.method === 'DELETE' ? limitBody(c, next) : next())
 
   app.route('/api', health)
   app.route('/api', profileRouter)

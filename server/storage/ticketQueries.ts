@@ -1519,7 +1519,22 @@ export interface ExecutionBandConflict {
   status: string
 }
 
-/** Returns any ticket in the project that is currently in the execution band (coding/testing/integrating), excluding `excludeTicketRef`. */
+/** Per project, the ticket that is on its way back into the execution band; see `reserveProjectExecutionBand`. */
+const executionBandReservations = new Map<number, ExecutionBandConflict>()
+
+/**
+ * Holds the project's execution slot for a ticket that passed the conflict check but enters the band
+ * only after asynchronous work. Call it in the same synchronous step as that check, with the status
+ * the ticket resumes at, and always run the returned release.
+ */
+export function reserveProjectExecutionBand(projectId: number, reservation: ExecutionBandConflict): () => void {
+  executionBandReservations.set(projectId, reservation)
+  return () => {
+    if (executionBandReservations.get(projectId) === reservation) executionBandReservations.delete(projectId)
+  }
+}
+
+/** Returns any ticket in the project that holds the execution band (coding/testing/integrating) or a reservation for it, excluding `excludeTicketRef`. */
 export function findProjectExecutionBandConflict(
   projectId: number,
   excludeTicketRef?: string,
@@ -1529,6 +1544,7 @@ export function findProjectExecutionBandConflict(
 
   const excludedExternalId = excludeTicketRef ? parseTicketRef(excludeTicketRef)?.externalId ?? null : null
   const executionBandStatusSet = new Set<string>(EXECUTION_BAND_STATUSES)
+  const reservation = executionBandReservations.get(projectId)
 
   const conflict = project.projectDb.select({
     externalId: tickets.externalId,
@@ -1552,16 +1568,16 @@ export function findProjectExecutionBandConflict(
         title: conflict.title,
         status: conflict.status,
       }
-    : null
+    : reservation && reservation.externalId !== excludedExternalId ? reservation : null
 }
 
 /** Lists all tickets across one or all projects, sorted by most recently updated. */
 export function listTickets(projectId?: number): PublicTicket[] {
-  const projectsToRead = projectId != null
-    ? [getProjectContextById(projectId)].filter(Boolean)
-    : listProjects().map(project => getProjectContextById(project.id)).filter(Boolean)
+  const projectIds = projectId != null ? [projectId] : listProjects().map(project => project.id)
   const aggregated: PublicTicket[] = []
-  for (const project of projectsToRead) {
+  for (const id of projectIds) {
+    // Opened one at a time: opening more projects than the cache holds closes the first ones.
+    const project = getProjectContextById(id)
     if (!project) continue
     const projectTickets = project.projectDb.select().from(tickets).orderBy(desc(tickets.updatedAt)).all()
     const lookups = readProjectLookups(project.attached.id)

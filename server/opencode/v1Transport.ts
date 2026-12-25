@@ -199,11 +199,12 @@ export class OpenCodeV1Transport implements OpenCodeTransport {
   }
 
   async getSessionMessages(sessionId: string, directory?: string, signal?: AbortSignal): Promise<Message[]> {
-    const res = await this.client.session.messages({
+    // An empty transcript read from an HTTP error would let an old answer pass for the new one.
+    const res = this.rejectHttpError(await this.client.session.messages({
       sessionID: sessionId,
       ...(directory ? { directory } : {}),
       limit: MESSAGE_LIST_LIMIT,
-    }, this.requestOptions(this.withSdkOperationTimeout(signal)))
+    }, this.requestOptions(this.withSdkOperationTimeout(signal))))
     return Array.isArray(res.data)
       ? res.data.map(entry => this.mapMessageRecord(entry, sessionId))
       : []

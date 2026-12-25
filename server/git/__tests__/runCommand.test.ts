@@ -12,7 +12,7 @@ import {
   runGitSync,
   stopActiveCommands,
 } from '../runCommand'
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { makeTempDir, removeTempDir } from '../../test/tempDir'
@@ -81,6 +81,22 @@ describe('server/git/runCommand', () => {
     expect(result.ok).toBe(false)
     expect(result.timedOut).toBe(false)
     expect(result.status === 0).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'linux')('finishes the shutdown drain when only unreaped members of a command are left', async () => {
+    // As in a container whose PID 1 does not reap: the parent of the short `sleep`
+    // leaves the group and never collects it.
+    const command = await runCommand('sh', ['-c',
+      '(sleep 0.2 >/dev/null 2>&1 & exec setsid sleep 60 </dev/null >/dev/null 2>&1) & echo $!',
+    ], { timeoutMs: 10_000, log: false })
+    const parent = Number(command.stdout)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      expect(() => process.kill(parent, 0)).not.toThrow()
+      await expect(stopActiveCommands()).resolves.toBeUndefined()
+    } finally {
+      try { process.kill(parent, 'SIGKILL') } catch { /* already gone */ }
+    }
   })
 
   it('kills a child that ignores SIGTERM instead of waiting on it forever', async () => {
@@ -366,6 +382,60 @@ describe('server/git/runCommand', () => {
       // the test bounded and isolated to its temporary repository.
       await new Promise((resolve) => setTimeout(resolve, 800))
       expect(existsSync(marker)).toBe(false)
+    } finally {
+      removeTempDir(root)
+    }
+  })
+
+  it.runIf(process.platform !== 'win32')('signals again a descendant that the timeout signal missed', async () => {
+    const root = makeTempDir('run-command-missed-signal-')
+    const realSetTimeout = setTimeout
+    let triggerTimeout: (() => void) | undefined
+    const deadline = vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce((callback, delay, ...args) =>
+      realSetTimeout(() => { triggerTimeout = () => callback(...args) }, delay))
+    try {
+      const ready = join(root, 'ready')
+      // Surviving the first SIGTERM stands in for being forked while it was sent.
+      const descendant = [
+        'process.once("SIGTERM", () => {})',
+        'setTimeout(() => {}, 60000)',
+        "require('node:fs').writeFileSync(process.argv[1], 'ready')",
+      ].join(';')
+      const leader = [
+        "require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], { stdio: 'inherit' })",
+        // Later than the descendant, so the second signal cannot merge with the first.
+        'process.on("SIGTERM", () => setTimeout(() => { process.removeAllListeners("SIGTERM"); process.kill(process.pid, "SIGTERM") }, 200))',
+        'setTimeout(() => {}, 60000)',
+      ].join(';')
+      const command = runCommand(node, ['-e', leader, descendant, ready], { timeoutMs: 100, log: false })
+      const readyDeadline = Date.now() + 5_000
+      while (!triggerTimeout || !existsSync(ready)) {
+        if (Date.now() >= readyDeadline) throw new Error('The fixture did not start')
+        await new Promise((resolve) => realSetTimeout(resolve, 10))
+      }
+      triggerTimeout()
+
+      // Without the second signal the descendant keeps the pipes open and the command is abandoned.
+      expect(await command).toMatchObject({ ok: false, timedOut: true, signal: 'SIGTERM' })
+      await expect(stopActiveCommands()).resolves.toBeUndefined()
+    } finally {
+      deadline.mockRestore()
+      removeTempDir(root)
+    }
+  })
+
+  it.runIf(process.platform !== 'win32')('reports how the leader ended when a descendant outlives the timeout', async () => {
+    const root = makeTempDir('run-command-outlived-')
+    try {
+      const pidFile = join(root, 'pid')
+      const descendant = "process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000)"
+      const leader = "require('node:child_process').spawn(process.execPath, ['-e', process.argv[1], process.argv[2]], { stdio: 'inherit' }); setTimeout(() => {}, 60000)"
+
+      const result = await runCommand(node, ['-e', leader, descendant, pidFile], { timeoutMs: 1_500, log: false })
+      const pid = Number(readFileSync(pidFile, 'utf8'))
+      process.kill(pid, 'SIGKILL')
+
+      expect(result).toMatchObject({ ok: false, timedOut: true, status: null, signal: 'SIGTERM' })
     } finally {
       removeTempDir(root)
     }

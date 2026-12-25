@@ -801,7 +801,7 @@ export function FullLogView({ ticket }: FullLogViewProps) {
             ) : null}
             {historicalLogs.isFetchingOlder || isNavigatingToTop ? <LoadingRemainingLogsLine /> : null}
             {hasLogs ? (
-              shouldVirtualize && scrollParent ? (
+              shouldVirtualize ? scrollParent && (
                 <Virtuoso
                   ref={virtuosoRef}
                   data={virtualItems}

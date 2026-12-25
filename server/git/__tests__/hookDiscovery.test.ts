@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { makeTempDir, pinGitLineEndings, removeTempDir } from '../../test/tempDir'
 import { execFileSync } from 'node:child_process'
@@ -80,6 +80,19 @@ describe('discoverGitHooks', () => {
     const result = discoverGitHooks(root)
     expect(result.detected).toContainEqual(expect.objectContaining({ name: 'commit-msg', path: '.githooks/commit-msg' }))
     expect(result.suggestedValidationCommands).toEqual([])
+  })
+
+  it.runIf(process.platform !== 'win32')('discovers a hook installed as a symbolic link', () => {
+    const root = createRepository()
+    mkdirSync(join(root, 'tools'))
+    writeExecutable(join(root, 'tools', 'check.sh'))
+    symlinkSync('../../tools/check.sh', join(root, '.git', 'hooks', 'pre-commit'))
+    symlinkSync('missing', join(root, '.git', 'hooks', 'pre-push'))
+    symlinkSync('commit-msg', join(root, '.git', 'hooks', 'commit-msg'))
+
+    expect(discoverGitHooks(root).detected).toEqual([
+      expect.objectContaining({ name: 'pre-commit', kind: 'hook', runnable: 'yes' }),
+    ])
   })
 
   it('reports a non-runnable hook without treating it as manager configuration', () => {

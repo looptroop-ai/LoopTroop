@@ -351,7 +351,7 @@ function getQuery(ticketId: string, scope: HistoricalLogScope, before?: string):
   const params = new URLSearchParams({
     scope: scope.scope,
     view: scope.view,
-    limit: String(before ? OLDER_LOG_PAGE_LIMIT : scope.limit ?? INITIAL_LOG_PAGE_LIMIT),
+    limit: String(before ? Math.max(OLDER_LOG_PAGE_LIMIT, scope.limit ?? 0) : scope.limit ?? INITIAL_LOG_PAGE_LIMIT),
   })
   if (scope.phase) params.set('phase', scope.phase)
   if (typeof scope.phaseAttempt === 'number') params.set('phaseAttempt', String(scope.phaseAttempt))

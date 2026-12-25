@@ -25,12 +25,14 @@ const {
   recordWorktreeStartCommitMock,
   resetWorktreeToCommitMock,
   isMockOpenCodeModeMock,
+  runOpenCodePromptMock,
   runOpenCodeSessionPromptMock,
 } = vi.hoisted(() => ({
   executeFinalTestWithRetriesMock: vi.fn(),
   recordWorktreeStartCommitMock: vi.fn(),
   resetWorktreeToCommitMock: vi.fn(),
   isMockOpenCodeModeMock: vi.fn(),
+  runOpenCodePromptMock: vi.fn(),
   runOpenCodeSessionPromptMock: vi.fn(),
 }));
 
@@ -65,6 +67,7 @@ vi.mock("../runOpenCodePrompt", async () => {
   );
   return {
     ...actual,
+    runOpenCodePrompt: runOpenCodePromptMock,
     runOpenCodeSessionPrompt: runOpenCodeSessionPromptMock,
   };
 });
@@ -80,6 +83,7 @@ describe("handleFinalTest", () => {
     recordWorktreeStartCommitMock.mockReset();
     resetWorktreeToCommitMock.mockReset();
     isMockOpenCodeModeMock.mockReset();
+    runOpenCodePromptMock.mockReset();
     runOpenCodeSessionPromptMock.mockReset();
 
     recordWorktreeStartCommitMock.mockReturnValue("abc123");
@@ -122,6 +126,59 @@ describe("handleFinalTest", () => {
 
     expect(sendEvent).toHaveBeenCalledWith({ type: "TESTS_FAILED", errors });
     expect(sendEvent).not.toHaveBeenCalledWith({ type: "TESTS_PASSED" });
+  });
+
+  it("names the planned commands when it asks for a retry note", async () => {
+    const { ticket, context } = await createInitializedTestTicket(repoManager);
+    runOpenCodePromptMock.mockResolvedValueOnce({ response: "note" });
+    executeFinalTestWithRetriesMock.mockImplementationOnce(
+      async (...args: Parameters<typeof executeFinalTestWithRetries>) => {
+        const report = {
+          status: "failed" as const,
+          passed: false,
+          checkedAt: TEST.timestamp,
+          plannedBy: TEST.implementer,
+          testFiles: [],
+          modifiedFiles: [],
+          fileEffects: [],
+          testsCount: null,
+          modelOutput: "",
+          commands: [],
+          errors: ["did not start"],
+        };
+        await args[5].generateRetryNote!({
+          attempt: 1,
+          notes: [],
+          report,
+          generation: {
+            output: "",
+            commandPlan: {
+              markerFound: true,
+              summary: null,
+              commands: [{ mode: "process", cwd: ".", env: {}, program: "npm", args: ["run", "test:final"] }],
+              testFiles: [],
+              modifiedFiles: [],
+              fileEffects: [],
+              testsCount: null,
+              errors: [],
+            },
+            structuredOutput: { repairApplied: false, repairWarnings: [], autoRetryCount: 0 },
+          },
+        });
+        return { ...report, attempt: 1, maxIterations: 1, attemptHistory: [], retryNotes: [] };
+      },
+    );
+
+    await handleFinalTest(
+      ticket.id,
+      { ...context, lockedMainImplementer: TEST.implementer },
+      vi.fn(),
+      new AbortController().signal,
+    );
+
+    const prompt = runOpenCodePromptMock.mock.calls[0]![0].parts[0].content as string;
+    expect(prompt).toContain("## Planned Commands\nnpm run test:final");
+    expect(prompt).not.toContain("[object Object]");
   });
 
   it("filters reported paths by components and canonical containment without rejecting dotted filenames", async () => {

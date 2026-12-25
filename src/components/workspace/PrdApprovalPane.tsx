@@ -41,6 +41,7 @@ import {
   useLoadedContentHash,
   approveArtifact,
   fixCoverageGaps,
+  useUiStateRead,
 } from './approvalHooks'
 import {
   findLatestArtifact,
@@ -165,7 +166,9 @@ export function PrdApprovalPane({
     () => getCascadeEditWarningMessage(ticket.status, 'prd', ticket.previousStatus),
     [ticket.status, ticket.previousStatus],
   )
-  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = useTicketUIState<PrdApprovalUiState>(ticket.id, uiStateScope, true)
+  const uiStateQuery = useTicketUIState<PrdApprovalUiState>(ticket.id, uiStateScope, true)
+  const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = uiStateQuery
+  const uiStateRead = useUiStateRead(ticket.id, uiStateScope, uiStateQuery)
   const persistedUiStateFlushMeta = persistedUiState as typeof persistedUiState & {
     flushPending?: boolean
     flushFailed?: boolean
@@ -272,8 +275,12 @@ export function PrdApprovalPane({
     // and `data` is undefined then too. Latching on that would discard the
     // draft and arm the autosave to write the defaults over the server's copy
     // — from a request that never read it. Waiting means the retry restores.
-    ready: !isLoading && isUiStateSuccess,
+    //
+    // Not while it is refetching either: the cached copy may be older than a draft another tab
+    // saved, and that read makes the next autosave current, so it would overwrite the newer draft.
+    ready: !isLoading && !uiStateRead.isReading && (isUiStateSuccess || persistedUiState !== undefined),
     persisted: persistedUiState?.data,
+    persistedSource: { ticketId: ticket.id, scope: uiStateScope, revision: persistedUiState?.revision },
     restoredDraftRef,
     restoredSnapshotRef,
     lastSavedSnapshotRef,
@@ -307,7 +314,7 @@ export function PrdApprovalPane({
       }
     },
   })
-  const canStartEditing = draftRestored || isUiStateError
+  const canStartEditing = draftRestored || isUiStateError || uiStateRead.timedOut
 
   useApprovalFocusAnchor(ticket.id, PRD_APPROVAL_FOCUS_EVENT)
 

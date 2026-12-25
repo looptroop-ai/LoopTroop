@@ -28,8 +28,8 @@ import {
 } from '@/hooks/useManualQA'
 import { cn } from '@/lib/utils'
 import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
-import { flushTicketUiStateSnapshot, UI_STATE_FLUSH_ERROR_EVENT } from '@/components/workspace/approvalHooks'
-import { getTicketUiStateRevision } from '@/lib/ticketUiStateRevision'
+import { flushTicketUiStateSnapshot, UI_STATE_FLUSH_ERROR_EVENT, useUiStateRead } from '@/components/workspace/approvalHooks'
+import { getTicketUiStateRevision, holdTicketUiStateRevision, rememberTicketUiStateRevision } from '@/lib/ticketUiStateRevision'
 import { ArtifactProcessingNotice } from '@/components/workspace/artifactViewers/ArtifactProcessingNotice'
 import { CollapsibleSection } from '@/components/workspace/artifactViewers/CollapsibleSection'
 import { useTicketArtifacts } from '@/hooks/useTicketArtifacts'
@@ -104,6 +104,16 @@ function emptyDraft(): ManualQaDraft {
 
 function resultFor(draft: ManualQaDraft, itemId: string): ManualQaItemResult {
   return draft.results[itemId] ?? { itemId, status: 'pending', evidenceIds: [] }
+}
+
+/** An upload that ends after its view was left is stored for its item, but could not be added to the draft. */
+function withStoredEvidence(draft: ManualQaDraft, evidence: ManualQaEvidence[]): ManualQaDraft {
+  const results = { ...draft.results }
+  for (const { id, itemId } of evidence) {
+    const result = results[itemId]
+    if (result && !result.evidenceIds?.includes(id)) results[itemId] = { ...result, evidenceIds: [...(result.evidenceIds ?? []), id] }
+  }
+  return { ...draft, results }
 }
 
 function getUiRevision(state: unknown, fallback: number) {
@@ -227,6 +237,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   const { data: round, isPending: roundLoading, error: roundError } = roundQuery
   const scope = version === null ? 'manual_qa_draft:none' : `manual_qa_draft:v${version}`
   const uiState = useTicketUIState<ManualQaDraft>(ticket.id, scope, version !== null)
+  const { isReading: isUiStateReading, timedOut: uiStateReadTimedOut } = useUiStateRead(ticket.id, scope, uiState)
   const queryClient = useQueryClient()
   const { mutateAsync: saveUiState } = useSaveTicketUIState()
   const submit = useSubmitManualQa()
@@ -266,7 +277,12 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   const decisionInFlightRef = useRef(false)
   // Saves the draft of a view that was left during a decision, for a decision that then fails.
   const saveAfterFailedDecisionRef = useRef<(() => void) | null>(null)
+  // The revision that decision was made on. Opening another round moves `latestDraftRevisionRef`.
+  const decisionRevisionRef = useRef(0)
+  // The revision the results on screen are based on. A read that finds a newer one does not move it.
   const latestDraftRevisionRef = useRef(0)
+  // What the round reported after a failed evidence or drift action. Only those may send it: they carry no results.
+  const reportedRoundRevisionRef = useRef(0)
   const operationActionIdsRef = useRef(new Map<string, string>())
   const mutationIdentitiesRef = useRef(new Map<string, string>())
   const evidenceIdsRef = useRef(new Map<string, string>())
@@ -290,13 +306,12 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     && round.operation.status !== 'complete',
   )
   const resumableOperationType = submissionInProgress ? (round?.operation?.operationType ?? 'submit') : null
-  const editable = !historical && !submissionInProgress
+  const draftKey = round && version !== null ? `${version}:${round.checklistHash ?? ''}` : null
+  // Before the saved draft is in, a result recorded here would be replaced by it.
+  const draftRestored = draftKey !== null && draftSourceKey === draftKey
+  const editable = !historical && !submissionInProgress && draftRestored
   const checklist = round?.checklist
   const checklistHash = round?.checklistHash ?? ''
-  const expectedDraftRevision = Math.max(
-    getUiRevision(uiState.data, 0),
-    round?.draftRevision ?? 0,
-  )
   const items = useMemo(() => checklist?.items ?? [], [checklist?.items])
   const evidence = useMemo(() => {
     const byId = new Map((round?.evidence ?? []).map((file) => [file.id, file]))
@@ -304,33 +319,73 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     return [...byId.values()].filter((file) => !removedEvidenceIds.has(file.id))
   }, [removedEvidenceIds, round?.evidence, uploadedEvidence])
 
+  const uiStateData = uiState.data
+  const applyStoredDraft = useCallback((stored: typeof uiStateData) => {
+    const saved = extractSavedDraft(stored?.data)
+    const restored = saved ?? round?.draft ?? emptyDraft()
+    const roundRevision = round?.draftRevision ?? 0
+    const isUnconfirmedFlush = stored?.flushPending === true || stored?.flushFailed === true
+    // An unconfirmed flush kept this tab's text, which may be older than the revision stored beside it.
+    if (!isUnconfirmedFlush) {
+      const revision = getUiRevision(stored, roundRevision)
+      rememberTicketUiStateRevision(ticket.id, scope, saved ? revision : Math.max(revision, roundRevision))
+    }
+    latestDraftRevisionRef.current = getTicketUiStateRevision(ticket.id, scope)
+    setDraft(restored)
+    setSkipReason(restored.skipReason ?? '')
+    setDirty(isUnconfirmedFlush)
+    setLastSavedAt(stored?.updatedAt ? new Date(stored.updatedAt) : null)
+    conflictRef.current = false
+    setSaveState('idle')
+  }, [round, scope, ticket.id])
+
   useEffect(() => {
     // Wait for the saved draft to arrive before deciding what this round's draft is. The query is
     // enabled as soon as `version` is known, and committing `draftSourceKey` while it is still
     // pending would lock the form to the round's own draft — the effect returns early on a matching
     // key, so a saved draft resolving a moment later would be silently ignored. `isPending` is a
     // dependency so a failed request still releases the gate and falls back to the round's draft.
-    if (!round || version === null || uiState.isPending) return
-    const key = `${version}:${round.checklistHash ?? ''}`
-    if (draftSourceKey === key) return
-    const restored = extractSavedDraft(uiState.data?.data) ?? round.draft ?? emptyDraft()
-    setDraft(restored)
-    setSkipReason(restored.skipReason ?? '')
-    setDraftSourceKey(key)
-    // A draft flushed on leaving but not confirmed yet still has to be saved.
-    setDirty(uiState.data?.flushPending === true || uiState.data?.flushFailed === true)
-    conflictRef.current = false
-    setSaveState('idle')
+    // A cached draft waits for its refetch too: another tab may have saved a newer one, and that
+    // read makes the next autosave current, so it would overwrite the newer draft.
+    if (!round || draftKey === null || isUiStateReading || (uiState.isPending && !uiStateReadTimedOut)) return
+    if (draftSourceKey === draftKey) return
+    applyStoredDraft(uiState.data)
+    reportedRoundRevisionRef.current = 0
+    setDraftSourceKey(draftKey)
     setUploadedEvidence([])
     setRemovedEvidenceIds(new Set())
     setExpandedEvidenceItems(new Set())
     setOpenLinkEditors(new Set())
-    setLastSavedAt(uiState.data?.updatedAt ? new Date(uiState.data.updatedAt) : null)
-  }, [draftSourceKey, round, uiState.data?.data, uiState.data?.flushFailed, uiState.data?.flushPending, uiState.data?.updatedAt, uiState.isPending, version])
+  }, [applyStoredDraft, draftKey, draftSourceKey, round, uiState.data, uiState.isPending, isUiStateReading, uiStateReadTimedOut])
 
+  useEffect(() => (draftRestored ? holdTicketUiStateRevision(ticket.id, scope) : undefined), [draftRestored, scope, ticket.id])
+
+  // A later read can find a draft another tab saved. Unsaved results stay on screen and must not
+  // replace it; results without unsaved changes make way, so a decision cannot send the older ones.
   useEffect(() => {
-    latestDraftRevisionRef.current = expectedDraftRevision
-  }, [expectedDraftRevision, version])
+    if (!draftRestored || !uiStateData || decisionInFlightRef.current || uiStateData.flushPending || uiStateData.flushFailed) return
+    const revision = getUiRevision(uiStateData, 0)
+    const isNewer = revision > getTicketUiStateRevision(ticket.id, scope)
+    // A round whose submission has started offers no reload, so a conflict would block resuming it.
+    if (!isNewer && (editable || !conflictRef.current)) {
+      latestDraftRevisionRef.current = getTicketUiStateRevision(ticket.id, scope)
+      return
+    }
+    if (editable && (dirty || conflictRef.current)) {
+      rememberTicketUiStateRevision(ticket.id, scope, revision)
+      conflictRef.current = true
+      setSaveState('conflict')
+      return
+    }
+    applyStoredDraft(uiStateData)
+  }, [applyStoredDraft, dirty, draftRestored, editable, scope, submitError, ticket.id, uiStateData])
+
+  // The round can report a newer draft before the draft itself is read again.
+  const { refetch: refetchUiState } = uiState
+  const roundDraftRevision = round?.draftRevision ?? 0
+  useEffect(() => {
+    if (draftRestored && roundDraftRevision > getTicketUiStateRevision(ticket.id, scope)) void refetchUiState()
+  }, [draftRestored, refetchUiState, roundDraftRevision, scope, ticket.id])
 
   useEffect(() => {
     if (uiState.data?.updatedAt) setLastSavedAt(new Date(uiState.data.updatedAt))
@@ -417,7 +472,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       if (decisionInFlightRef.current) {
         saveAfterFailedDecisionRef.current = () => {
           // A view opened since may have saved newer results.
-          if (getTicketUiStateRevision(ticket.id, scope) === latestDraftRevisionRef.current) save()
+          if (getTicketUiStateRevision(ticket.id, scope) === decisionRevisionRef.current) save()
         }
       }
       else if (!submit.isPending && !skip.isPending) save()
@@ -488,13 +543,13 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   const coverageSourceItemTotal = round ? Object.values(round.coverageSummary.sourceItemCounts).reduce((sum, count) => sum + count, 0) : 0
   const evidenceMutationInProgress = uploadingEvidenceKeys.size > 0 || removingEvidenceIds.size > 0
 
-  const mutationBase = useCallback((actionId = newManualQaActionId('manual-qa'), revision = latestDraftRevisionRef.current) => ({
+  const mutationBase = useCallback((actionId = newManualQaActionId('manual-qa'), revision = Math.max(getTicketUiStateRevision(ticket.id, scope), reportedRoundRevisionRef.current)) => ({
     ticketId: ticket.id,
     version: version!,
     actionId,
     expectedChecklistHash: checklistHash,
     expectedDraftRevision: revision,
-  }), [checklistHash, ticket.id, version])
+  }), [checklistHash, scope, ticket.id, version])
 
   const stableMutationBase = useCallback((key: string, prefix: string) => {
     const actionId = mutationIdentitiesRef.current.get(key) ?? newManualQaActionId(prefix)
@@ -503,12 +558,6 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     // every retry so a newer autosave revision cannot strand a pending action.
     return mutationBase(actionId)
   }, [mutationBase])
-
-  const rememberRefetchedRevision = useCallback((refreshedRound: typeof round) => {
-    if (typeof refreshedRound?.draftRevision === 'number') {
-      latestDraftRevisionRef.current = refreshedRound.draftRevision
-    }
-  }, [])
 
   const clearPendingEvidenceUpload = useCallback((itemId: string, key: string) => {
     setPendingEvidenceUploads((current) => ({
@@ -544,7 +593,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       mutationIdentitiesRef.current.delete(key)
     } catch (error) {
       const refreshed = await roundQuery.refetch()
-      rememberRefetchedRevision(refreshed.data)
+      reportedRoundRevisionRef.current = refreshed.data?.draftRevision ?? 0
       if (refreshed.data?.workspaceDrift?.detected !== true) {
         mutationIdentitiesRef.current.delete(key)
         return
@@ -569,7 +618,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       return null
     } catch (error) {
       const refreshed = await roundQuery.refetch()
-      rememberRefetchedRevision(refreshed.data)
+      reportedRoundRevisionRef.current = refreshed.data?.draftRevision ?? 0
       const reconciled = refreshed.data?.evidence.find((entry) => entry.id === evidenceId && entry.itemId === itemId)
       if (reconciled) {
         setUploadedEvidence((current) => [...current.filter((entry) => entry.id !== reconciled.id), reconciled])
@@ -606,7 +655,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       updateResult(itemId, { evidenceIds: (resultFor(draftRef.current, itemId).evidenceIds ?? []).filter((id) => id !== evidenceId) })
     } catch (error) {
       const refreshed = await roundQuery.refetch()
-      rememberRefetchedRevision(refreshed.data)
+      reportedRoundRevisionRef.current = refreshed.data?.draftRevision ?? 0
       const stillExists = refreshed.data?.evidence.some((entry) => entry.id === evidenceId && entry.itemId === itemId)
       if (!stillExists) {
         mutationIdentitiesRef.current.delete(key)
@@ -653,23 +702,17 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
       ...(value.trim() ? { skipReason: value } : { skipReason: undefined }),
     }))
     setDirty(true)
+    setSaveState(conflictRef.current ? 'conflict' : 'idle')
   }
 
   const reloadConflictingDraft = async () => {
     const refreshed = await uiState.refetch()
-    const restored = extractSavedDraft(refreshed.data?.data) ?? round?.draft ?? emptyDraft()
-    setDraft(restored)
-    setSkipReason(restored.skipReason ?? '')
-    latestDraftRevisionRef.current = getUiRevision(refreshed.data, round?.draftRevision ?? 0)
-    setLastSavedAt(refreshed.data?.updatedAt ? new Date(refreshed.data.updatedAt) : null)
-    setDirty(false)
-    conflictRef.current = false
-    setSaveState('idle')
+    applyStoredDraft(refreshed.data)
     setSubmitError(null)
   }
 
   const handleSubmit = async () => {
-    if (version === null || !round) return
+    if (version === null || !round || !draftRestored) return
     setSubmitError(null)
     if (evidenceMutationInProgress) {
       setSubmitError('Wait for evidence files to finish uploading or being removed before submitting.')
@@ -689,13 +732,16 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     const clickedEvidence = evidence
     const clickedRound = round
     decisionInFlightRef.current = true
+    decisionRevisionRef.current = latestDraftRevisionRef.current
     try {
       const saved = await persistDraft(false, clickedDraft)
-      const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, clickedDraft, saved.revision)
+      decisionRevisionRef.current = saved.revision
+      const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, withStoredEvidence(clickedDraft, clickedEvidence), saved.revision)
       await submit.mutateAsync({ ...mutationBase(resumableActionId('submit'), saved.revision), draft: canonicalDraft })
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Manual QA submission failed.')
-      saveAfterFailedDecisionRef.current?.()
+      if (saveAfterFailedDecisionRef.current) saveAfterFailedDecisionRef.current()
+      else if (!conflictRef.current) void refetchUiState()
     } finally {
       decisionInFlightRef.current = false
       saveAfterFailedDecisionRef.current = null
@@ -703,7 +749,7 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
   }
 
   const handleSkip = async () => {
-    if (version === null || !round || (submissionInProgress && resumableOperationType !== 'skip')) return
+    if (version === null || !round || !draftRestored || (submissionInProgress && resumableOperationType !== 'skip')) return
     setSubmitError(null)
     if (evidenceMutationInProgress) {
       setSubmitError('Wait for evidence files to finish uploading or being removed before skipping Manual QA.')
@@ -711,8 +757,8 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     }
     if (submissionInProgress) {
       try {
-        const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...round, evidence }, draftRef.current, latestDraftRevisionRef.current)
-        await skip.mutateAsync({ ...mutationBase(resumableActionId('skip')), reason: skipReason.trim() || undefined, draft: canonicalDraft })
+        const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...round, evidence }, withStoredEvidence(draftRef.current, evidence), latestDraftRevisionRef.current)
+        await skip.mutateAsync({ ...mutationBase(resumableActionId('skip'), latestDraftRevisionRef.current), reason: skipReason.trim() || undefined, draft: canonicalDraft })
       } catch (error) {
         setSubmitError(error instanceof Error ? error.message : 'Manual QA skip recovery failed.')
       }
@@ -725,14 +771,17 @@ export function ManualQAView({ ticket, readOnly = false }: ManualQAViewProps) {
     const clickedRound = round
     setDraft(skippedDraft)
     decisionInFlightRef.current = true
+    decisionRevisionRef.current = latestDraftRevisionRef.current
     try {
       const saved = await persistDraft(false, skippedDraft)
-      const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, skippedDraft, saved.revision)
+      decisionRevisionRef.current = saved.revision
+      const canonicalDraft = buildCanonicalManualQaDraft(ticket.externalId, { ...clickedRound, evidence: clickedEvidence }, withStoredEvidence(skippedDraft, clickedEvidence), saved.revision)
       await skip.mutateAsync({ ...mutationBase(resumableActionId('skip'), saved.revision), reason: skipReason.trim() || undefined, draft: canonicalDraft })
       setSkipOpen(false)
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : 'Manual QA skip failed.')
-      saveAfterFailedDecisionRef.current?.()
+      if (saveAfterFailedDecisionRef.current) saveAfterFailedDecisionRef.current()
+      else if (!conflictRef.current) void refetchUiState()
     } finally {
       decisionInFlightRef.current = false
       saveAfterFailedDecisionRef.current = null

@@ -30,6 +30,7 @@ export function startMergePoller(): () => Promise<void> {
           await syncWaitingPullRequestTicket(ticketId)
           retries.delete(ticketId)
         } catch (error) {
+          if (stopped) break
           const delay = Math.min((retry?.delay ?? POLL_INTERVAL_MS) * 2, MAX_RETRY_MS)
           retries.set(ticketId, { delay, at: Date.now() + delay })
           try {

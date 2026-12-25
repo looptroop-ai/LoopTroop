@@ -5,6 +5,7 @@ import { pushBranchRef } from '../../git/push'
 import { readWorktreeGitHookPolicy, shouldBypassGitHooks } from '../../git/hookPolicy'
 import { withGitIndexRollbackAsync } from '../../git/indexSnapshot'
 import { batchPaths, literalPathspec, pathspecInput, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
+import { isCaseVariantOfSameFile } from '../../git/repoScopedPath'
 import { parseGitPathListZ } from '../../git/statusPorcelain'
 import { runGitMutation, runGitMutationOrThrow, runGitSync, runGitSyncOrThrow } from '../../git/runCommand'
 import {
@@ -313,12 +314,21 @@ export async function commitBeadChanges(
       // A deletion no path can name is committed from the index as it stands,
       // which is only safe when nothing else is staged there.
       const committable = new Set(committableFiles)
+      const byLowerCase = new Map(committableEntries
+        .filter((entry) => entry.indexStatus !== 'D')
+        .map((entry) => [entry.path.toLowerCase(), entry.path]))
+      // `git commit -- <path>` refuses the old name of a case-only rename where the disk still finds it.
+      const renamesCaseOnly = committableEntries.some((entry) => {
+        const renamedTo = entry.indexStatus === 'D' ? byLowerCase.get(entry.path.toLowerCase()) : undefined
+        return renamedTo !== undefined && isCaseVariantOfSameFile(worktreePath, entry.path, renamedTo)
+      })
       const commitsWholeIndex = filesToCommit.length === 0
+        || renamesCaseOnly
         || stagedByIndexOnly.some((file) => isReplacedByDirectory(worktreePath, file))
       if (commitsWholeIndex) {
         const unrelated = listStagedFiles(worktreePath).filter((file) => !committable.has(file))
         if (unrelated.length > 0) {
-          return { keepIndex: false, value: { error: `cannot commit a file that a directory replaced while other files are staged: ${unrelated.join(', ')}` } }
+          return { keepIndex: false, value: { error: `cannot commit ${renamesCaseOnly ? 'a case-only rename' : 'a file that a directory replaced'} while other files are staged: ${unrelated.join(', ')}` } }
         }
       }
       const commitPaths = commitsWholeIndex ? { args: [] } : pathspecInput(filesToCommit)
@@ -395,7 +405,9 @@ export function captureBeadDiff(
   beadStartCommit: string,
 ): { ok: true; diff: string } | { ok: false; error: string } {
   const result = runGitOpSafe(worktreePath, [
-    'diff', '--no-ext-diff', '--no-color', beadStartCommit, 'HEAD', '--', ...REPO_SCOPE_PATHSPECS,
+    // The diff viewer reads file names from plain `a/` and `b/` headers, whatever the user's Git config says.
+    '-c', 'core.quotePath=false',
+    'diff', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', beadStartCommit, 'HEAD', '--', ...REPO_SCOPE_PATHSPECS,
   ])
   return result.ok ? { ok: true, diff: result.stdout } : { ok: false, error: result.error }
 }

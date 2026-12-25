@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { StatementSync } from 'node:sqlite'
 import { clearProjectDatabaseCache, getProjectDatabase } from '../../db/project'
 import { sqlite } from '../../db/index'
 import { appendLogEvent } from '../../log/executionLog'
@@ -690,6 +691,106 @@ describe('ticket log projection API', () => {
     // A page size below one asks SQLite for nothing, and the walk would end on the first
     // turn — a complete export replaced by an empty one, with nothing to say so.
     await expect(exportLogEntries(ticket.id, query, { pageSize: 0 })).rejects.toThrow(RangeError)
+  })
+
+  describe.each(['ai', 'activity'] as const)('%s history read as one set', (view) => {
+    function seed(count = 5) {
+      const fixture = createLogTestTicket()
+      const rows = Array.from({ length: count }, (_, index) => ({
+        type: 'model_output', phase: 'CODING', phaseAttempt: 1, source: 'opencode', audience: 'ai', kind: 'prompt',
+        op: 'append', entryId: `row-${index}`, timestamp: `2026-01-01T00:00:0${index}.000Z`, content: `row-${index}`,
+      }))
+      appendFileSync(fixture.paths.executionLogPath, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+      return fixture
+    }
+    const query = { scope: 'phase', phase: 'CODING', view } as const
+
+    /** Runs `change` when the export catches up for its second slice. */
+    async function exportWhile(ticketId: string, path: string, change: () => void) {
+      const realStat = fsPromises.stat
+      let catchUps = 0
+      const stat = vi.spyOn(fsPromises, 'stat').mockImplementation((target, options) => {
+        if (target === path && ++catchUps === 2) change()
+        return realStat(target, options)
+      })
+      try {
+        const exported = await exportLogEntries(ticketId, query, { pageSize: 2 })
+        expect(catchUps).toBeGreaterThan(1)
+        return exported
+      } finally {
+        stat.mockRestore()
+      }
+    }
+
+    function countSetQueries() {
+      const read = { count: 0 }
+      const spies = (['all', 'get'] as const).map((method) => {
+        const real = StatementSync.prototype[method] as (...args: unknown[]) => unknown
+        return vi.spyOn(StatementSync.prototype, method).mockImplementation(function (this: StatementSync, ...args: unknown[]) {
+          if (/text_lines|LIMIT/.test(this.sourceSQL) && this.sourceSQL.includes('execution_log_projection')) read.count += 1
+          return real.apply(this, args) as never
+        })
+      })
+      return { read, restore: () => spies.forEach(spy => spy.mockRestore()) }
+    }
+
+    it('chooses the exported rows once however many slices they fill', async () => {
+      const { ticket } = seed()
+      await queryLogPage(ticket.id, { ...query, limit: 1 })
+      const { read, restore } = countSetQueries()
+      try {
+        const exported = await exportLogEntries(ticket.id, query, { pageSize: 1 })
+        expect(exported?.map(entry => entry.content)).toEqual(['row-0', 'row-1', 'row-2', 'row-3', 'row-4'])
+        expect(read.count).toBe(1)
+      } finally {
+        restore()
+      }
+    })
+
+    it('reads a first page and its totals in one query, and reports zero totals for no rows', async () => {
+      const { ticket } = seed()
+      await queryLogPage(ticket.id, { ...query, limit: 1 })
+      const { read, restore } = countSetQueries()
+      try {
+        const page = await queryLogPage(ticket.id, { ...query, limit: 2 })
+        expect(page).toMatchObject({
+          entries: [{ content: 'row-3' }, { content: 'row-4' }], hasOlder: true, totalEntries: 5, totalTextLines: 5,
+        })
+        expect(read.count).toBe(1)
+      } finally {
+        restore()
+      }
+      expect(await queryLogPage(ticket.id, { ...query, phase: 'DRAFTING_PRD', limit: 2 })).toMatchObject({
+        entries: [], olderCursor: null, hasOlder: false, totalEntries: 0, totalTextLines: 0,
+      })
+    })
+
+    it('returns nothing rather than a prefix when the ticket is deleted between two slices', async () => {
+      const { ticket } = seed()
+      await queryLogPage(ticket.id, { ...query, limit: 1 })
+      const context = getTicketContext(ticket.id)!
+      const pause = vi.spyOn(globalThis, 'setImmediate').mockImplementationOnce(((resume: () => void) => {
+        getProjectDatabase(context.projectRoot).sqlite.prepare('DELETE FROM tickets WHERE id = ?').run(context.localTicketId)
+        resume()
+      }) as never)
+      try {
+        expect(await exportLogEntries(ticket.id, query, { pageSize: 2 })).toBeNull()
+        expect(pause).toHaveBeenCalled()
+      } finally {
+        pause.mockRestore()
+      }
+    })
+
+    it('leaves out rows pruned and uses rows changed while the export runs', async () => {
+      const { ticket, paths } = seed()
+      const context = getTicketContext(ticket.id)!
+      const { sqlite: projectSqlite } = getProjectDatabase(context.projectRoot)
+      const exported = await exportWhile(ticket.id, paths.executionLogPath, () => {
+        projectSqlite.prepare("DELETE FROM execution_log_projection WHERE json_extract(entry_json, '$.entryId') = 'row-1'").run()
+        projectSqlite.prepare("UPDATE execution_log_projection SET entry_json = replace(entry_json, '\"content\":\"row-0\"', '\"content\":\"changed\"') WHERE json_extract(entry_json, '$.entryId') = 'row-0'").run()
+      })
+      expect(exported?.map(entry => entry.content)).toEqual(['changed', 'row-2', 'row-3', 'row-4'])
+    })
   })
 
   it('counts logical text lines for the complete filtered result without applying the page cursor', async () => {

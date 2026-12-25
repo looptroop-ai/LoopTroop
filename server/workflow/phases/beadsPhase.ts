@@ -33,7 +33,7 @@ import {
 } from '@shared/refinementDiffArtifacts'
 import { getErrorMessage } from '@shared/typeGuards'
 
-import { adapter, phaseIntermediate } from './state'
+import { adapter, phaseIntermediate, throwIfRuntimeStopping } from './state'
 import {
   emitPhaseLog,
   emitOpenCodeSessionLogs,
@@ -764,6 +764,7 @@ export async function handleBeadsRefine(
     refinedContent = refinementRun.content
     refinementRawAttempts = refinementRun.rawAttempts
   } catch (error) {
+    throwIfRuntimeStopping(ticketId)
     emitPhaseLog(
       ticketId,
       context.externalId,

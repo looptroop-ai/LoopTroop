@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowDownToLine, Copy, Ellipsis, History, LoaderCircle, MessageCircle, Pencil, Plus, Search, Send, Settings, X } from 'lucide-react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import type { AssistantMessage, AssistantScope, AssistantSession, AssistantSessionSummary } from '@shared/assistant'
@@ -230,7 +230,8 @@ export function AssistantWidget({ open, launcherVisible, onOpen, onDismiss, onOp
           ...(windowPosition ? { left: windowPosition.left, top: windowPosition.top, right: 'auto', bottom: 'auto' } : {}),
         }}
         onKeyDown={(event) => {
-          if (event.key !== 'Escape') return
+          // Prevented: the rename dialog or the options menu, whose events bubble here through React, took it.
+          if (event.key !== 'Escape' || event.defaultPrevented) return
           event.stopPropagation()
           onDismiss()
         }}
@@ -434,7 +435,8 @@ function AssistantConversation({
     return () => cancelAnimationFrame(frame)
   }, [activeClosing, activeSession?.canResume, assistant.activeId, assistant.loading, assistant.openIds, assistant.opening, chatModelConfigured, historyOpen, open, profileLoading])
 
-  useEffect(() => {
+  // Before paint: a scroll made as soon as the conversation shows must not be pinned back to the bottom.
+  useLayoutEffect(() => {
     if (!assistant.activeId) return
     enableAutoScroll()
     scheduleScrollToBottom('auto')

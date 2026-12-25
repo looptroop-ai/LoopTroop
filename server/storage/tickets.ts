@@ -29,6 +29,7 @@ export {
   readTicketFile,
   removeTicketFile,
   findProjectExecutionBandConflict,
+  reserveProjectExecutionBand,
   parseLockedCouncilMembers,
   parseLockedCouncilMemberVariants,
 } from './ticketQueries'

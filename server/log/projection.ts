@@ -571,9 +571,16 @@ const AI_VISIBLE_ROWS = `ai_visible = 1 AND channel IN ('normal', 'ai') AND NOT 
 const AI_START_TIMESTAMP = `(SELECT MIN(origin.timestamp) FROM execution_log_projection AS origin
   WHERE origin.ticket_id = p.ticket_id AND origin.mirror_key = p.mirror_key
     AND origin.mirror_occurrence = p.mirror_occurrence AND origin.channel IN ('normal', 'ai'))`
-// Invalid timestamps are deliberately the newest request group so the API's
-// oldest-first page payload and export place undated AI rows last.
-const AI_START_RANK = `(CASE WHEN ${AI_START_TIMESTAMP} = '' THEN 1 ELSE 0 END)`
+
+function aiRowsSql(where: string): string {
+  // Materialized so the start timestamp is looked up once per row, not once per use in the sort.
+  return `WITH ai_selected AS MATERIALIZED (
+    SELECT p.rowid AS row_id, p.channel, p.identity, p.ordinal, p.mirror_key AS sort_key, p.mirror_occurrence, p.text_lines,
+      ${AI_START_TIMESTAMP} AS sort_timestamp
+    FROM execution_log_projection AS p
+    WHERE ${where}
+  ) `
+}
 
 // DEBUG is the forensic view: keep ordinary LoopTroop rows, direct debug rows,
 // the winning AI mirror, and native OpenCode rows for this ticket's sessions.
@@ -624,11 +631,13 @@ function activityRowsSql(where: string): string {
     SELECT ticket_id, channel, identity FROM activity_details
     WHERE first_detail_order = 1 OR last_detail_order = 1
   ), activity_selected AS (
-    SELECT p.*,
+    SELECT p.rowid AS row_id, p.channel, p.identity, p.ordinal, p.mirror_occurrence, p.text_lines,
+      (p.channel || ':' || printf('%020d', p.ordinal) || ':' || p.identity) AS sort_key,
       CASE WHEN p.entry_kind = 'session'
-        THEN p.updated_timestamp ELSE p.timestamp END AS activity_timestamp
+        THEN p.updated_timestamp ELSE p.timestamp END AS sort_timestamp
     FROM activity_selected_keys AS selected
-    JOIN execution_log_projection AS p USING (ticket_id, channel, identity)
+    -- CROSS keeps the keys outermost; the planner otherwise scans them once per log row.
+    CROSS JOIN execution_log_projection AS p USING (ticket_id, channel, identity)
   ) `
 }
 
@@ -1741,52 +1750,21 @@ async function queryDebugPage(
   }
 }
 
-export async function queryLogPage(
-  ticketId: string,
-  query: LogPageQuery,
-  { truncateActivity = true }: { truncateActivity?: boolean } = {},
-) {
-  await catchUpLogProjection(ticketId)
-  const storage = ensureProjectionSchema(ticketId)
-  if (!storage) return null
-  const { context, sqlite } = storage
-  const before = decodeCursor(query.before)
-  const scopeKey = createHash('sha256').update(JSON.stringify([
-    ticketId, query.scope, query.view, query.phase, query.phaseAttempt,
-    query.modelId, query.beadId, query.startedAt, query.endedAt,
-  ])).digest('hex')
-  if (before && before.scopeKey !== scopeKey) throw new HistoricalLogCursorExpiredError()
-  const shouldIncludeTotals = query.includeTotals !== false && before === null
+function scopeFilter(query: Omit<LogPageQuery, 'limit'>, localTicketId: number) {
   const clauses = ['ticket_id = ?']
-  const params: SQLInputValue[] = [context.localTicketId]
+  const params: SQLInputValue[] = [localTicketId]
   if (query.scope === 'phase' && query.phase) { clauses.push('phase = ?'); params.push(query.phase) }
   if (typeof query.phaseAttempt === 'number') { clauses.push('phase_attempt = ?'); params.push(query.phaseAttempt) }
   if (query.beadId) { clauses.push('bead_id = ?'); params.push(query.beadId) }
-  if (query.view === 'debug') return queryDebugPage(storage, query, before, clauses, params, scopeKey)
+  return { clauses, params }
+}
+
+function addTimeWindow(query: Omit<LogPageQuery, 'limit'>, clauses: string[], params: SQLInputValue[]) {
   if (query.startedAt) { clauses.push('timestamp >= ?'); params.push(query.startedAt) }
   if (query.endedAt) { clauses.push('timestamp <= ?'); params.push(query.endedAt) }
-  let modelIds: string[] | undefined
-  if (shouldIncludeTotals) {
-    // Tabs describe the whole scope, even when the selected view or model has
-    // no rows on this page. Use the same explicit-id precedence as model rows.
-    const modelSql = `
-      SELECT model_id FROM (
-        SELECT DISTINCT model_id FROM execution_log_projection
-        WHERE ${clauses.join(' AND ')} AND ai_visible = 1 AND model_id IS NOT NULL
-      ) AS candidate
-      WHERE EXISTS (
-        SELECT 1 FROM execution_log_projection AS p
-        WHERE ${clauses.join(' AND ')} AND ${AI_VISIBLE_ROWS} AND p.model_id = candidate.model_id
-      )
-      ORDER BY model_id
-    `
-    let modelStatement = storage.statements.queryPages.get(modelSql)
-    if (!modelStatement) {
-      modelStatement = sqlite.prepare(modelSql)
-      storage.statements.queryPages.set(modelSql, modelStatement)
-    }
-    modelIds = (modelStatement.all(...params, ...params) as Array<{ model_id: string }>).map(row => row.model_id)
-  }
+}
+
+function addViewFilter(query: Omit<LogPageQuery, 'limit'>, clauses: string[], params: SQLInputValue[]) {
   if (query.view === 'activity') {
     // Keep lifecycle evidence independent of the selected log tab without reading raw/native debug logs.
     clauses.push(DEBUG_VISIBLE_ROWS)
@@ -1827,90 +1805,155 @@ export async function queryLogPage(
     clauses.push('model_id = ?')
     params.push(query.modelId)
   }
-  const countWhere = clauses.join(' AND ')
-  const activitySql = query.view === 'activity' ? activityRowsSql(countWhere) : ''
-  const countSql = query.view === 'activity'
-    ? `${activitySql}
-      SELECT COUNT(*) AS total_entries, COALESCE(SUM(text_lines), 0) AS total_text_lines
-      FROM activity_selected AS p`
-    : `
-      SELECT COUNT(*) AS total_entries, COALESCE(SUM(text_lines), 0) AS total_text_lines
-      FROM execution_log_projection AS p
-      WHERE ${countWhere}
-    `
-  let counts: { total_entries: number; total_text_lines: number } | null = null
-  if (shouldIncludeTotals) {
-    let countStatement = storage.statements.queryPages.get(countSql)
-    if (!countStatement) {
-      countStatement = sqlite.prepare(countSql)
-      storage.statements.queryPages.set(countSql, countStatement)
-    }
-    counts = countStatement.get(...params) as { total_entries: number; total_text_lines: number }
-  }
+}
 
-  const pageClauses = query.view === 'activity' ? [] : [...clauses]
-  const pageParams = query.view === 'activity' ? [] : [...params]
-  const chronologicalView = query.view === 'ai' || query.view === 'activity'
-  const timestamp = query.view === 'ai' ? AI_START_TIMESTAMP : query.view === 'activity' ? 'activity_timestamp' : 'timestamp'
-  const timestampRank = query.view === 'ai' ? AI_START_RANK : `(CASE WHEN ${timestamp} = '' THEN 1 ELSE 0 END)`
-  const activitySortKey = "(p.channel || ':' || printf('%020d', p.ordinal) || ':' || p.identity)"
-  const mirrorKey = query.view === 'activity' ? activitySortKey : 'p.mirror_key'
-  if (before !== null) {
-    if (chronologicalView) {
-      const rank = before.timestamp === '' ? 1 : 0
-      pageClauses.push(`(
-        ${timestampRank} < ?
-        OR (${timestampRank} = ? AND ${timestamp} < ?)
-        OR (${timestampRank} = ? AND ${timestamp} = ? AND ${mirrorKey} < ?)
-        OR (${timestampRank} = ? AND ${timestamp} = ? AND ${mirrorKey} = ? AND p.mirror_occurrence < ?)
-      )`)
-      pageParams.push(
-        rank,
-        rank, before.timestamp,
-        rank, before.timestamp, before.mirrorKey,
-        rank, before.timestamp, before.mirrorKey, before.mirrorOccurrence,
-      )
-    } else {
-      pageClauses.push('ordinal < ?')
-      pageParams.push(before.ordinal)
-    }
+interface ChronologicalRow {
+  row_id: number
+  channel: string
+  identity: string
+  ordinal: number
+  sort_timestamp: string
+  sort_key: string
+  mirror_occurrence: number
+  total_entries?: number
+  total_text_lines?: number
+}
+
+/** The AI and ACTIVITY rows newest first, without their bodies: those are read only for rows that are returned. */
+function readChronologicalRows(
+  storage: ProjectionStorage,
+  view: 'ai' | 'activity',
+  clauses: string[],
+  params: SQLInputValue[],
+  { before = null, limit = -1, totals = false }: { before?: LogCursor | null; limit?: number; totals?: boolean } = {},
+): ChronologicalRow[] {
+  const where = clauses.join(' AND ')
+  // Invalid timestamps are deliberately the newest request group so the API's
+  // oldest-first page payload and export place undated AI rows last.
+  const rank = "(CASE WHEN sort_timestamp = '' THEN 1 ELSE 0 END)"
+  const sql = `${view === 'ai' ? aiRowsSql(where) : activityRowsSql(where)}
+    SELECT row_id, channel, identity, ordinal, sort_timestamp, sort_key, mirror_occurrence
+      ${totals ? ', COUNT(*) OVER () AS total_entries, SUM(text_lines) OVER () AS total_text_lines' : ''}
+    FROM ${view === 'ai' ? 'ai_selected' : 'activity_selected'}
+    ${before ? `WHERE (${rank}, sort_timestamp, sort_key, mirror_occurrence) < (?, ?, ?, ?)` : ''}
+    ORDER BY ${rank} DESC, sort_timestamp DESC, sort_key DESC, mirror_occurrence DESC
+    LIMIT ?`
+  return prepareQuery(storage, sql).all(
+    ...params,
+    ...(before ? [before.timestamp === '' ? 1 : 0, before.timestamp, before.mirrorKey, before.mirrorOccurrence] : []),
+    limit,
+  ) as unknown as ChronologicalRow[]
+}
+
+function readChronologicalEntry(view: 'ai' | 'activity', row: ChronologicalRow, entryJson: string): Record<string, unknown> {
+  const entry = readStoredEntry(entryJson)
+  if (row.sort_timestamp) entry.timestamp = row.sort_timestamp
+  if (view === 'ai') {
+    entry._logMirrorKey = row.sort_key
+    entry._logMirrorOccurrence = row.mirror_occurrence
   }
-  const where = pageClauses.length > 0 ? pageClauses.join(' AND ') : '1 = 1'
-  const order = chronologicalView
-    ? `${timestampRank} DESC, sort_timestamp DESC, ${mirrorKey} DESC, p.mirror_occurrence DESC`
-    : 'ordinal DESC'
-  const from = query.view === 'activity' ? 'activity_selected AS p' : 'execution_log_projection AS p'
-  const sql = `${activitySql} SELECT ordinal, ${timestamp} AS sort_timestamp, ${mirrorKey} AS mirror_key, mirror_occurrence, entry_json FROM ${from} WHERE ${where} ORDER BY ${order} LIMIT ?`
-  let statement = storage.statements.queryPages.get(sql)
+  return entry
+}
+
+function prepareQuery({ sqlite, statements }: ProjectionStorage, sql: string) {
+  let statement = statements.queryPages.get(sql)
   if (!statement) {
     statement = sqlite.prepare(sql)
-    storage.statements.queryPages.set(sql, statement)
+    statements.queryPages.set(sql, statement)
   }
-  const rowParams = query.view === 'activity' ? [...params, ...pageParams] : pageParams
-  const rows = statement.all(...rowParams, query.limit + 1) as Array<{
+  return statement
+}
+
+export async function queryLogPage(
+  ticketId: string,
+  query: LogPageQuery,
+) {
+  await catchUpLogProjection(ticketId)
+  const storage = ensureProjectionSchema(ticketId)
+  if (!storage) return null
+  const { context } = storage
+  const before = decodeCursor(query.before)
+  const scopeKey = createHash('sha256').update(JSON.stringify([
+    ticketId, query.scope, query.view, query.phase, query.phaseAttempt,
+    query.modelId, query.beadId, query.startedAt, query.endedAt,
+  ])).digest('hex')
+  if (before && before.scopeKey !== scopeKey) throw new HistoricalLogCursorExpiredError()
+  const shouldIncludeTotals = query.includeTotals !== false && before === null
+  const { clauses, params } = scopeFilter(query, context.localTicketId)
+  if (query.view === 'debug') return queryDebugPage(storage, query, before, clauses, params, scopeKey)
+  addTimeWindow(query, clauses, params)
+  let modelIds: string[] | undefined
+  if (shouldIncludeTotals) {
+    // Tabs describe the whole scope, even when the selected view or model has
+    // no rows on this page. Use the same explicit-id precedence as model rows.
+    const modelSql = `
+      SELECT model_id FROM (
+        SELECT DISTINCT model_id FROM execution_log_projection
+        WHERE ${clauses.join(' AND ')} AND ai_visible = 1 AND model_id IS NOT NULL
+      ) AS candidate
+      WHERE EXISTS (
+        SELECT 1 FROM execution_log_projection AS p
+        WHERE ${clauses.join(' AND ')} AND ${AI_VISIBLE_ROWS} AND p.model_id = candidate.model_id
+      )
+      ORDER BY model_id
+    `
+    modelIds = (prepareQuery(storage, modelSql).all(...params, ...params) as Array<{ model_id: string }>).map(row => row.model_id)
+  }
+  addViewFilter(query, clauses, params)
+  if (query.view === 'ai' || query.view === 'activity') {
+    const { view } = query
+    const rows = readChronologicalRows(storage, view, clauses, params, {
+      before, limit: query.limit + 1, totals: shouldIncludeTotals,
+    })
+    const hasOlder = rows.length > query.limit
+    const page = rows.slice(0, query.limit)
+    const oldest = page.at(-1)
+    const body = prepareQuery(storage, 'SELECT entry_json FROM execution_log_projection WHERE rowid = ?')
+    return {
+      entries: page.reverse().map(row => {
+        const entry = readChronologicalEntry(view, row, (body.get(row.row_id) as { entry_json: string }).entry_json)
+        if (view === 'activity' && entry.kind !== 'milestone' && entry.kind !== 'session' && entry.kind !== 'error') {
+          for (const field of ['content', 'message'] as const) {
+            const text = entry[field]
+            if (typeof text === 'string') entry[field] = text.trim().slice(0, 256)
+          }
+        }
+        return entry
+      }),
+      olderCursor: hasOlder && oldest ? Buffer.from(JSON.stringify({
+        scopeKey,
+        ordinal: oldest.ordinal, timestamp: oldest.sort_timestamp,
+        mirrorKey: oldest.sort_key, mirrorOccurrence: oldest.mirror_occurrence,
+      })).toString('base64url') : null,
+      hasOlder,
+      ...(shouldIncludeTotals ? {
+        totalEntries: rows[0]?.total_entries ?? 0,
+        totalTextLines: rows[0]?.total_text_lines ?? 0,
+        modelIds,
+      } : {}),
+    }
+  }
+
+  let counts: { total_entries: number; total_text_lines: number } | null = null
+  if (shouldIncludeTotals) {
+    counts = prepareQuery(storage, `
+      SELECT COUNT(*) AS total_entries, COALESCE(SUM(text_lines), 0) AS total_text_lines
+      FROM execution_log_projection AS p
+      WHERE ${clauses.join(' AND ')}
+    `).get(...params) as { total_entries: number; total_text_lines: number }
+  }
+  if (before) { clauses.push('ordinal < ?'); params.push(before.ordinal) }
+  const rows = prepareQuery(storage, `
+    SELECT ordinal, timestamp AS sort_timestamp, p.mirror_key AS mirror_key, mirror_occurrence, entry_json
+    FROM execution_log_projection AS p WHERE ${clauses.join(' AND ')} ORDER BY ordinal DESC LIMIT ?
+  `).all(...params, query.limit + 1) as Array<{
     ordinal: number; sort_timestamp: string; mirror_key: string; mirror_occurrence: number; entry_json: string
   }>
   const hasOlder = rows.length > query.limit
   const page = rows.slice(0, query.limit)
   const oldest = page.at(-1)
   return {
-    entries: page.reverse().map(row => {
-      const entry = readStoredEntry(row.entry_json)
-      if (query.view === 'activity' && truncateActivity && entry.kind !== 'milestone' && entry.kind !== 'session' && entry.kind !== 'error') {
-        for (const field of ['content', 'message'] as const) {
-          const text = entry[field]
-          if (typeof text === 'string') entry[field] = text.trim().slice(0, 256)
-        }
-      }
-      if (query.view === 'ai' || query.view === 'activity') {
-        if (row.sort_timestamp) entry.timestamp = row.sort_timestamp
-      }
-      if (query.view === 'ai') {
-        entry._logMirrorKey = row.mirror_key
-        entry._logMirrorOccurrence = row.mirror_occurrence
-      }
-      return entry
-    }),
+    entries: page.reverse().map(row => readStoredEntry(row.entry_json)),
     olderCursor: hasOlder && oldest ? Buffer.from(JSON.stringify({
       scopeKey,
       ordinal: oldest.ordinal, timestamp: oldest.sort_timestamp,
@@ -1937,6 +1980,48 @@ export async function queryLogPage(
  */
 const EXPORT_PAGE_SIZE = 2000
 
+/**
+ * The whole AI or ACTIVITY history. Choosing and ordering its rows reads the complete scope, so that
+ * happens once; only the bodies are read in slices, which keeps other requests moving.
+ */
+async function exportChronologicalEntries(
+  ticketId: string,
+  query: Omit<LogPageQuery, 'before' | 'limit'> & { view: 'ai' | 'activity' },
+  sliceSize: number,
+) {
+  await catchUpLogProjection(ticketId)
+  let storage = ensureProjectionSchema(ticketId)
+  if (!storage) return null
+  const { clauses, params } = scopeFilter(query, storage.context.localTicketId)
+  addTimeWindow(query, clauses, params)
+  addViewFilter(query, clauses, params)
+  const rows = readChronologicalRows(storage, query.view, clauses, params)
+  const entries: Record<string, unknown>[] = []
+  for (let start = 0; start < rows.length; start += sliceSize) {
+    if (start > 0) {
+      await yieldToEventLoop()
+      await catchUpLogProjection(ticketId)
+      storage = ensureProjectionSchema(ticketId)
+      // Losing the ticket midway leaves a prefix, not an export; see below.
+      if (!storage) return null
+    }
+    const { localTicketId } = storage.context
+    // Looked up by name, never by rowid: a rebuilt log can give a rowid to another entry. An AI row is
+    // read through its mirror pair, whose surviving side can change while the export runs.
+    const body = query.view === 'ai'
+      ? prepareQuery(storage, `SELECT entry_json FROM execution_log_projection AS p
+          WHERE ticket_id = ? AND mirror_key = ? AND mirror_occurrence = ? AND ${AI_VISIBLE_ROWS}`)
+      : storage.statements.selectEntry
+    for (const row of rows.slice(start, start + sliceSize)) {
+      const stored = (query.view === 'ai'
+        ? body.get(localTicketId, row.sort_key, row.mirror_occurrence)
+        : body.get(localTicketId, row.channel, row.identity)) as { entry_json: string } | undefined
+      if (stored) entries.push(readChronologicalEntry(query.view, row, stored.entry_json))
+    }
+  }
+  return entries.reverse()
+}
+
 export async function exportLogEntries(
   ticketId: string,
   query: Omit<LogPageQuery, 'before' | 'limit'>,
@@ -1947,6 +2032,10 @@ export async function exportLogEntries(
   // history — an empty export where a complete one was expected, and no error anywhere.
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) {
     throw new RangeError(`exportLogEntries pageSize must be a positive integer, received ${pageSize}`)
+  }
+
+  if (query.view === 'ai' || query.view === 'activity') {
+    return exportChronologicalEntries(ticketId, { ...query, view: query.view }, pageSize)
   }
 
   // Pages run newest-first and each page is ordered oldest-first inside itself, so the
@@ -1964,7 +2053,7 @@ export async function exportLogEntries(
           limit: pageSize,
           includeTotals: false,
           ...(before ? { before } : {}),
-        }, { truncateActivity: false })
+        })
         // Losing the ticket midway leaves a prefix, not an export. Three call sites read
         // this endpoint as the whole record, so half of one must not come back looking
         // complete — the same reason there is no row cap here.

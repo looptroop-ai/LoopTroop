@@ -2071,7 +2071,7 @@ function readTcpStats(): TcpStats {
   const platform = detectPlatform()
   try {
     if (platform === 'linux' || platform === 'wsl') {
-      const result = runShell('ss -tn 2>/dev/null | tail -n +2', 3000)
+      const result = runShell('ss -tan 2>/dev/null | tail -n +2', 3000)
       if (result.exitCode !== 0 || result.error) return { established: 0, timeWait: 0, closeWait: 0, listen: 0, error: result.stderr || result.error }
       const lines = result.stdout.split('\n').filter(Boolean)
       const count = (state: string) => lines.filter((l) => l.startsWith(state)).length

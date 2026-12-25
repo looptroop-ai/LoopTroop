@@ -56,8 +56,6 @@ export interface ExistingProjectMetadata {
   activeTicketCount: number
 }
 
-export type ExistingStateAction = 'restore' | 'clear_tickets' | 'start_fresh'
-
 export type ProjectConflictKind = 'folder' | 'name' | 'shortname'
 
 export interface ProjectIdentityConflict {
@@ -263,12 +261,6 @@ function ensureLocalProject(projectRoot: string, input?: ProjectAttachmentInput)
     })
     .returning()
     .get()
-}
-
-export function hasLoopTroopState(projectRoot: string): boolean {
-  const repoRoot = resolveGitRepoRoot(projectRoot)
-  if (!repoRoot) return false
-  return !!readLocalProject(repoRoot)
 }
 
 /**

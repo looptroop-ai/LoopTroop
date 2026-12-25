@@ -7,8 +7,6 @@ export const GLOBAL_RULE_PROMPT_IDS = [
   'GENERAL_CONVERSATIONAL_RULES',
 ] as const
 
-export type GlobalRulePromptId = (typeof GLOBAL_RULE_PROMPT_IDS)[number]
-
 export interface PromptCatalogEntry {
   /** Prompt template id, matching a key of `ALL_PROMPTS` on the server. */
   id: string

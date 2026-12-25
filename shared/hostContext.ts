@@ -4,7 +4,6 @@ export const hostPlatformSchema = z.enum(['windows', 'macos', 'linux'])
 export type HostPlatform = z.infer<typeof hostPlatformSchema>
 
 export const hostEnvironmentSchema = z.enum(['native', 'wsl'])
-export type HostEnvironment = z.infer<typeof hostEnvironmentSchema>
 
 export const commandShellSchema = z.enum(['posix', 'cmd', 'powershell'])
 export type CommandShellKind = z.infer<typeof commandShellSchema>

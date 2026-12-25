@@ -41,11 +41,12 @@ export function requestRecoveryReload(
   }
 
   const now = options.now?.() ?? Date.now()
-  const storage = options.storage ?? window.sessionStorage
   const reload = options.reload ?? (() => window.location.reload())
   const schedule = options.setTimeout ?? ((handler, timeout) => window.setTimeout(handler, timeout))
 
   try {
+    // Inside the try: with site data blocked, reading `sessionStorage` itself throws.
+    const storage = options.storage ?? window.sessionStorage
     const lastReload = parseRecoveryReloadRecord(storage.getItem(RECOVERY_RELOAD_STORAGE_KEY))
     if (lastReload && now - lastReload.at < RECOVERY_RELOAD_COOLDOWN_MS) {
       return false

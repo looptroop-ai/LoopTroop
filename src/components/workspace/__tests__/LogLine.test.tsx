@@ -33,4 +33,19 @@ describe('LogEntryRow', () => {
     rerender(<LogEntryRow entry={{ ...entry, line: 'second line', beadId: undefined }} index={1} showModelName />)
     expect(renders()).toBe(afterMount + 4)
   })
+
+  it('renders two identical structured sections without a duplicate key', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const entry = normalizeLogRecord({
+      entryId: 'tool',
+      kind: 'tool',
+      content: '[TOOL] bash\n\nOutput:\nsame\n\nOutput:\nsame\n\nOutput:\nend',
+      timestamp: '2026-04-29T15:25:08.000Z',
+    }, 'CODING')
+    render(<LogEntryRow entry={entry} index={0} showModelName={false} />)
+
+    expect(screen.getAllByText('Output:')).toHaveLength(3)
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
 })

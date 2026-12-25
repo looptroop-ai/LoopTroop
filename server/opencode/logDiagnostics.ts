@@ -302,6 +302,8 @@ function parseNativeLogLine(
   line: string,
   sessionIdSet: Set<string>,
 ): { record: OpenCodeNativeLogEntry; timestampUnreadable: boolean } | null {
+  // readField can only match this literal; most lines lack it, and its regex scan is the expensive part.
+  if (!line.includes('session.id=')) return null
   const rawSessionId = readField(line, 'session.id')
   if (!rawSessionId || !sessionIdSet.has(rawSessionId)) return null
 

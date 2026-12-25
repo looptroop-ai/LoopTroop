@@ -1317,9 +1317,9 @@ describe('doctor command', () => {
    * there is no later point at which it could be given up on.
    */
   describe('probing external commands', () => {
-    it('gives up on a command that does not answer', () => {
+    it('gives up on a command that does not answer', async () => {
       const started = Date.now()
-      const result = runProbe(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], 500)
+      const result = await runProbe(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], 500)
 
       expect(result.kind).toBe('timed-out')
       // The deadline, not the command's own lifetime: without a timeout this
@@ -1327,14 +1327,14 @@ describe('doctor command', () => {
       expect(Date.now() - started).toBeLessThan(30_000)
     })
 
-    it('tells a hung command apart from a missing one', () => {
+    it('tells a hung command apart from a missing one', async () => {
       // Both used to report "not found on PATH", which sends someone to install
       // a tool they already have.
-      expect(runProbe('looptroop-not-a-real-binary', ['--version'], 500).kind).toBe('unavailable')
+      expect((await runProbe('looptroop-not-a-real-binary', ['--version'], 500)).kind).toBe('unavailable')
     })
 
-    it('returns the output of a command that answers', () => {
-      const result = runProbe(process.execPath, ['--version'], 5_000)
+    it('returns the output of a command that answers', async () => {
+      const result = await runProbe(process.execPath, ['--version'], 5_000)
 
       expect(result.kind).toBe('ok')
       if (result.kind === 'ok') expect(result.output).toContain('v')
@@ -1352,7 +1352,7 @@ describe('doctor command', () => {
       if (address === 'daemon-address') vi.stubEnv('LOOPTROOP_BACKEND_PORT', '4096')
       vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))
 
-      const probe = runProbe('opencode', ['--version'], 5_000)
+      const probe = await runProbe('opencode', ['--version'], 5_000)
       expect(probe).toMatchObject({
         kind: 'unavailable',
         failure: 'exited with code 1: Error: OpenCode postinstall did not run.',
@@ -1433,13 +1433,13 @@ describe('doctor command', () => {
       expect(lines).toContain(`LoopTroop cannot run until these are fixed: ${failing.join(', ')}.`)
     })
 
-    it('does not pass daemon credentials to a probe child', () => {
+    it('does not pass daemon credentials to a probe child', async () => {
       const ambientApiToken = process.env.LOOPTROOP_API_TOKEN
       const ambientDevEventToken = process.env.LOOPTROOP_DEV_EVENT_TOKEN
       process.env.LOOPTROOP_API_TOKEN = 'doctor-test-api-token'
       process.env.LOOPTROOP_DEV_EVENT_TOKEN = 'doctor-test-event-token'
       try {
-        const result = runProbe(
+        const result = await runProbe(
           process.execPath,
           ['-e', 'process.stdout.write(JSON.stringify({ api: process.env.LOOPTROOP_API_TOKEN, event: process.env.LOOPTROOP_DEV_EVENT_TOKEN }))'],
           5_000,

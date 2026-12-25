@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   RECOVERY_RELOAD_COOLDOWN_MS,
   RECOVERY_RELOAD_DELAY_MS,
@@ -16,6 +16,18 @@ function createStorage(initialValue: string | null = null) {
 }
 
 describe('requestRecoveryReload', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('still reloads when the browser refuses access to session storage', () => {
+    vi.stubGlobal('window', {
+      get sessionStorage(): Storage { throw new DOMException('Access is denied', 'SecurityError') },
+    })
+    const setTimeout = vi.fn()
+
+    expect(requestRecoveryReload('backend-reconnect', { reload: vi.fn(), setTimeout })).toBe(true)
+    expect(setTimeout).toHaveBeenCalledTimes(1)
+  })
+
   it('schedules a reload and records the recovery source timestamp', () => {
     const storage = createStorage()
     const reload = vi.fn()

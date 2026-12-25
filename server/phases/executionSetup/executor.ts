@@ -320,9 +320,7 @@ export async function executeExecutionSetupWithRetries(
       await callbacks.onAttemptStart?.(attempt, {
         ...timing,
         baseMaxIterations: options.maxIterations,
-        isManualContinuationAttempt: hasManualContinuationBudget
-          && attempt > attemptsUsedAtStart
-          && attempt <= iterationLimit,
+        isManualContinuationAttempt,
         isExtraToolingPersistenceAttempt: iterationLimit > 0 && attempt > iterationLimit,
         extraToolingPersistenceAttempt: iterationLimit > 0
           ? Math.max(0, attempt - iterationLimit)

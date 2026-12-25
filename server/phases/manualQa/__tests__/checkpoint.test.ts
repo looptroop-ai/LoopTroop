@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInitializedTestTicket, createTestRepoManager, resetTestDb } from '../../../test/integration'
@@ -13,7 +13,7 @@ import {
   includeManualQaWorkspaceDrift,
   prepareManualQaCheckpoint,
 } from '../checkpoint'
-import { readManualQaEvents } from '../storage'
+import { getManualQaStoragePaths, readManualQaEvents } from '../storage'
 
 const race = vi.hoisted(() => ({
   afterRead: undefined as (() => void) | undefined,
@@ -164,6 +164,55 @@ describe('Manual QA workspace checkpoints', () => {
     expect(captureFinalTestDirtyFiles(setup.paths.worktreePath).map(file => file.path)).toEqual(['final-test.tmp'])
     expect(readManualQaEvents(setup.paths.ticketDir).map((event) => event.eventType))
       .toEqual(['drift_included', 'drift_discarded'])
+  })
+
+  it.each(['staged', 'committed'])('includes a file whose deletion the user already %s', async (stage) => {
+    const setup = await prepareFixture()
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    const { worktreePath } = setup.paths
+    git(worktreePath, 'rm', '-q', 'README.md')
+    if (stage === 'committed') {
+      git(worktreePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--no-verify', '-m', 'drop readme')
+    }
+
+    const included = await includeManualQaWorkspaceDrift(setup.ticket.id, 1, ['README.md'], 'include-deletion')
+
+    expect(included.resultingHead).toBe(git(worktreePath, 'rev-parse', 'HEAD'))
+    expect(git(worktreePath, 'ls-tree', '--name-only', 'HEAD', 'README.md')).toBe('')
+  })
+
+  it('commits both sides of a file the user renamed', async () => {
+    const setup = await prepareFixture()
+    await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    const { worktreePath } = setup.paths
+    renameSync(resolve(worktreePath, 'README.md'), resolve(worktreePath, 'RENAMED.md'))
+
+    await includeManualQaWorkspaceDrift(setup.ticket.id, 1, ['README.md', 'RENAMED.md'], 'include-rename')
+
+    expect(git(worktreePath, 'ls-tree', '--name-only', 'HEAD', 'README.md', 'RENAMED.md')).toBe('RENAMED.md')
+  })
+
+  it('repeats a checkpoint whose accepted deletion was committed before its baseline was saved', async () => {
+    const setup = await createInitializedTestTicket(repoManager, { title: 'Manual QA interrupted checkpoint' })
+    const baseline = captureFinalTestDirtyFiles(setup.paths.worktreePath)
+    rmSync(resolve(setup.paths.worktreePath, 'README.md'))
+    insertPhaseArtifact(setup.ticket.id, {
+      phase: 'RUNNING_FINAL_TEST',
+      artifactType: 'final_test_file_effects_audit',
+      content: JSON.stringify(buildFinalTestFileEffectsAudit({
+        baselineDirtyFiles: baseline,
+        dirtyFilesAfterTesting: captureFinalTestDirtyFiles(setup.paths.worktreePath),
+        declaredEffects: [{ path: 'README.md', intent: 'candidate' }],
+      })),
+    })
+    const first = await prepareManualQaCheckpoint(setup.ticket.id, 1)
+    expect(first.candidateFiles).toEqual(['README.md'])
+    rmSync(getManualQaStoragePaths(setup.paths.ticketDir, 1).baselinePath)
+
+    const second = await prepareManualQaCheckpoint(setup.ticket.id, 1)
+
+    expect(second.checkpointCommit).toBeNull()
+    expect(second.baseline.head).toBe(first.baseline.head)
   })
 
   it('reuses identical quarantine bytes and preserves later same-sized drift separately', async () => {

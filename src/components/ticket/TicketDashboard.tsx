@@ -199,14 +199,16 @@ function SSELogConnector({
 export function TicketDashboard() {
   const { state, dispatch } = useUI()
   const ticketId = state.selectedTicketId
+  // `isFetching` is read only by the load-failure screen below. Reading it here
+  // would subscribe the whole dashboard to the start of every background refetch.
+  const ticketQuery = useTicket(ticketId)
   const {
     data: ticket,
     dataUpdatedAt: ticketDataUpdatedAt,
     isError: isTicketError,
     error: ticketError,
     refetch: refetchTicket,
-    isFetching: isFetchingTicket,
-  } = useTicket(ticketId)
+  } = ticketQuery
   const { mutate: saveTicketUiState } = useSaveTicketUIState()
   const [navWidth, setNavWidth] = useState(readNavWidth)
   const [isFullLogOpen, setIsFullLogOpen] = useState(false)
@@ -583,7 +585,7 @@ export function TicketDashboard() {
         description="LoopTroop could not load this ticket from the server. Check that the LoopTroop backend is running, then retry."
         error={ticketError}
         onRetry={() => { void refetchTicket() }}
-        isRetrying={isFetchingTicket}
+        isRetrying={ticketQuery.isFetching}
       />
     </div>
   )

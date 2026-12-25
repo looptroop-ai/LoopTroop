@@ -8,7 +8,7 @@ import { makeTempDir, pinGitLineEndings, removeTempDir } from '../../../test/tem
 import {
   buildFinalTestFileEffectsAudit,
   captureFinalTestDirtyFiles,
-  restoreTrackedFinalTestLocalFiles,
+  restoreTrackedFinalTestLocalFilesAsync,
   type FinalTestDirtyFile,
 } from '../fileEffectsAudit'
 
@@ -95,7 +95,7 @@ describe('buildFinalTestFileEffectsAudit', () => {
     }
   })
 
-  it('restores tracked local-only mutations without removing untracked local outputs', () => {
+  it('restores tracked local-only mutations without removing untracked local outputs', async () => {
     const repo = makeTempDir('final-test-tracked-local-')
     try {
       spawnSync('git', ['init', '-q', repo])
@@ -118,8 +118,30 @@ describe('buildFinalTestFileEffectsAudit', () => {
         ],
       })
 
-      expect(restoreTrackedFinalTestLocalFiles(repo, audit)).toEqual(['tracked.txt'])
+      expect(await restoreTrackedFinalTestLocalFilesAsync(repo, audit)).toEqual(['tracked.txt'])
       expect(captureFinalTestDirtyFiles(repo).map((file) => file.path)).toEqual(['local.tmp'])
+    } finally {
+      removeTempDir(repo)
+    }
+  })
+
+  it('repeats the restore after a staged temporary file was already removed', async () => {
+    const repo = makeTempDir('final-test-staged-local-')
+    try {
+      spawnSync('git', ['init', '-q', repo])
+      pinGitLineEndings(repo)
+      spawnSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '--allow-empty', '-m', 'fixture'])
+      writeFileSync(join(repo, 'staged.tmp'), 'scratch\n')
+      spawnSync('git', ['-C', repo, 'add', 'staged.tmp'])
+      const audit = buildFinalTestFileEffectsAudit({
+        baselineDirtyFiles: [],
+        dirtyFilesAfterTesting: captureFinalTestDirtyFiles(repo),
+        declaredEffects: [{ path: 'staged.tmp', intent: 'temporary' }],
+      })
+
+      expect(await restoreTrackedFinalTestLocalFilesAsync(repo, audit)).toEqual(['staged.tmp'])
+      expect(captureFinalTestDirtyFiles(repo)).toEqual([])
+      expect(await restoreTrackedFinalTestLocalFilesAsync(repo, audit)).toEqual([])
     } finally {
       removeTempDir(repo)
     }

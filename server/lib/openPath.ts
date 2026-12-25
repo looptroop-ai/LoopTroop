@@ -65,7 +65,13 @@ export async function revealFolderInExplorer(targetPath: string, allowedRoots: s
       }
       throw error
     }
-    return execFileAsync(resolution.path, args, { env: programChildEnvironment(resolution.path) })
+    try {
+      return await execFileAsync(resolution.path, args, { env: programChildEnvironment(resolution.path) })
+    } catch (error) {
+      // Explorer exits 1 even when the folder opened; a string code is a real launch failure.
+      if (name === 'explorer.exe' && (error as { code?: unknown }).code === 1) return { stdout: '' }
+      throw error
+    }
   }
 
   const isWsl = process.platform === 'linux' && (

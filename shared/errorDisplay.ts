@@ -42,9 +42,10 @@ function dedupeConsecutiveLineBlocks(lines: string[]): string[] {
     const largestCandidate = Math.floor((lines.length - index) / 2)
 
     for (let size = 1; size <= largestCandidate; size += 1) {
-      const first = lines.slice(index, index + size)
-      const second = lines.slice(index + size, index + (size * 2))
-      if (first.every((line, offset) => line === second[offset])) {
+      // Compared in place: slicing both halves for every size made this cubic in the line count.
+      let matched = 0
+      while (matched < size && lines[index + matched] === lines[index + size + matched]) matched += 1
+      if (matched === size) {
         repeatedBlockSize = size
         break
       }

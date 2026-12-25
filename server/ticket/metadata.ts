@@ -213,15 +213,6 @@ function detectBaseBranchForDirlessTicket(projectRoot: string): string {
   return value
 }
 
-export function getTicketBeadsDir(
-  projectRoot: string,
-  externalId: string,
-  baseBranch?: string,
-): string {
-  const resolvedBaseBranch = baseBranch ?? resolveTicketBaseBranch(projectRoot, externalId)
-  return resolveProjectTicketContainedPath(projectRoot, externalId, `beads/${resolvedBaseBranch}/.beads`)
-}
-
 export function getTicketBeadsPath(
   projectRoot: string,
   externalId: string,

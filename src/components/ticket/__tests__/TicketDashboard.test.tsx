@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from 'react'
+import { Profiler, type ReactNode, type Ref } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -576,6 +576,36 @@ describe('TicketDashboard', () => {
     // A prop that did change still reaches it.
     fireEvent.click(screen.getByText('Open full log'))
     expect(screen.getByTestId('navigator-full-log')).toHaveTextContent('open')
+  })
+
+  it('does not re-render when a background refetch merely starts', async () => {
+    const ticket = makeTicket({ id: selectedTicketId, status: 'CODING' })
+    queryClient.setQueryData(['ticket', selectedTicketId], ticket)
+    const onRender = vi.fn()
+    render(<Profiler id="dashboard" onRender={onRender}>{renderDashboardElement()}</Profiler>)
+    await screen.findByTestId('navigator-current')
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    onRender.mockClear()
+
+    let finish = (_ticket: Ticket) => {}
+    let refetch: Promise<Ticket> | undefined
+    await act(async () => {
+      refetch = queryClient.fetchQuery({
+        queryKey: ['ticket', selectedTicketId],
+        queryFn: () => new Promise<Ticket>((resolve) => { finish = resolve }),
+        staleTime: 0,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(queryClient.isFetching()).toBe(1)
+    expect(onRender).not.toHaveBeenCalled()
+
+    // The answer still reaches the screen.
+    await act(async () => {
+      finish({ ...ticket, status: 'COMPLETED' })
+      await refetch
+    })
+    await waitFor(() => expect(screen.getByTestId('navigator-current')).toHaveTextContent('COMPLETED'))
   })
 
   /**

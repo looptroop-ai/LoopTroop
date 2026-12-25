@@ -289,8 +289,11 @@ function decodePersistedIndex(indexBase64: string | null): { bytes: Buffer | nul
   // Buffer.from(..., 'base64') accepts malformed input by silently dropping
   // bytes. Require canonical padding and a round trip before trusting marker
   // data as an index replacement.
+  // The length is checked apart from the characters: a repeated group of four
+  // overflowed the regex stack on the index of a large repository.
   if (indexBase64.length === 0
-    || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(indexBase64)) {
+    || indexBase64.length % 4 !== 0
+    || !/^[A-Za-z0-9+/]*={0,2}$/.test(indexBase64)) {
     return { bytes: null, error: 'the persisted index is not valid base64' }
   }
   const bytes = Buffer.from(indexBase64, 'base64')

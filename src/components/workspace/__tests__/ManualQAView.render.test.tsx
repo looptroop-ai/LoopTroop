@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '@/test/renderHelpers'
 import { makeTicket } from '@/test/factories'
+import { DRAFT_AUTOSAVE_DEBOUNCE_MS } from '@/lib/constants'
 import type { ManualQaRound } from '@/hooks/useManualQA'
 
 const mocks = vi.hoisted(() => ({
@@ -814,6 +815,102 @@ describe('ManualQAView recovery behavior', () => {
     expect(JSON.parse(request.body as string).data.results['item-1']).toMatchObject({ status: 'pass' })
     expect(mocks.save).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
+  })
+
+  it('saves results recorded just before leaving and shows them again on return', async () => {
+    const keepaliveFetch = vi.fn((_url: string, _init: RequestInit) => new Promise<Response>(() => undefined))
+    vi.stubGlobal('fetch', keepaliveFetch)
+    const ticket = waitingTicket()
+    const view = renderWithProviders(<ManualQAView ticket={ticket} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    view.unmount()
+
+    await waitFor(() => expect(keepaliveFetch).toHaveBeenCalledOnce())
+    const body = JSON.parse(keepaliveFetch.mock.calls[0]![1].body as string)
+    expect(body).toMatchObject({ scope: 'manual_qa_draft:v1', data: { results: { 'item-1': { status: 'pass' } } } })
+
+    const cached = view.queryClient.getQueryData(['ticket-ui-state', ticket.id, 'manual_qa_draft:v1'])
+    mocks.uiState.mockReturnValue({ data: cached, refetch: mocks.refetchUiState })
+    vi.useFakeTimers()
+    try {
+      renderWithProviders(<ManualQAView ticket={ticket} />, { queryClient: view.queryClient })
+      expect(screen.getByRole('button', { name: 'Pass' })).toHaveAttribute('data-selected', 'true')
+      // The flush was never confirmed, so the restored draft is saved again.
+      await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS))
+      expect(mocks.save).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('saves the draft of the round being left when another round is opened', async () => {
+    const keepaliveFetch = vi.fn((_url: string, _init: RequestInit) => new Promise<Response>(() => undefined))
+    vi.stubGlobal('fetch', keepaliveFetch)
+    mocks.index.mockReturnValue({
+      data: {
+        activeVersion: 2,
+        completedRounds: 1,
+        latestOutcome: 'failed',
+        artifactAvailable: true,
+        versions: [
+          { version: 1, status: 'complete', artifactAvailable: true, phaseAttempt: 1 },
+          { version: 2, status: 'waiting', artifactAvailable: true, phaseAttempt: 2 },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    })
+    mocks.round.mockImplementation((_ticketId: string, version: number) => ({
+      data: { ...round, version, checklistHash: String(version).repeat(64) },
+      isLoading: false,
+      error: null,
+      refetch: mocks.refetchRound,
+    }))
+    renderWithProviders(<ManualQAView ticket={waitingTicket()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Manual QA version' }), { target: { value: '1' } })
+
+    await waitFor(() => expect(keepaliveFetch).toHaveBeenCalledOnce())
+    expect(JSON.parse(keepaliveFetch.mock.calls[0]![1].body as string)).toMatchObject({
+      scope: 'manual_qa_draft:v2',
+      data: { results: { 'item-1': { status: 'pass' } } },
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('does not write the draft again when the view closes while a submission is being sent', async () => {
+    const keepaliveFetch = vi.fn((_url: string, _init: RequestInit) => new Promise<Response>(() => undefined))
+    vi.stubGlobal('fetch', keepaliveFetch)
+    let finishSave!: (value: { conflict: boolean; revision: number; updatedAt: string }) => void
+    mocks.save.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve }))
+    const view = renderWithProviders(<ManualQAView ticket={waitingTicket()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit QA' }))
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce())
+    view.unmount()
+    finishSave({ conflict: false, revision: 1, updatedAt: new Date().toISOString() })
+
+    await waitFor(() => expect(mocks.submit).toHaveBeenCalledOnce())
+    expect(keepaliveFetch).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('does not overwrite a newer draft after an autosave conflict', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.save.mockResolvedValueOnce({ conflict: true, revision: 2, data: { results: {} } })
+      renderWithProviders(<ManualQAView ticket={waitingTicket()} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Pass' }))
+      await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS))
+      expect(screen.getByRole('button', { name: /reload latest draft/i })).toBeInTheDocument()
+
+      await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DEBOUNCE_MS * 3))
+      expect(mocks.save).toHaveBeenCalledOnce()
+      expect(screen.getByRole('button', { name: /reload latest draft/i })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('closes the skip dialog without sending a skip or saving a draft', () => {

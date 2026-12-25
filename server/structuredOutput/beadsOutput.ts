@@ -116,15 +116,26 @@ function normalizeGuidanceItems(value: unknown, label: string): string[] {
 
 /** Parse a multi-line string with Patterns: and Anti-patterns: sections into arrays. */
 function parseGuidanceStringToObject(guidance: string): { patterns: string[]; anti_patterns: string[] } | null {
-  const patternsMatch = guidance.match(/^\s*patterns\s*:\s*\n?([\s\S]*?)(?=^\s*anti[-\s_]*patterns\s*:|$)/im)
-  const antiPatternsMatch = guidance.match(/^\s*anti[-\s_]*patterns\s*:\s*\n?([\s\S]*?)$/im)
+  // `(?![\s\S])` is the end of the text: under the `m` flag `$` is the end of a line, which kept only the first item.
+  const patternsMatch = guidance.match(/^\s*patterns\s*:\s*\n?([\s\S]*?)(?=^\s*anti[-\s_]*patterns\s*:|(?![\s\S]))/im)
+  const antiPatternsMatch = guidance.match(/^\s*anti[-\s_]*patterns\s*:\s*\n?([\s\S]*?)(?=^\s*patterns\s*:|(?![\s\S]))/im)
 
   if (!patternsMatch && !antiPatternsMatch) return null
 
-  const parseItems = (text: string) =>
-    text.split('\n')
-      .map(line => line.replace(/^\s*-\s*/, '').trim())
-      .filter(Boolean)
+  const parseItems = (text: string) => {
+    const items: string[] = []
+    let bulleted = false
+    for (const line of text.split('\n')) {
+      const item = line.replace(/^\s*-\s*/, '').trim()
+      if (!item) continue
+      const isBullet = /^\s*-/.test(line)
+      // An unbulleted line below a bullet is that bullet wrapped, not another item.
+      if (bulleted && !isBullet) items[items.length - 1] += ` ${item}`
+      else items.push(item)
+      bulleted ||= isBullet
+    }
+    return items
+  }
 
   return {
     patterns: patternsMatch?.[1] ? parseItems(patternsMatch[1]) : [],

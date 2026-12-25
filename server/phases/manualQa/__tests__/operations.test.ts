@@ -35,6 +35,7 @@ import {
   persistManualQaChecklist,
   persistManualQaResults,
   persistManualQaSummary,
+  readManualQaEvents,
   readManualQaResults,
   streamManualQaEvidence,
 } from '../storage'
@@ -999,6 +1000,42 @@ describe('Manual QA submission recovery and integrity', () => {
 
     expect(summary.outcome).toBe('passed')
     expect(readManualQaResults(setup.paths.ticketDir, 1)?.results[0]?.note).toBe('')
+  })
+
+  it('repeats a submission interrupted after its fixes were recorded but before its final summary', async () => {
+    const setup = await prepareFixture()
+    setup.draft.results[0] = { ...setup.draft.results[0]!, outcome: 'fail', observation: 'It broke.' }
+    const submit = () => submitManualQa({
+      ticketId: setup.ticket.id,
+      version: 1,
+      draft: setup.draft,
+      guard: setup.guard,
+      sendEvent: vi.fn(),
+      generateFixBeads: async () => [{
+        groupId: 'item:item-one',
+        title: 'Repair item one behavior',
+        description: 'Correct the implementation.',
+        prdRefs: [],
+        contextGuidance: { patterns: ['Follow the boundary.'], anti_patterns: ['Do not mask it.'] },
+        acceptanceCriteria: ['Item one works.'],
+        tests: ['Add a regression test.'],
+        testCommands: [],
+        testCommandReason: 'Verify manually.',
+        labels: ['manual-qa'],
+        blockedByGroupIds: [],
+        targetFiles: ['src/item-one.ts'],
+      }],
+    })
+    const completed = await submit()
+    persistManualQaSummary(setup.paths.ticketDir, { ...completed, outcome: 'failed', createdFixBeadIds: [] })
+    const { eventsPath } = getManualQaStoragePaths(setup.paths.ticketDir, 1)
+    writeFileSync(eventsPath, readFileSync(eventsPath, 'utf8').split('\n').filter((line) => !line.includes('"eventType":"completed"')).join('\n'))
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 5))
+
+    const repeated = await submit()
+
+    expect(repeated).toMatchObject({ outcome: 'created_fixes', createdFixBeadIds: completed.createdFixBeadIds })
+    expect(readManualQaEvents(setup.paths.ticketDir).filter((event) => event.eventType === 'fixes_created')).toHaveLength(1)
   })
 
   it('keeps the clicked snapshot through paused fix generation while a newer draft is saved', async () => {

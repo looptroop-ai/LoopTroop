@@ -267,9 +267,8 @@ export function normalizeAttachmentMetadata(value: string | undefined, maxChars:
 export function formatStreamEventDuration(durationMs: number): string {
   if (durationMs < 1000) return `${Math.round(durationMs)}ms`
   if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(durationMs < 10_000 ? 2 : 1)}s`
-  const minutes = Math.floor(durationMs / 60_000)
-  const seconds = Math.round((durationMs % 60_000) / 1000)
-  return `${minutes}m ${seconds}s`
+  const totalSeconds = Math.round(durationMs / 1000)
+  return `${Math.floor(totalSeconds / 60)}m ${totalSeconds % 60}s`
 }
 
 export function formatTimestamp(value: number): string {

@@ -40,7 +40,7 @@ import type { QaOrigin } from '../phases/beads/types'
 import { isGitHookPolicy } from '../git/hookPolicy'
 import type { GitHookPolicy } from '../structuredOutput/types'
 import { clampAiQuestionWindowMs } from '@shared/aiQuestions'
-import { questionWaitOverlapMs } from './questionWaits'
+import { questionWaitOverlap } from './questionWaits'
 import { getPendingQuestionSummary } from '../workflow/questionWindows'
 import { getErrorMessage } from '@shared/typeGuards'
 import { supportsRetryNote } from '@shared/aiRetry'
@@ -388,23 +388,6 @@ export function parseLockedCouncilMemberVariants(raw: string | null | undefined)
   }
 }
 
-/**
- * Set equality that also rejects duplicates on either side.
- *
- * Deliberately *not* the comparison used for the council model lock — see
- * `councilMembersEqualOrdered` in `server/ticket/metadata.ts`, where roster
- * order decides who the main implementer is.
- */
-export function sameMemberSet(left: string[], right: string[]): boolean {
-  if (left.length !== right.length) return false
-
-  const leftSet = new Set(left)
-  const rightSet = new Set(right)
-  if (leftSet.size !== left.length || rightSet.size !== right.length) return false
-  if (leftSet.size !== rightSet.size) return false
-  return [...leftSet].every((value) => rightSet.has(value))
-}
-
 export function isValidResolutionStatus(v: unknown): v is TicketErrorResolutionStatus {
   return v === 'RETRIED' || v === 'CONTINUED' || v === 'CANCELED'
 }
@@ -722,19 +705,23 @@ function readNeedsInputSeenSignature(projectContext: NonNullable<ReturnType<type
   return typeof parsed?.data?.seenSignature === 'string' ? parsed.data.seenSignature : null
 }
 
-function readVisitedStatuses(
-  projectContext: NonNullable<ReturnType<typeof getProjectContextById>> | null | undefined,
-  ticket: LocalTicketRow,
-): string[] {
+function readStatusHistory(
+  projectContext: NonNullable<ReturnType<typeof getProjectContextById>>,
+  localTicketId: number,
+) {
+  return projectContext.projectDb.select({
+    newStatus: ticketStatusHistory.newStatus,
+    changedAt: ticketStatusHistory.changedAt,
+  })
+    .from(ticketStatusHistory)
+    .where(eq(ticketStatusHistory.ticketId, localTicketId))
+    .orderBy(asc(ticketStatusHistory.id))
+    .all()
+}
+
+function readVisitedStatuses(ticket: LocalTicketRow, history: ReturnType<typeof readStatusHistory>): string[] {
   const visited = new Set<string>(['DRAFT'])
-  if (projectContext) {
-    const history = projectContext.projectDb.select({ newStatus: ticketStatusHistory.newStatus })
-      .from(ticketStatusHistory)
-      .where(eq(ticketStatusHistory.ticketId, ticket.id))
-      .orderBy(asc(ticketStatusHistory.id))
-      .all()
-    for (const row of history) visited.add(row.newStatus)
-  }
+  for (const row of history) visited.add(row.newStatus)
   visited.add(ticket.status)
   return [...visited]
 }
@@ -754,6 +741,7 @@ function parseTimestamp(value: string | null | undefined): number | null {
 function readImplementationTiming(
   projectContext: NonNullable<ReturnType<typeof getProjectContextById>> | null | undefined,
   ticket: LocalTicketRow,
+  rows: ReturnType<typeof readStatusHistory>,
   beads: Array<{
     startedAt?: string | null
     updatedAt?: string | null
@@ -775,15 +763,6 @@ function readImplementationTiming(
   }
   if (!projectContext) return empty
 
-  const rows = projectContext.projectDb.select({
-    newStatus: ticketStatusHistory.newStatus,
-    changedAt: ticketStatusHistory.changedAt,
-  })
-    .from(ticketStatusHistory)
-    .where(eq(ticketStatusHistory.ticketId, ticket.id))
-    .orderBy(asc(ticketStatusHistory.id))
-    .all()
-
   let activeDurationMs = 0
   let workspacePreparationDurationMs = 0
   let finalTestingDurationMs = 0
@@ -803,9 +782,7 @@ function readImplementationTiming(
    * them — and is reported separately, because "it took an hour, forty minutes
    * of which was waiting for you" is the honest version.
    */
-  const waitWithin = (from: number, to: number): number => (
-    questionWaitOverlapMs(projectContext.projectDb, ticket.id, from, to)
-  )
+  const waitWithin = questionWaitOverlap(projectContext.projectDb, ticket.id)
 
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]
@@ -1072,10 +1049,11 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
   }
   const completionDisposition = readCompletionDisposition(projectContext, ticket.id)
   const cleanup = readCleanupSummary(projectContext, ticket.id)
-  const visitedStatuses = readVisitedStatuses(projectContext, ticket)
+  const statusHistory = projectContext ? readStatusHistory(projectContext, ticket.id) : []
+  const visitedStatuses = readVisitedStatuses(ticket, statusHistory)
   const manualQa = readManualQaProjection(projectContext, ticket.id)
   const manualQaOrigin = readManualQaOrigin(project?.folderPath, ticket.externalId)
-  const implementationTiming = readImplementationTiming(projectContext, ticket, runtime.beads ?? [])
+  const implementationTiming = readImplementationTiming(projectContext, ticket, statusHistory, runtime.beads ?? [])
   const manualQaResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = ticket.startedAt !== null
     ? {
         enabled: ticket.lockedManualQaEnabled === true,

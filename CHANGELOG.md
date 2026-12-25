@@ -23,6 +23,13 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Checking PRDs and execution setup plans no longer probes the host shell for every story and command, which took seconds on WSL.
 - Log history no longer shows an older version of an entry that changed while the history was loading.
 - The server now runs on Hono 5, keeping the same API, streaming and asset serving with a smaller HTTP framework.
+- Manual QA keeps results recorded just before you leave the view, and autosave no longer overwrites a newer draft from another tab.
+- Integration and Manual QA no longer fail when a ticket's files were deleted along the way, and canceling a final test can no longer report it as passed.
+- Log history and exports no longer lose lines whose indexing was interrupted.
+- Tickets can start in a project that is itself a linked git worktree.
+- `looptroop doctor` runs its checks in parallel, and CLI commands exit promptly when a connection never answers.
+- Editing IDs in the PRD and setup plan editors no longer loses focus on every keystroke.
+- Interview questions with apostrophes or a missing closing quote, and bead guidance written as text, are read correctly.
 
 ### Performance
 
@@ -46,6 +53,15 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Command logs normalize each output stream once instead of two or three times (a 5 MB `git status` entry: 39 ms to 15 ms), and git and gh runs copy the process environment once per spawn instead of two to five times.
 - PRD and execution-setup validation detects the host shell only for legacy command text, at most once per call, instead of once per user story and setup command (a 20-story PRD on WSL: about 2 s to 10 ms).
 - Structured-output parsing scans each candidate source once, builds its hint patterns once per call, skips lines without a colon in glued-hint and inline-key repairs, no longer re-parses YAML that has already failed, and parses each losing bead draft once per refinement instead of once per inspired change.
+- `looptroop doctor` runs its npm, git, gh, gh auth and OpenCode checks in parallel (3.2-3.8 s to 2.2-2.6 s with OpenCode reachable, about 14 s to 2.7 s with an OpenCode port that never answers). Check names and output order are unchanged.
+- The Changes tab no longer re-parses and re-diffs open files on every streamed log line (one open 900-line diff: 83 ms to 1 ms per line).
+- The ticket dashboard no longer re-renders each time a background refresh starts.
+- Building a ticket reads its status history and question waits once instead of once per use (a 40-ticket board refresh: about 10% faster).
+- Reading native OpenCode logs skips lines without a session id before running the field regex (48 MB of logs: 477 ms to 229 ms).
+- The OpenCode v1 stream releases each completed message part instead of holding it until the prompt ends (1,000 tool results of 50 KB: 51 MB to 0.2 MB retained).
+- The clean-worktree check before a pull request looks files up in a set (20,000 untracked files: 719 ms to 286 ms).
+- Copying workspace inputs walks each input twice less (60 files: 5.2 s to 2.2 s).
+- Extracting fenced or tagged AI output no longer slows down cubically on long runs of blank lines, which could block parsing for more than 10 seconds. Collapsing repeated error lines compares them in place (1,000 lines: 245 ms to 19 ms).
 
 ### Changed
 
@@ -66,6 +82,23 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - A browser tab that stops reading the live stream no longer makes the server hold every later event for it. When one more event would leave more than about 16 MB waiting for a client, that client is disconnected instead. It then reconnects and catches up through the replay buffer, or through a refetch when the gap is too old.
 - A ticket's status change and its status-history row are now written in one transaction. Phase-run boundaries come from that history, so a crash between the two writes used to leave a status with no history row and attribute later logs to the wrong run.
 - An OpenCode shell tool call whose input stream restarts now starts the new input from scratch. The old text was kept and the new input appended to it, so the permission prompt could not read the command's working directory. Streamed input text is also dropped once the input is known, instead of staying in memory for the rest of the session.
+- Manual QA saves the draft when you switch phase, ticket or round before the five-second autosave, and shows it again on return. After a draft conflict, autosave stops instead of retrying with the newer revision, which overwrote the other tab's draft. The conflict stays in force through further edits, leaving the view and returning to it, until the newer draft is loaded. Editing and leaving while a submission saves its draft no longer makes that submission fail. If that save fails, the results are saved again instead of being lost.
+- Returning at once to the Beads approval pane shows the draft typed just before leaving instead of an older one.
+- Epic, story, setup step, command and workspace input fields keep focus while their ID or path is typed, and the epic being edited stays open. Moving or removing a setup command keeps an unfinished environment variable with its own command.
+- In log views with more than 200 rows, an expanded row no longer passes its state to another entry when the tab changes. Structured log lines with two identical sections no longer share a React key.
+- Integration skips a file that a ticket added and later deleted, instead of failing with "pathspec did not match any files". The Manual QA checkpoint and "include drift" accept deletions that are already staged or committed.
+- Restoring a final test's temporary files can be repeated. A staged new file used to make the second restore fail, which blocked integration after Manual QA.
+- A Manual QA submission interrupted after its fix beads were recorded can be retried; its event was rejected as reused with different content.
+- Canceling during the final test's file-classification retry stops the run instead of continuing to `TESTS_PASSED`.
+- Starting a ticket works when the attached project folder is a linked git worktree. It always ended in `INIT_WORKTREE_INVALID`.
+- A log line is indexed live only when everything before it already is. After a failed or interrupted write, the next line used to move the index past the gap, so the missing lines stayed on disk but never appeared in history or exports.
+- Interview parsing no longer adds a stray quote to questions containing an apostrophe, and a question missing its closing quote no longer swallows the `phase` line after it. Text such as `stage: planning or review?` inside a quoted question stays part of it.
+- Bead guidance given as text keeps every pattern and anti-pattern instead of only the first of each.
+- Git hook validation no longer overflows the stack when it reads back the saved index of a large repository (about 6 MB and up).
+- CLI commands no longer stay open for several seconds after finishing because an abandoned connection attempt was still pending.
+- Opening a folder on Windows no longer reports a failure after Explorer opened it: Explorer exits with code 1 even on success.
+- With browser storage blocked, deleting a ticket finishes its cleanup and automatic recovery reloads the page. Both used to throw.
+- Log durations no longer read "1m 60s".
 
 ## 0.6.5 (2026-11-24)
 

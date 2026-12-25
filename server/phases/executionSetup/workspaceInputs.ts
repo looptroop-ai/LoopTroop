@@ -101,29 +101,6 @@ function inspectEligiblePath(input: {
   return { fileCount: 1, totalBytes: stat.size }
 }
 
-export function previewExecutionSetupWorkspaceInputs(input: {
-  projectRoot: string
-  worktreePath: string
-  workspaceInputs: ExecutionSetupWorkspaceInputPayload[]
-}): WorkspaceInputCopyPreview[] {
-  const workspaceInputs = validateExecutionSetupWorkspaceInputs(input)
-  return workspaceInputs.map((entry) => {
-    const totals = inspectEligiblePath({
-      projectRoot: input.projectRoot,
-      worktreePath: input.worktreePath,
-      path: entry.path,
-      sourceStatus: entry.sourceStatus,
-    })
-    return {
-      path: entry.path,
-      ...totals,
-      exceedsDefaultLimit:
-        totals.fileCount > WORKSPACE_INPUT_DEFAULT_MAX_FILES
-        || totals.totalBytes > WORKSPACE_INPUT_DEFAULT_MAX_BYTES,
-    }
-  })
-}
-
 export function validateExecutionSetupWorkspaceInputs(input: {
   projectRoot: string
   worktreePath: string
@@ -213,7 +190,15 @@ export function materializeExecutionSetupWorkspaceInputs(input: {
   workspaceInputs: ExecutionSetupWorkspaceInputPayload[]
 }): { copiedPaths: string[]; previews: WorkspaceInputCopyPreview[] } {
   const workspaceInputs = validateExecutionSetupWorkspaceInputs(input)
-  const previews = previewExecutionSetupWorkspaceInputs({ ...input, workspaceInputs })
+  // Validation already walked every input, at several git processes per file, so its totals are reused.
+  const previews = workspaceInputs.map(({ path, fileCount = 0, totalBytes = 0 }): WorkspaceInputCopyPreview => ({
+    path,
+    fileCount,
+    totalBytes,
+    exceedsDefaultLimit:
+      fileCount > WORKSPACE_INPUT_DEFAULT_MAX_FILES
+      || totalBytes > WORKSPACE_INPUT_DEFAULT_MAX_BYTES,
+  }))
   const copiedPaths: string[] = []
   for (const [index, entry] of workspaceInputs.entries()) {
     const preview = previews[index]

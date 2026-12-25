@@ -389,7 +389,8 @@ export function normalizeBead(bead: RawBead, policy: BeadReadPolicy): Normalized
 }
 
 /**
- * Is this entry usable as a bead?
+ * Why an entry is not usable as a bead, worded the way the server words it, or
+ * null when it is.
  *
  * The same test the server applies in `describeBeadShapeProblem`: an object
  * with a usable id. Applied to every encoding, not just JSONL — the array and
@@ -397,11 +398,6 @@ export function normalizeBead(bead: RawBead, policy: BeadReadPolicy): Normalized
  * viewer's field readers and threw, and `[42]` rendered as a bead with
  * placeholder values.
  */
-export function isBeadShaped(entry: unknown): entry is RawBead {
-  return isRecord(entry) && typeof entry.id === 'string' && entry.id.trim().length > 0
-}
-
-/** Why an entry is not usable, worded the way the server words it. */
 function describeBeadShapeProblem(entry: unknown): string | null {
   if (!isRecord(entry)) return 'entry is not an object'
   if (typeof entry.id !== 'string' || !entry.id.trim()) return 'no usable id'

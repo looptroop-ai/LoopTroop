@@ -51,6 +51,30 @@ describe.concurrent('OpenCode diagnostic event mapping', () => {
     })
   })
 
+  it('releases a completed part and still ignores late events for it', () => {
+    const adapter = createAdapterInternals()
+    const partCache = new Map<string, GenericMessagePart>()
+    const finalized = new Set<string>()
+    const send = (type: string, properties: Record<string, unknown>) =>
+      adapter.normalizeStreamEvent({ type, properties }, 'session-1', partCache, finalized, new Map())
+    const tool = (output: string) => ({
+      part: {
+        id: 'part-1',
+        sessionID: 'session-1',
+        messageID: 'message-1',
+        type: 'tool',
+        callID: 'call-1',
+        tool: 'read',
+        state: { status: 'completed', input: {}, output, title: 'Read', metadata: {}, time: { start: 1, end: 2 } },
+      },
+    })
+
+    expect(send('message.part.updated', tool('done'))).toMatchObject({ complete: true })
+    expect(partCache.size).toBe(0)
+    expect(send('message.part.updated', tool('changed'))).toBeNull()
+    expect(send('message.part.delta', { partID: 'part-1', delta: 'late' })).toBeNull()
+  })
+
   it('ignores a tool part that arrives before OpenCode supplies its state', () => {
     const event = createAdapterInternals().mapPartUpdate({
       id: 'part-pending',

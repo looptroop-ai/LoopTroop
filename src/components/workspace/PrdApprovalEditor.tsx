@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -370,7 +371,7 @@ function EpicEditor({
           ) : (
             epic.user_stories.map((story, storyIndex) => (
               <StoryEditor
-                key={`${story.id}-${storyIndex}`}
+                key={storyIndex}
                 story={story}
                 storyIndex={storyIndex}
                 totalStories={epic.user_stories.length}
@@ -397,6 +398,9 @@ function EpicEditor({
 }
 
 export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdApprovalEditorProps) {
+  // One number per epic, kept while it is edited or moved. A key that followed the live id would
+  // remount the epic on every keystroke in its Epic ID field, closing the section being edited.
+  const [epicKeys, setEpicKeys] = useState(() => draft.epics.map((_, index) => index))
   const setTechnicalRequirement = (key: PrdTechnicalRequirementKey, value: string[]) => {
     onChange({
       ...draft,
@@ -513,10 +517,11 @@ export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdAppr
             variant="outline"
             className="text-[11px]"
             disabled={disabled}
-            onClick={() => onChange({
-              ...draft,
-              epics: [...draft.epics, buildNewEpic(draft.epics.length)],
-            })}
+            onClick={() => {
+              const epic = buildNewEpic(draft.epics.length)
+              setEpicKeys([...epicKeys, Math.max(-1, ...epicKeys) + 1])
+              onChange({ ...draft, epics: [...draft.epics, epic] })
+            }}
           >
             Add Epic
           </Button>
@@ -529,7 +534,7 @@ export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdAppr
         ) : (
           draft.epics.map((epic, epicIndex) => (
             <EpicEditor
-              key={`${epic.id}-${epicIndex}`}
+              key={`${epicKeys[epicIndex] ?? ''}-${epicIndex}`}
               epic={epic}
               epicIndex={epicIndex}
               totalEpics={draft.epics.length}
@@ -538,14 +543,20 @@ export function PrdApprovalEditor({ draft, disabled = false, onChange }: PrdAppr
                 ...draft,
                 epics: draft.epics.map((currentEpic, currentIndex) => currentIndex === epicIndex ? nextEpic : currentEpic),
               })}
-              onRemove={() => onChange({
-                ...draft,
-                epics: draft.epics.filter((_, currentIndex) => currentIndex !== epicIndex),
-              })}
-              onMove={(direction) => onChange({
-                ...draft,
-                epics: moveItem(draft.epics, epicIndex, epicIndex + direction),
-              })}
+              onRemove={() => {
+                setEpicKeys(epicKeys.filter((_, currentIndex) => currentIndex !== epicIndex))
+                onChange({
+                  ...draft,
+                  epics: draft.epics.filter((_, currentIndex) => currentIndex !== epicIndex),
+                })
+              }}
+              onMove={(direction) => {
+                setEpicKeys(moveItem(epicKeys, epicIndex, epicIndex + direction))
+                onChange({
+                  ...draft,
+                  epics: moveItem(draft.epics, epicIndex, epicIndex + direction),
+                })
+              }}
             />
           ))
         )}

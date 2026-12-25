@@ -6163,6 +6163,8 @@ export async function handleFinalTest(
               `Automatic file-classification retry resolved ${classificationRequiredFiles.length} file${classificationRequiredFiles.length === 1 ? "" : "s"}.`,
             );
           } catch (error) {
+            // A canceled run must not fall through to TESTS_PASSED.
+            throwIfAborted(signal, ticketId);
             const warning = [
               `Automatic file-classification retry did not resolve ${classificationRequiredFiles.length} file${classificationRequiredFiles.length === 1 ? "" : "s"}.`,
               getErrorMessage(error),

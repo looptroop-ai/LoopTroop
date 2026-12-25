@@ -567,6 +567,8 @@ export class OpenCodeV1Transport implements OpenCodeTransport {
         const normalized = this.mapPartUpdate(nextPart)
         if (normalized && 'complete' in normalized && normalized.complete) {
           finalizedPartIds.add(partId)
+          // Later events for this part stop at finalizedPartIds, so its content (whole tool outputs) can go.
+          partCache.delete(partId)
         }
         return normalized
       }

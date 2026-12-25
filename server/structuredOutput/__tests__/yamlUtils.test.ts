@@ -1056,4 +1056,12 @@ describe.concurrent('getValueByAliases', () => {
       source_interview: 'hash',
     }, ['sourceInterview'])).toBe('hash')
   })
+
+  it('reads a long blank run after an unclosed fence in linear time', () => {
+    const start = performance.now()
+    const source = `\`\`\`${' \n'.repeat(1500)}x`
+    expect(collectStructuredCandidates(source)).toEqual([source])
+    // The cubic version took about 12 seconds at this size.
+    expect(performance.now() - start).toBeLessThan(5000)
+  })
 })

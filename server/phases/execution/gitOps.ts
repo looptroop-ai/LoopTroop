@@ -5,6 +5,7 @@ import { pushBranchRef } from '../../git/push'
 import { readWorktreeGitHookPolicy, shouldBypassGitHooks } from '../../git/hookPolicy'
 import { withGitIndexRollbackAsync } from '../../git/indexSnapshot'
 import { literalPathspec, REPO_SCOPE_PATHSPECS } from '../../git/pathspecs'
+import { parseGitPathListZ } from '../../git/statusPorcelain'
 import { runGitMutation, runGitMutationOrThrow, runGitSync, runGitSyncOrThrow } from '../../git/runCommand'
 import {
   buildGeneratedNoiseWarning,
@@ -24,7 +25,32 @@ export const WORKTREE_RESET_PRESERVE_PATHS = [
 export { getExecutionSetupCommitExcludedRoots } from '../../git/worktreeChanges'
 import { normalizeRepoPath } from '../../git/worktreeChanges'
 import { hasConflictingOpencodeStepsRestore, isRootOpencodeConfigPath } from './opencodeStepsConfig'
+import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
+
+/**
+ * Files `git add` can name: on disk, or still in the index so their deletion
+ * can be staged. It fails the whole call on a path that is in neither.
+ */
+export function filterStageableFiles(worktreePath: string, files: readonly string[]): string[] {
+  const missing = files.filter((file) => {
+    try {
+      return !lstatSync(join(worktreePath, file), { throwIfNoEntry: false })
+    } catch (error) {
+      // A file now stands where one of its parent directories was.
+      if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return true
+      throw error
+    }
+  })
+  const gone = new Set(missing)
+  // Batched to stay under the Windows command-line limit.
+  for (let index = 0; index < missing.length; index += 100) {
+    const batch = missing.slice(index, index + 100).map(literalPathspec)
+    const tracked = runGitSyncOrThrow(worktreePath, ['ls-files', '-z', '--', ...batch], { trimOutput: false })
+    for (const file of parseGitPathListZ(tracked)) gone.delete(file)
+  }
+  return files.filter((file) => !gone.has(file))
+}
 
 function runGitOp(worktreePath: string, args: string[]): string {
   return runGitSyncOrThrow(worktreePath, args)

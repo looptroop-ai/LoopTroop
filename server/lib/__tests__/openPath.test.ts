@@ -145,6 +145,19 @@ describe('folder opener containment', () => {
     expect(launch.mock.calls[2]?.[2].env.PSModulePath).toBe('PowerShell 7 modules')
   })
 
+  it.skipIf(process.platform !== 'linux')('accepts the exit code 1 Explorer reports for a folder it opened, but not a failed launch', async () => {
+    const { project } = fixture()
+    vi.stubEnv('WSL_DISTRO_NAME', 'test')
+    const openWith = async (code: number | string) => {
+      launch.mockResolvedValueOnce({ stdout: 'C:\\project\n' })
+        .mockRejectedValueOnce(new Error('PowerShell unavailable'))
+        .mockRejectedValueOnce(Object.assign(new Error(`explorer ${code}`), { code }))
+      await revealFolderInExplorer(project, [project])
+    }
+    await expect(openWith(1)).resolves.toBeUndefined()
+    await expect(openWith('ENOENT')).rejects.toThrow('explorer ENOENT')
+  })
+
   it.skipIf(process.platform !== 'linux')('does not launch Explorer with an untranslated POSIX path', async () => {
     const { project } = fixture()
     vi.stubEnv('WSL_DISTRO_NAME', 'test')

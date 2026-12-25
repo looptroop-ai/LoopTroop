@@ -13,7 +13,7 @@
  * answered it, and a daemon restart mid-wait lost everything before the restart.
  */
 
-import { and, eq, isNull, lt, or, gt } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { questionWaits } from '../db/schema'
 import type { ProjectContext } from './projects'
 import { getTicketContext } from './ticketQueries'
@@ -82,7 +82,10 @@ export function closeQuestionWait(ticketRef: string, endedAtMs: number): void {
 }
 
 /**
- * How much of `[from, to)` this ticket spent waiting on a person.
+ * Measures how much of any `[from, to)` window this ticket spent waiting on a person.
+ *
+ * Returns the measuring function, so a caller with many windows reads the
+ * ticket's waits once (on the first real window) instead of once per window.
  *
  * Intervals are clipped to the window and summed. They cannot overlap each other
  * — one is opened when a ticket's first question arrives and closed when its
@@ -90,36 +93,30 @@ export function closeQuestionWait(ticketRef: string, endedAtMs: number): void {
  * open is treated as running up to now, so the wait counts while it happens
  * rather than appearing all at once when it ends.
  */
-export function questionWaitOverlapMs(
-  projectDb: ProjectDb,
-  localTicketId: number,
-  from: number,
-  to: number,
-): number {
-  if (!(to > from)) return 0
-  try {
-    const rows = projectDb.select({
-      startedAt: questionWaits.startedAt,
-      endedAt: questionWaits.endedAt,
-    })
-      .from(questionWaits)
-      .where(and(
-        eq(questionWaits.ticketId, localTicketId),
-        lt(questionWaits.startedAt, new Date(to).toISOString()),
-        or(isNull(questionWaits.endedAt), gt(questionWaits.endedAt, new Date(from).toISOString())),
-      ))
-      .all()
+export function questionWaitOverlap(projectDb: ProjectDb, localTicketId: number): (from: number, to: number) => number {
+  let waits: Array<{ startedAt: string; endedAt: string | null }> | undefined
+  return (from, to) => {
+    if (!(to > from)) return 0
+    try {
+      waits ??= projectDb.select({
+        startedAt: questionWaits.startedAt,
+        endedAt: questionWaits.endedAt,
+      })
+        .from(questionWaits)
+        .where(eq(questionWaits.ticketId, localTicketId))
+        .all()
 
-    const now = Date.now()
-    let total = 0
-    for (const row of rows) {
-      const startedAt = Date.parse(row.startedAt)
-      const endedAt = row.endedAt === null ? now : Date.parse(row.endedAt)
-      if (Number.isNaN(startedAt) || Number.isNaN(endedAt)) continue
-      total += Math.max(0, Math.min(endedAt, to) - Math.max(startedAt, from))
+      const now = Date.now()
+      let total = 0
+      for (const row of waits) {
+        const startedAt = Date.parse(row.startedAt)
+        const endedAt = row.endedAt === null ? now : Date.parse(row.endedAt)
+        if (Number.isNaN(startedAt) || Number.isNaN(endedAt)) continue
+        total += Math.max(0, Math.min(endedAt, to) - Math.max(startedAt, from))
+      }
+      return total
+    } catch {
+      return 0
     }
-    return total
-  } catch {
-    return 0
   }
 }

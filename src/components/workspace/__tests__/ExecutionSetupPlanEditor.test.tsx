@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ExecutionSetupPlan } from '@/lib/executionSetupPlan'
@@ -537,5 +538,46 @@ describe('ExecutionSetupPlanEditor environment variables', () => {
     fireEvent.change(screen.getByLabelText('Environment variable 3 value'), { target: { value: 'three' } })
 
     expect(latestEnv(onChange)).toEqual({ VARIABLE: 'one', VARIABLE_2: 'two', VARIABLE_3: 'three' })
+  })
+
+  it.each([
+    ['step id', () => screen.getByDisplayValue('step-one')],
+    ['command id', () => screen.getByLabelText('Git Hook Validation Commands 1 id')],
+    ['workspace input path', () => screen.getByLabelText('Workspace input 1 path')],
+  ])('keeps focus while a %s is typed', (_name, getInput) => {
+    const command = { mode: 'process' as const, program: 'project', args: [], cwd: '.', env: {} }
+    const plan: ExecutionSetupPlan = {
+      ...buildPlan(),
+      workspaceInputs: [{ path: '.env', kind: 'file', sourceStatus: 'ignored', category: 'secret', reason: 'Needed.' }],
+      steps: [{ id: 'step-one', title: 'One', purpose: 'Prepare.', commands: [command], required: true, rationale: '', cautions: [] }],
+    }
+    const onChange = vi.fn()
+    const { rerender } = render(<ExecutionSetupPlanEditor plan={plan} onChange={onChange} />)
+    const input = getInput()
+    input.focus()
+    fireEvent.change(input, { target: { value: 'renamed' } })
+    rerender(<ExecutionSetupPlanEditor plan={latestPlan(onChange)} onChange={onChange} />)
+
+    expect(input).toHaveValue('renamed')
+    expect(input).toHaveFocus()
+  })
+
+  it.each(['Remove Workspace Probes 1', 'Move Workspace Probes 1 down'])('keeps an unfinished variable name with its own command after "%s"', (button) => {
+    const plan = buildPlan()
+    plan.workspaceProbes = ['one', 'two'].map((id) => ({
+      id, purpose: '', command: { mode: 'process', program: id, args: [], cwd: '.', env: { A: '1', B: '2' } },
+    }))
+    plan.gitHooks.validationCommands = []
+    function Controlled() {
+      const [current, setCurrent] = useState(plan)
+      return <ExecutionSetupPlanEditor plan={current} onChange={setCurrent} />
+    }
+    render(<Controlled />)
+    // `B` is taken, so the row holds the name locally and the plan keeps `A`.
+    fireEvent.change(screen.getAllByLabelText('Environment variable 1 name')[0]!, { target: { value: 'B' } })
+
+    fireEvent.click(screen.getByRole('button', { name: button }))
+
+    expect(screen.getAllByLabelText('Environment variable 1 name')[0]).toHaveValue('A')
   })
 })

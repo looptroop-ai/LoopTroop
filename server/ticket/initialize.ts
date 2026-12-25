@@ -211,11 +211,15 @@ function isValidTicketWorktree(
     )
     if (currentBranch !== branchName) return false
 
-    const repoCommonDir = runGit(
-      ['rev-parse', '--absolute-git-dir'],
+    // The common dir, because the project folder may itself be a linked worktree.
+    const repoCommonDir = resolveGitPath(
       projectFolder,
-      'INIT_WORKTREE_INVALID',
-      'Failed to inspect project repository git dir',
+      runGit(
+        ['rev-parse', '--git-common-dir'],
+        projectFolder,
+        'INIT_WORKTREE_INVALID',
+        'Failed to inspect project repository git dir',
+      ),
     )
     const worktreeCommonDir = resolveGitPath(
       worktreePath,

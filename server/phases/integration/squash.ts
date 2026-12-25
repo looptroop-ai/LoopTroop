@@ -7,6 +7,7 @@ import { parseGitPathListZ } from '../../git/statusPorcelain'
 import { runGit, runGitMutationOrThrow } from '../../git/runCommand'
 import { getErrorMessage } from '@shared/typeGuards'
 import { hasPendingOpencodeStepsRestore, isRootOpencodeConfigPath } from '../execution/opencodeStepsConfig'
+import { filterStageableFiles } from '../execution/gitOps'
 import { join } from 'node:path'
 
 /**
@@ -111,8 +112,13 @@ export async function prepareSquashCandidate(
     await runGit(['reset', '--mixed', mergeBase])
     resetForSquash = true
 
-    for (let index = 0; index < candidateFiles.length; index += GIT_ADD_BATCH_SIZE) {
-      const batch = candidateFiles.slice(index, index + GIT_ADD_BATCH_SIZE)
+    // A file the ticket added and later deleted without committing has no net
+    // change to stage. An explicit path that never existed must still fail.
+    const committed = new Set(committedCandidateFiles)
+    const stageable = new Set(filterStageableFiles(worktreePath, committedCandidateFiles))
+    const stageableFiles = candidateFiles.filter((file) => !committed.has(file) || stageable.has(file))
+    for (let index = 0; index < stageableFiles.length; index += GIT_ADD_BATCH_SIZE) {
+      const batch = stageableFiles.slice(index, index + GIT_ADD_BATCH_SIZE)
       // Candidate paths are explicit, validated delivery decisions. `-f`
       // lets an explicitly declared permanent artifact override a repository
       // ignore rule without sweeping any other ignored/local files.

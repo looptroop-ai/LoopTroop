@@ -221,6 +221,11 @@ function BeadsApprovalPane({
   const { mutateAsync: saveUiState } = useSaveTicketUIState()
   const uiStateScope = 'approval_beads'
   const { data: persistedUiState, isSuccess: isUiStateSuccess, isError: isUiStateError } = useTicketUIState<BeadsApprovalUiState>(ticket.id, uiStateScope, true)
+  const uiStateFlushState = persistedUiState?.flushFailed
+    ? 'failed' as const
+    : persistedUiState?.flushPending
+      ? 'pending' as const
+      : null
   const councilMemberNames = useMemo(
     () => ticket.lockedCouncilMembers.filter((memberId) => memberId.trim().length > 0),
     [ticket.lockedCouncilMembers],
@@ -350,6 +355,7 @@ function BeadsApprovalPane({
   const [isFixingCoverageGaps, setIsFixingCoverageGaps] = useState(false)
   const [discardTarget, setDiscardTarget] = useState<DiscardTarget>(null)
   const restoredDraftRef = useRef(false)
+  const restoredSnapshotRef = useRef<string | null>(null)
   const lastSavedSnapshotRef = useRef('')
   const skipRestoreRef = useRef(false)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -381,7 +387,7 @@ function BeadsApprovalPane({
     [artifacts],
   )
 
-  useApprovalDraftReset(ticket.id, restoredDraftRef, lastSavedSnapshotRef)
+  useApprovalDraftReset(ticket.id, restoredDraftRef, lastSavedSnapshotRef, restoredSnapshotRef)
 
   // Restore persisted UI state
   const draftRestored = useApprovalDraftRestore({
@@ -397,8 +403,10 @@ function BeadsApprovalPane({
     ready: !isBeadsPending && fetchedBeads !== undefined && isUiStateSuccess,
     persisted: persistedUiState?.data,
     restoredDraftRef,
+    restoredSnapshotRef,
     lastSavedSnapshotRef,
     skipRestoreRef,
+    flushState: uiStateFlushState,
     restore: (persisted, document) => {
       const documentBeads = Array.isArray(document.beads) ? document.beads : []
       const documentRaw = typeof document.rawContent === 'string' ? document.rawContent : ''
@@ -457,7 +465,11 @@ function BeadsApprovalPane({
     scope: uiStateScope,
     saveUiState,
     lastSavedSnapshotRef,
+    queryClient,
     initialUpdatedAt: persistedUiState?.updatedAt,
+    initialFlushState: uiStateFlushState,
+    restoredDraftRef,
+    restoredSnapshotRef,
   })
 
   function resetDraftsFromSaved(nextTab: EditTab = 'structured') {

@@ -99,6 +99,20 @@ describe('initializeTicket', () => {
     }
   })
 
+  it('starts a ticket when the project folder is itself a linked git worktree', async () => {
+    const mainRepo = repoManager.createRepo()
+    const linkedProject = join(repoManager.createRepo(), 'linked')
+    git(mainRepo, ['worktree', 'add', '-b', 'feature', linkedProject])
+    const project = attachProject({ folderPath: linkedProject, name: TEST.projectName, shortname: TEST.shortname })
+    const ticket = createTicket({ projectId: project.id, title: 'Start from a linked worktree' })
+
+    const first = await initializeTicket({ projectFolder: linkedProject, externalId: ticket.externalId })
+    expect(first.reused).toBe(false)
+    expect(git(first.worktreePath, ['branch', '--show-current'])).toBe(ticket.externalId)
+    const second = await initializeTicket({ projectFolder: linkedProject, externalId: ticket.externalId })
+    expect(second.reused).toBe(true)
+  })
+
   it('materializes a reserved ticket skeleton when command logs are persisted during initialization', async () => {
     const repoDir = repoManager.createRepo()
     const project = attachProject({

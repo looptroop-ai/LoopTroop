@@ -108,10 +108,6 @@ export function getTicketDir(projectRoot: string, externalId: string): string {
   return resolveProjectTicketContainedPath(projectRoot, externalId, '.')
 }
 
-export function getTicketRuntimeDir(projectRoot: string, externalId: string): string {
-  return resolveProjectTicketContainedPath(projectRoot, externalId, 'runtime')
-}
-
 export function getTicketExecutionLogPath(projectRoot: string, externalId: string): string {
   return resolveProjectTicketContainedPath(projectRoot, externalId, 'runtime/execution-log.jsonl')
 }

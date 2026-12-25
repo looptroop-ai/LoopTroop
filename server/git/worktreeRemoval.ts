@@ -93,6 +93,7 @@ export function requireSkeletonOnly(worktreePath: string): void {
   }
 }
 
+/** Read ignored, untracked entries without losing filenames to line parsing. */
 function readIgnoredWorktreePaths(worktreePath: string): string[] {
   const result = runGitSync(worktreePath, [
     'ls-files',
@@ -107,14 +108,6 @@ function readIgnoredWorktreePaths(worktreePath: string): string[] {
     .split('\0')
     .filter(Boolean)
     .map(normalizeRepoPath)
-}
-
-/** Read ignored, untracked entries without losing filenames to line parsing. */
-export function getIgnoredWorktreePaths(worktreePath: string): string[] {
-  if (!isOwnGitWorktree(worktreePath)) {
-    throw new Error(`Refusing to inspect ignored files outside an owned Git worktree: ${worktreePath}`)
-  }
-  return readIgnoredWorktreePaths(worktreePath)
 }
 
 /** Refuse conservative cleanup when ignored user files would otherwise be deleted. */

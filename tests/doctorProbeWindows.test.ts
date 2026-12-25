@@ -12,7 +12,21 @@ const probePort = vi.hoisted(() => vi.fn())
 
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>()
-  return { ...actual, spawnSync }
+  type Callback = (error: Error | null, stdout: string, stderr: string) => void
+  // The cases describe a finished run in `spawnSync`'s shape; this reports it
+  // the way `execFile` does.
+  const execFile = (file: string, args: string[], options: object, callback: Callback) => {
+    const run = spawnSync(file, args, options)
+    const timedOut = run.error?.code === 'ETIMEDOUT'
+    const error = run.error && !timedOut
+      ? run.error
+      : run.status === 0
+        ? null
+        : Object.assign(new Error('Command failed'), { code: run.status, signal: run.signal, killed: timedOut })
+    queueMicrotask(() => callback(error, run.stdout ?? '', run.stderr ?? ''))
+    return { stdin: null }
+  }
+  return { ...actual, execFile }
 })
 
 // Resolution is stubbed so these cases describe the *probe*, not this machine's
@@ -95,8 +109,8 @@ describe('probing external commands on Windows', () => {
     })
   })
 
-  it('runs a resolved command script through a resolved cmd.exe, by path', () => {
-    const result = withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))
+  it('runs a resolved command script through a resolved cmd.exe, by path', async () => {
+    const result = await withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))
 
     expect(result).toEqual({ kind: 'ok', output: '11.12.1\n' })
     // The *path*, not the name — cmd.exe searches PATH for a name — with the
@@ -109,29 +123,29 @@ describe('probing external commands on Windows', () => {
     )
   })
 
-  it('reports a tool the resolver refuses as unavailable', () => {
+  it('reports a tool the resolver refuses as unavailable', async () => {
     // The same answer `doctor` already gives for a tool that is not installed,
     // which is what the report has to keep saying: nothing here becomes fatal.
     resolveTrustedProgram.mockReturnValue({ reason: 'npm was not found in any trusted directory on PATH.' })
 
-    expect(withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))).toEqual({ kind: 'unavailable' })
+    expect(await withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))).toEqual({ kind: 'unavailable' })
     expect(spawnSync).not.toHaveBeenCalled()
   })
 
-  it('carries the reason for a refused tool, so the report does not tell you to install it', () => {
+  it('carries the reason for a refused tool, so the report does not tell you to install it', async () => {
     // Found and refused is not "not found on PATH": the tool is installed, and
     // the install hint that used to follow was advice to reinstall it.
     const reason = 'npm resolves to /srv/tools/npm, which this daemon will not run: its directory is owned by uid 4242.'
     resolveTrustedProgram.mockReturnValue({ reason, refusedAt: '/srv/tools/npm' })
 
-    expect(withPlatform('linux', () => runProbe('npm', ['--version'], 5_000))).toEqual({ kind: 'unavailable', refusal: reason })
+    expect(await withPlatform('linux', () => runProbe('npm', ['--version'], 5_000))).toEqual({ kind: 'unavailable', refusal: reason })
     expect(spawnSync).not.toHaveBeenCalled()
   })
 
-  it('says why when cmd.exe itself cannot be used, and starts nothing', () => {
+  it('says why when cmd.exe itself cannot be used, and starts nothing', async () => {
     resolveInterpreter.mockReturnValue({ reason: 'cmd.exe was not found in any trusted directory on PATH.' })
 
-    const result = withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))
+    const result = await withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))
     expect(result.kind).toBe('unavailable')
     expect(result.kind === 'unavailable' && result.refusal).toContain('needs cmd.exe to run')
     expect(spawnSync).not.toHaveBeenCalled()
@@ -143,19 +157,19 @@ describe('probing external commands on Windows', () => {
    * arrived on stderr above the report on every Windows `doctor` run — and a
    * shell is found by name, which is the lookup the launcher replaces.
    */
-  it('passes no shell option, so Node neither warns nor looks cmd.exe up', () => {
+  it('passes no shell option, so Node neither warns nor looks cmd.exe up', async () => {
     resolveTrustedProgram.mockReturnValue({ path: NPM_SHIM })
-    withPlatform('win32', () => runProbe('npm', ['auth', 'status'], 5_000))
+    await withPlatform('win32', () => runProbe('npm', ['auth', 'status'], 5_000))
 
     const [file, , options] = spawnSync.mock.calls[0] as [string, string[], { shell?: unknown }]
     expect(file).toBe(CMD)
     expect(options.shell).toBeUndefined()
   })
 
-  it('spawns a resolved program directly, even on Windows', () => {
+  it('spawns a resolved program directly, even on Windows', async () => {
     // cmd.exe is only for what Node cannot launch. A real program needs none
     // of it, and cmd.exe would re-parse the arguments.
-    withPlatform('win32', () => runProbe('gh', ['auth', 'status'], 5_000))
+    await withPlatform('win32', () => runProbe('gh', ['auth', 'status'], 5_000))
 
     expect(spawnSync).toHaveBeenCalledWith(
       GH_EXE,
@@ -165,11 +179,11 @@ describe('probing external commands on Windows', () => {
     expect(resolveInterpreter).not.toHaveBeenCalled()
   })
 
-  it('leaves every other platform spawning directly, whatever the file is called', () => {
+  it('leaves every other platform spawning directly, whatever the file is called', async () => {
     for (const platform of ['linux', 'darwin'] as const) {
       spawnSync.mockClear()
       resolveTrustedProgram.mockReturnValue({ path: '/usr/local/bin/npm.cmd' })
-      withPlatform(platform, () => runProbe('npm', ['--version'], 5_000))
+      await withPlatform(platform, () => runProbe('npm', ['--version'], 5_000))
 
       expect(spawnSync).toHaveBeenCalledWith(
         '/usr/local/bin/npm.cmd',
@@ -179,17 +193,17 @@ describe('probing external commands on Windows', () => {
     }
   })
 
-  it('still calls a command missing behind cmd.exe unavailable', () => {
+  it('still calls a command missing behind cmd.exe unavailable', async () => {
     // cmd.exe starts fine for a shim whose target is gone and exits 9009 with
     // "is not recognized", so the missing case arrives as a non-zero exit rather
     // than as ENOENT.
     spawnSync.mockReturnValue({ status: 9009, signal: null, stdout: '', stderr: '', output: [], pid: 1 })
 
-    const result = withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))
+    const result = await withPlatform('win32', () => runProbe('npm', ['--version'], 5_000))
     expect(result).toEqual({ kind: 'unavailable' })
   })
 
-  it('still tells a command that hung apart from one that is missing', () => {
+  it('still tells a command that hung apart from one that is missing', async () => {
     spawnSync.mockReturnValue({
       status: null,
       signal: 'SIGKILL',
@@ -200,7 +214,7 @@ describe('probing external commands on Windows', () => {
       error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }),
     })
 
-    const result = withPlatform('win32', () => runProbe('gh', ['auth', 'status'], 5_000))
+    const result = await withPlatform('win32', () => runProbe('gh', ['auth', 'status'], 5_000))
     expect(result).toEqual({ kind: 'timed-out' })
   })
 
@@ -212,14 +226,14 @@ describe('probing external commands on Windows', () => {
    * reported every hung probe on Windows as a missing one, sending people to
    * install `gh` when their `gh auth status` was stuck on a black-holed proxy.
    */
-  it('recognises the deadline even when cmd.exe swallows ETIMEDOUT', () => {
+  it('recognises the deadline even when cmd.exe swallows ETIMEDOUT', async () => {
     spawnSync.mockImplementation(() => {
       const started = Date.now()
       while (Date.now() - started < 60) { /* spin past the deadline */ }
       return { status: 1, signal: null, stdout: '', stderr: '', output: [], pid: 1 }
     })
 
-    const result = withPlatform('win32', () => runProbe('gh', ['auth', 'status'], 50))
+    const result = await withPlatform('win32', () => runProbe('gh', ['auth', 'status'], 50))
     expect(result).toEqual({ kind: 'timed-out' })
   })
 

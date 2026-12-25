@@ -1,3 +1,4 @@
+import { connect } from 'node:net'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DAEMON_ARGV } from '../daemonHandoff'
 
@@ -85,6 +86,24 @@ describe('CLI command dispatch', () => {
       vi.doUnmock('../entryPoint')
       vi.doUnmock('../../lib/isSea')
       vi.resetModules()
+    }
+  })
+
+  it.each([
+    { args: ['doctor'], mock: mocks.doctorCommand, dropped: true },
+    { args: ['start', '--foreground'], mock: mocks.startCommand, dropped: false },
+  ])('drops a connection attempt left behind by $args: $dropped', async ({ args, mock, dropped }) => {
+    // A lookup that never answers is a connect that never settles, on any host.
+    const socket = { current: undefined as ReturnType<typeof connect> | undefined }
+    mock.mockImplementationOnce(() => {
+      socket.current = connect({ host: 'unanswered.invalid', port: 1, lookup: () => {} })
+      return Promise.resolve(0)
+    })
+    try {
+      expect(await main(args)).toBe(0)
+      expect(socket.current?.destroyed).toBe(dropped)
+    } finally {
+      socket.current?.destroy()
     }
   })
 

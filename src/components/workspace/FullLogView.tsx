@@ -805,6 +805,7 @@ export function FullLogView({ ticket }: FullLogViewProps) {
                 <Virtuoso
                   ref={virtuosoRef}
                   data={virtualItems}
+                  computeItemKey={(_, item) => item.key}
                   customScrollParent={scrollParent}
                   data-testid="virtualized-log-list"
                   firstItemIndex={virtualFirstItemIndex}

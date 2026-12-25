@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, type ExecFileException } from 'node:child_process'
 import { planProgramLaunch, resolveTrustedProgram, TRUSTED_EXECUTABLE_DIRS_ENV } from '../lib/executablePath'
 import { existsSync, accessSync, constants } from 'node:fs'
 import { dirname } from 'node:path'
@@ -185,9 +185,10 @@ export type ProbeResult =
  * Every one of them normally answers instantly, and the deadline is what keeps
  * `doctor` from becoming the thing that hangs. `gh auth status` is the sharp
  * case: it reaches github.com to validate the token, so a black-holed proxy
- * turns the command someone runs to diagnose a hang into a second hang, with no
- * output and nothing to interrupt — spawnSync blocks the whole process, so
- * there is no later point at which this could be given up on.
+ * turns the command someone runs to diagnose a hang into a second hang.
+ *
+ * Asynchronous so the probes overlap, and so none of them blocks the event loop
+ * while a version lookup or the OpenCode probe is waiting on its own deadline.
  *
  * The name is resolved to a file before anything is spawned, so a probe reports
  * on the tool this machine trusts rather than on whatever `PATH` offered first.
@@ -202,7 +203,7 @@ export type ProbeResult =
  * throws `EINVAL`. Only the shim goes that way, through the shared launcher: a
  * resolved cmd.exe, and the shim's path and arguments escaped for it.
  */
-export function runProbe(command: string, args: string[], timeoutMs: number): ProbeResult {
+export async function runProbe(command: string, args: string[], timeoutMs: number): Promise<ProbeResult> {
   // Resolved first, so the file that answers is one this machine trusts rather
   // than whatever `PATH` offers. Failing to resolve is reported as unavailable,
   // which is what `doctor` already says about a tool that is not installed —
@@ -225,19 +226,24 @@ export function runProbe(command: string, args: string[], timeoutMs: number): Pr
   if (launch.reason !== undefined) return { kind: 'unavailable', refusal: launch.reason }
   const opencode = command === 'opencode'
   const started = Date.now()
-  // `spawnSync`, not `execFileSync`: only `spawnSync` documents
-  // `windowsVerbatimArguments`, which a line escaped for cmd.exe needs.
-  const result = spawnSync(launch.file, launch.args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', opencode ? 'pipe' : 'ignore'],
-    timeout: timeoutMs,
-    // Escalates rather than asking twice: a probe that outran its budget has
-    // nothing left to negotiate, and `doctor` must not hang on one.
-    killSignal: 'SIGKILL',
-    env,
-    windowsVerbatimArguments: launch.windowsVerbatimArguments,
+  const result = await new Promise<{ error: ExecFileException | null; stdout: string; stderr: string }>((done) => {
+    try {
+      const child = execFile(launch.file, launch.args, {
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        // Escalates rather than asking twice: a probe that outran its budget has
+        // nothing left to negotiate, and `doctor` must not hang on one.
+        killSignal: 'SIGKILL',
+        env,
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+      }, (error, stdout, stderr) => done({ error, stdout, stderr }))
+      child.stdin?.end()
+    } catch (error) {
+      // Some spawn failures throw instead of reaching the callback.
+      done({ error: error as ExecFileException, stdout: '', stderr: '' })
+    }
   })
-  if (result.error === undefined && result.status === 0) return {
+  if (result.error === null) return {
     kind: 'ok', output: result.stdout, ...(opencode ? { path: resolution.path } : {}),
   }
   // A command that was found and then hung is a different problem from one that
@@ -247,23 +253,24 @@ export function runProbe(command: string, args: string[], timeoutMs: number): Pr
   // starts perfectly well and exits 9009 with "is not recognized" — a non-zero
   // exit rather than `ENOENT`.
   //
-  // The deadline is recognised by how long this took, not only by `ETIMEDOUT`,
-  // because through cmd.exe that code does not arrive: the deadline kills
-  // cmd.exe, and what surfaces is an ordinary non-zero exit from the wrapper.
-  // Relying on the code alone reported every hung probe on Windows as a missing
+  // The deadline is recognised by how long this took, not only by `killed`,
+  // because through cmd.exe that flag is not certain: the deadline kills
+  // cmd.exe, and what surfaces can be an ordinary non-zero exit from the wrapper.
+  // Relying on the flag alone reported every hung probe on Windows as a missing
   // one — telling someone to install a tool they already have, which is the
   // exact confusion this branch exists to prevent.
   const elapsed = Date.now() - started
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || elapsed >= timeoutMs) {
+  if (result.error.killed === true || elapsed >= timeoutMs) {
     return { kind: 'timed-out' }
   }
   if (!opencode) return { kind: 'unavailable' }
-  const stderr = result.stderr?.trim().split(/\r?\n/, 1)[0]?.trim()
-  const failure = result.error !== undefined
+  const stderr = result.stderr.trim().split(/\r?\n/, 1)[0]?.trim()
+  // A string code is a spawn failure; an exit status is a number.
+  const failure = typeof result.error.code === 'string'
     ? `could not be started: ${getErrorMessage(result.error)}`
-    : result.signal
-      ? `was terminated by ${result.signal}`
-      : `exited with code ${result.status ?? 'unknown'}${stderr ? `: ${stderr}` : ''}`
+    : result.error.signal
+      ? `was terminated by ${result.error.signal}`
+      : `exited with code ${result.error.code ?? 'unknown'}${stderr ? `: ${stderr}` : ''}`
   return { kind: 'unavailable', path: resolution.path, failure }
 }
 
@@ -322,8 +329,8 @@ function nodeInstallHint(): string {
  * No version floor. Nothing declares one: LoopTroop ships no install scripts,
  * so the npm that came with the reader's Node is the npm it needs.
  */
-function checkNpm(latest: string | null = null): Check {
-  const probe = runProbe('npm', ['--version'], PROBE_TIMEOUT_MS)
+async function checkNpm(latest: string | null = null): Promise<Check> {
+  const probe = await runProbe('npm', ['--version'], PROBE_TIMEOUT_MS)
   if (probe.kind === 'timed-out') {
     return { status: 'warn', ...timedOutCheck('npm', 'npm --version', PROBE_TIMEOUT_MS) }
   }
@@ -340,7 +347,7 @@ function checkNpm(latest: string | null = null): Check {
   return { name: 'npm', status: 'ok', detail: withLatest(current, latest) }
 }
 
-function checkBinary(
+async function checkBinary(
   name: string,
   args: string[],
   latest: string | null = null,
@@ -350,10 +357,10 @@ function checkBinary(
    * one read as a blocker right above the verdict.
    */
   optional?: string,
-): Check {
+): Promise<Check> {
   const required = optional === undefined
   const optionalNote = required ? {} : { note: optional }
-  const probe = runProbe(name, args, PROBE_TIMEOUT_MS)
+  const probe = await runProbe(name, args, PROBE_TIMEOUT_MS)
   if (probe.kind === 'ok') {
     const line = probe.output.trim().split('\n')[0] ?? 'present'
     // The tools print a sentence, not a version. Compare the number inside it
@@ -377,10 +384,10 @@ function checkBinary(
   }
 }
 
-function checkGitHubAuth(): Check {
+async function checkGitHubAuth(): Promise<Check> {
   // The one probe that goes to the network: `gh auth status` validates the
   // token against github.com rather than reading it locally.
-  const probe = runProbe('gh', ['auth', 'status'], NETWORK_PROBE_TIMEOUT_MS)
+  const probe = await runProbe('gh', ['auth', 'status'], NETWORK_PROBE_TIMEOUT_MS)
   if (probe.kind === 'ok') return { name: 'gh auth', status: 'ok', detail: 'authenticated' }
 
   if (probe.kind === 'timed-out') {
@@ -881,12 +888,12 @@ type OpenCodeCliProbe =
   | { kind: 'timed-out' }
   | { kind: 'unavailable'; probe: Extract<ProbeResult, { kind: 'unavailable' }> }
 
-function probeOpenCodeCliVersion(): OpenCodeCliProbe {
+async function probeOpenCodeCliVersion(): Promise<OpenCodeCliProbe> {
   if (resolveSettings().opencodeMode === 'mock') {
     return { kind: 'mock' }
   }
 
-  const probe = runProbe('opencode', ['--version'], PROBE_TIMEOUT_MS)
+  const probe = await runProbe('opencode', ['--version'], PROBE_TIMEOUT_MS)
   if (probe.kind === 'ok') {
     const line = probe.output.trim().split('\n')[0] || 'present'
     const found = versionIn(line) ?? line
@@ -1343,7 +1350,7 @@ export async function runChecks(): Promise<Check[]> {
   const daemonProbe = await probeRecordedDaemon()
   // The one local version probe chooses the matching OpenCode package source;
   // the result also supplies the check below, so it is never run twice.
-  const opencodeProbe = probeOpenCodeCliVersion()
+  const opencodeProbe = await probeOpenCodeCliVersion()
   // This cached network read never rejects or blocks longer than one timeout.
   const latest = getLatestToolVersions({
     opencodeVersion: opencodeProbe.kind === 'ok' ? opencodeProbe.version : undefined,
@@ -1353,19 +1360,30 @@ export async function runChecks(): Promise<Check[]> {
   // OpenCode is survivable only when there is a binary left to start one.
   const opencodeCli = checkOpenCodeVersion(opencodeProbe, resolved.opencode)
 
-  return [
-    checkNode(resolved.node),
+  // Independent, and each mostly waits on a child or a socket. The checks below
+  // stay out of this: they do synchronous work that would eat into the OpenCode
+  // probe's deadline, and the port checks could collide with its free-port search.
+  const [npm, git, gh, ghAuth, opencode] = await Promise.all([
     checkNpm(resolved.npm),
     checkBinary('git', ['--version'], resolved.git),
     checkBinary('gh', ['--version'], resolved.gh, 'Optional to start LoopTroop, but a ticket needs it before coding starts.'),
     checkGitHubAuth(),
+    checkOpenCode(daemonProbe, opencodeCli),
+  ])
+
+  return [
+    checkNode(resolved.node),
+    npm,
+    git,
+    gh,
+    ghAuth,
     checkConfigDir(),
     checkInstallChannel(),
     await checkSchema(),
     await checkLastStart(),
     await checkProjectIgnores(),
     opencodeCli,
-    await checkOpenCode(daemonProbe, opencodeCli),
+    opencode,
     await checkPort(daemonProbe),
     await checkDaemon(daemonProbe),
   ]

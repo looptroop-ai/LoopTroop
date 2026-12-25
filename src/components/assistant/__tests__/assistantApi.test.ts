@@ -1,25 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createAssistantSession, fetchAssistantHistory, fetchAssistantSessions, readAssistantEvents, renameAssistantSession, sendAssistantMessage } from '../assistantApi'
+import { createAssistantSession, fetchAssistantHistory, readAssistantEvents, renameAssistantSession, sendAssistantMessage } from '../assistantApi'
 
 afterEach(() => vi.unstubAllGlobals())
-
-it('lists dashboard chats separately from global history and scopes a ticket by encoded id', async () => {
-  const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('[]')))
-  vi.stubGlobal('fetch', fetchMock)
-  const signal = new AbortController().signal
-
-  await fetchAssistantSessions({}, signal)
-  await fetchAssistantSessions({ ticketId: 'project/T-4 ?' }, signal)
-
-  const dashboardUrl = new URL(fetchMock.mock.calls[0]![0] as string, 'http://localhost')
-  const ticketUrl = new URL(fetchMock.mock.calls[1]![0] as string, 'http://localhost')
-  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-    '/api/chat/sessions?scope=dashboard',
-    '/api/chat/sessions?ticketId=project%2FT-4+%3F',
-  ])
-  expect([...dashboardUrl.searchParams.entries()]).toEqual([['scope', 'dashboard']])
-  expect([...ticketUrl.searchParams.entries()]).toEqual([['ticketId', 'project/T-4 ?']])
-})
 
 it('loads global history without a mode or ticket filter', async () => {
   const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('[]')))

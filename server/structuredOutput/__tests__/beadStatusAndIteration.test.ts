@@ -207,6 +207,25 @@ describe('bead subset output validation', () => {
     ]))
   })
 
+  it('keeps every item of a guidance string, not only the first of each section', () => {
+    const result = normalizeBeadSubsetYamlOutput(JSON.stringify({ beads: [
+      buildBeadSubset({
+        contextGuidance: 'Patterns:\n- Use small changes.\n- Reuse the\n  shared helper.\nAnti-patterns:\n- Skip validation.\n- Add a dependency.',
+      }),
+      buildBeadSubset({ id: 'second', contextGuidance: 'Anti-patterns:\nOne.\nTwo.\nPatterns:\nThree.\nFour.' }),
+    ] }))
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.map(({ contextGuidance }) => contextGuidance)).toEqual([
+      {
+        patterns: ['Use small changes.', 'Reuse the shared helper.'],
+        anti_patterns: ['Skip validation.', 'Add a dependency.'],
+      },
+      { patterns: ['Three.', 'Four.'], anti_patterns: ['One.', 'Two.'] },
+    ])
+  })
+
   it.each([
     ['empty output', { beads: [] }, 'Bead subset output is empty'],
     ['non-object guidance', { beads: [buildBeadSubset({ contextGuidance: 3 })] }, 'must be a string or object'],

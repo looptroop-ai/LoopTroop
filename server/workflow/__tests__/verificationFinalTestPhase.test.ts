@@ -18,6 +18,7 @@ import {
   upsertLatestPhaseArtifact,
 } from "../../storage/tickets";
 import { updateProject } from "../../storage/projects";
+import { CancelledError } from "../../council/types";
 
 const {
   executeFinalTestWithRetriesMock,
@@ -467,6 +468,60 @@ describe("handleFinalTest", () => {
       requestedFiles: ["diagnostics/final-output.txt"],
     });
     expect(sendEvent).toHaveBeenCalledWith({ type: "TESTS_PASSED" });
+  });
+
+  it("does not pass final tests when the ticket is canceled during the classification retry", async () => {
+    const { ticket, context, paths } = await createInitializedTestTicket(
+      repoManager,
+      { title: "Final-test classification canceled" },
+    );
+    executeFinalTestWithRetriesMock.mockImplementationOnce(
+      async (...args: unknown[]) => {
+        const callbacks = args[5] as {
+          onSessionCreated: (sessionId: string, attempt: number) => void;
+        };
+        callbacks.onSessionCreated("final-test-session", 1);
+        writeFileSync(`${paths.worktreePath}/local-output.txt`, "output\n");
+        return {
+          status: "passed" as const,
+          passed: true,
+          checkedAt: "2026-04-09T12:00:00.000Z",
+          plannedBy: TEST.implementer,
+          testFiles: [],
+          modifiedFiles: [],
+          fileEffects: [],
+          testsCount: 1,
+          modelOutput: "",
+          commands: [],
+          errors: [],
+          attempt: 1,
+        };
+      },
+    );
+    const controller = new AbortController();
+    runOpenCodeSessionPromptMock.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new CancelledError(ticket.id);
+    });
+
+    const sendEvent = vi.fn();
+    await expect(
+      handleFinalTest(
+        ticket.id,
+        { ...context, lockedMainImplementer: TEST.implementer },
+        sendEvent,
+        controller.signal,
+      ),
+    ).rejects.toBeInstanceOf(CancelledError);
+
+    expect(sendEvent).not.toHaveBeenCalled();
+    expect(
+      getLatestPhaseArtifact(
+        ticket.id,
+        "final_test_file_effects_audit",
+        "RUNNING_FINAL_TEST",
+      ),
+    ).toBeUndefined();
   });
 
   it("keeps an unknown untracked file local-only when the classification retry fails", async () => {

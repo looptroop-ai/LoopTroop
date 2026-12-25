@@ -22,7 +22,7 @@ import {
 } from './rawAttempts'
 
 const EXECUTION_SETUP_PLAN_ENVELOPE = new RegExp(
-  `${openTag(PROTOCOL_TAGS.EXECUTION_SETUP_PLAN)}\\s*([\\s\\S]*?)\\s*${closeTag(PROTOCOL_TAGS.EXECUTION_SETUP_PLAN)}`,
+  `${openTag(PROTOCOL_TAGS.EXECUTION_SETUP_PLAN)}([\\s\\S]*?)${closeTag(PROTOCOL_TAGS.EXECUTION_SETUP_PLAN)}`,
 )
 
 function extractExecutionSetupPlanPayloadText(value: string): string {

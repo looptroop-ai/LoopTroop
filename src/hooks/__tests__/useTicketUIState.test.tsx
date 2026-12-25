@@ -228,6 +228,36 @@ describe('useTicketUIState', () => {
     remount.unmount()
   })
 
+  it('does not let a retained draft overwrite a newer one from another tab', async () => {
+    const ticketId = '1:UI-retained-foreign'
+    const scope = 'approval_prd'
+    const row = { data: { value: 'base' }, revision: 1 }
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== 'PUT') return Response.json({ scope, exists: true, updatedAt: null, clientRevision: row.revision, ...row })
+      if (init.keepalive) throw new Error('keepalive body is too large')
+      const body = JSON.parse(String(init.body)) as { data: { value: string }; expectedRevision: number }
+      const conflict = body.expectedRevision !== row.revision
+      if (!conflict) Object.assign(row, { data: body.data, revision: row.revision + 1 })
+      return Response.json({ conflict, scope, exists: true, updatedAt: null, ...row }, { status: conflict ? 409 : 200 })
+    }))
+    const { client, wrapper } = setup()
+    const first = renderHook(() => useTicketUIState(ticketId, scope), { wrapper })
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true))
+    flushTicketUiStateSnapshot(ticketId, scope, { value: 'retained' }, { queryClient: client })
+    first.unmount()
+    await waitFor(() => expect(client.getQueryData(['ticket-ui-state', ticketId, scope])).toMatchObject({ flushFailed: true }))
+    Object.assign(row, { data: { value: 'other tab' }, revision: 2 })
+
+    const back = renderHook(() => ({ state: useTicketUIState(ticketId, scope), save: useSaveTicketUIState() }), { wrapper })
+    await waitFor(() => expect(back.result.current.state.isFetching).toBe(false))
+    expect(back.result.current.state.data?.data).toEqual({ value: 'retained' })
+    const saved = await act(() => back.result.current.save.mutateAsync({ ticketId, scope, data: { value: 'retained and edited' } }))
+
+    expect(saved.conflict).toBe(true)
+    expect(row.data).toEqual({ value: 'other tab' })
+    back.unmount()
+  })
+
   it('passes the predecessor revision to a queued normal save', async () => {
     const ticketId = '1:UI-queue'
     const scope = 'approval_prd'

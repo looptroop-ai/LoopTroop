@@ -946,14 +946,13 @@ export function useTicketUIState<T = unknown>(ticketId: string, scope: string, e
       // draft when its pane has unmounted. Keep it across the completed GET;
       // otherwise an absent (or older) server row erases the draft and falsely
       // acknowledges the remote payload as the new baseline.
-      const retained = cached
+      const retained = cached !== undefined
         && cached.ticketId === ticketId
         && cached.data !== null
         && (cached.flushPending === true || cached.flushFailed === true)
-      // The server revision is still useful even when its document is not: a
-      // later retry must fence against what the GET observed, while the
-      // unconfirmed local payload remains the editor's source of truth.
-      if (!isUnseenTicketUiStateRead(ticketId, scope, payload)) {
+      // A retained draft keeps the revision it is based on, so that its retry
+      // cannot overwrite a newer draft this read found from another tab.
+      if (!isUnseenTicketUiStateRead(ticketId, scope, payload, retained && payload.exists)) {
         rememberTicketUiStateRevision(ticketId, scope, payload.revision)
       }
       // A save confirmed while this read was in flight is newer than what the read saw.

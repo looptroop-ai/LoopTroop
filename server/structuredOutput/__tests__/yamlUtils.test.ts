@@ -56,7 +56,7 @@ describe.concurrent('collectStructuredCandidates', () => {
 
   it.each(['```yaml\n%\n```', '<result>\n%\n</result>'])('offers a wrapped value as written before its transcript-stripped form (%j)', (wrapper) => {
     const document = 'note: |\n  Output:\n  [error] refused'
-    const candidates = collectStructuredCandidates(`Done.\n${wrapper.replace('%', document)}`, { tags: ['result'] })
+    const candidates = collectStructuredCandidates(`Done.\n${wrapper.replaceAll('%', document)}`, { tags: ['result'] })
     const stripped = candidates.indexOf('note: |\n  Output:\nrefused')
 
     expect(stripped).toBeGreaterThan(0)

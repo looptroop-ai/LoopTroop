@@ -1,4 +1,5 @@
 import { readPhaseRetryNote, savePhaseRetryNote } from '../../../workflow/retryNotes'
+import { beginRuntimeShutdown, endRuntimeShutdown } from '../../../workflow/phases/state'
 import * as fixBeadGeneration from '../fixBeads'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -1089,6 +1090,20 @@ describe('Manual QA submission recovery and integrity', () => {
     expect(listTickets()).toHaveLength(1)
     expect(readManualQaSummary(setup.paths.ticketDir, 1)).toBeNull()
     expect(sendEvent).not.toHaveBeenCalled()
+  })
+
+  it('writes nothing for a submission still waiting when the server stops', async () => {
+    const setup = await prepareFixture()
+    setImprovementDraft(setup)
+    const pending = submitManualQa({ ticketId: setup.ticket.id, version: 1, draft: setup.draft, guard: setup.guard, sendEvent: vi.fn() })
+    beginRuntimeShutdown()
+    try {
+      await expect(pending).rejects.toThrow()
+    } finally {
+      endRuntimeShutdown()
+    }
+    expect(listTickets()).toHaveLength(1)
+    expect(readManualQaSummary(setup.paths.ticketDir, 1)).toBeNull()
   })
 
   it('repeats a submission interrupted after its fixes were recorded but before its final summary', async () => {

@@ -3,7 +3,7 @@ import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeTempDir, removeTempDir } from '../../test/tempDir'
 import { runCommandSync } from '../runCommand'
-import { literalPathspec, LOOPTROOP_EXCLUDE_PATHSPECS, REPO_SCOPE_PATHSPECS } from '../pathspecs'
+import { batchPaths, literalPathspec, LOOPTROOP_EXCLUDE_PATHSPECS, pathspecInput, REPO_SCOPE_PATHSPECS } from '../pathspecs'
 
 const roots: string[] = []
 
@@ -102,5 +102,16 @@ describe('literalPathspec', () => {
       expect(spec.startsWith(':(top,exclude)')).toBe(true)
       expect(spec.startsWith(':(literal)')).toBe(false)
     }
+  })
+
+  it('splits a list by its length on the command line, not only by its count', () => {
+    const long = Array.from({ length: 100 }, (_, index) => `${'nested/'.repeat(50)}${index}.ts`)
+    const batches = batchPaths(long)
+
+    expect(batches.flat()).toEqual(long)
+    for (const batch of batches) expect(batch.map(literalPathspec).join(' ').length).toBeLessThan(25_000)
+    expect(pathspecInput(long).input).toBe(long.map(literalPathspec).join('\0'))
+    expect(pathspecInput(['a.ts', 'b.ts'])).toEqual({ args: ['--', ':(literal)a.ts', ':(literal)b.ts'] })
+    expect(batchPaths(Array.from({ length: 201 }, (_, index) => `${index}`)).map((batch) => batch.length)).toEqual([100, 100, 1])
   })
 })

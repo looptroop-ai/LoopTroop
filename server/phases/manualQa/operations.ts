@@ -89,7 +89,7 @@ import { getErrorMessage } from '@shared/typeGuards'
 import { readPhaseRetryNote, expirePhaseRetryNote } from '../../workflow/retryNotes'
 import { isCancellationError } from '../../lib/abort'
 import { CancelledError, throwIfAborted } from '../../council/types'
-import { isTicketCancellationPending } from '../../workflow/phases/state'
+import { isTicketCancellationPending, throwIfRuntimeStopping } from '../../workflow/phases/state'
 
 export interface ManualQaMutationGuard {
   actionId: string
@@ -1141,10 +1141,12 @@ export async function resumeFailedManualQaSubmission(
 /**
  * A submission waits on the model and the provider. A ticket canceled meanwhile
  * must not gain beads or improvement tickets; the route passes no signal, so
- * the ticket itself is asked.
+ * the ticket itself is asked. Nor may one write once the server has stopped
+ * waiting for it.
  */
 function assertManualQaNotCanceled(ticketId: string, signal?: AbortSignal): void {
   throwIfAborted(signal, ticketId)
+  throwIfRuntimeStopping(ticketId)
   const status = getTicketByRef(ticketId)?.status
   if (!status || status === 'CANCELED' || isTicketCancellationPending(ticketId)) throw new CancelledError(ticketId)
 }

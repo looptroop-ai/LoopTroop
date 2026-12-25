@@ -89,14 +89,15 @@ export function holdTicketUiStateRevision(ticketId: string, scope: string): () =
   }
 }
 
-/** Whether a read brought a draft that an open editor in this tab neither wrote nor based its text on. */
+/** Whether a read brought a draft that this tab's own text, in an open editor or an unconfirmed flush, neither wrote nor is based on. */
 export function isUnseenTicketUiStateRead(
   ticketId: string,
   scope: string,
   read: { revision: number; data?: unknown },
+  hasUnconfirmedDraft = false,
 ): boolean {
   const key = getRevisionKey(ticketId, scope)
-  if (!openEditors.has(key) || !(read.revision > getTicketUiStateRevision(ticketId, scope))) return false
+  if ((!openEditors.has(key) && !hasUnconfirmedDraft) || !(read.revision > getTicketUiStateRevision(ticketId, scope))) return false
   const sent = sentWrites.get(key)
   return !(sent && read.revision === sent.expectedRevision + 1 && sent.bodies.has(JSON.stringify(read.data)))
 }

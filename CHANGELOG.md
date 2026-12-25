@@ -180,6 +180,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Approval panes and Manual QA open after 10 seconds when the saved draft cannot be read, instead of staying locked.
 - Commentary typed for a setup plan regeneration is kept when the saved draft loads after it.
 - Bead details are current when you return to the coding view.
+- A draft kept after a failed save on leaving no longer overwrites a newer one from another tab.
+- Git calls with many long paths stay under the Windows command-line limit.
 - Interview answers typed before the saved ones have loaded are kept.
 - With a ticket open in two tabs, a refresh or reconnect no longer lets one tab overwrite newer interview answers, approval drafts or Manual QA results saved in the other. Unsaved text stays on screen as a conflict. Manual QA also cannot submit older results over newer ones.
 - The board shows all projects when the project it was filtered by has been deleted.

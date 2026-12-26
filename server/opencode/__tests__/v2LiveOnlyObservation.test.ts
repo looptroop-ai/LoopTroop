@@ -479,7 +479,7 @@ describe("OpenCode v2 live-only event coverage", () => {
     },
   );
 
-  it("attributes text followed by ephemeral idle events without treating them as durable history", async () => {
+  it("does not finish a turn on idle signals that arrive before the answer and execution end", async () => {
     const step = { sessionID: "session-1", assistantMessageID: "assistant-own" };
     const textPart = { ...step, ordinal: 0 };
     const server = createLiveOnlyServer({
@@ -487,16 +487,17 @@ describe("OpenCode v2 live-only event coverage", () => {
         inboxLifecycle(startCursor + 1, "inbox-own").forEach(emit);
         emit({ type: "session.step.started", seq: startCursor + 4, data: step });
         emit({ type: "session.text.started", seq: startCursor + 5, data: textPart });
-        emit({
-          type: "session.text.ended",
-          seq: startCursor + 6,
-          data: { ...textPart, text: "live answer" },
-        });
+        // Idle signals carry no sequence number. They come first so that ending on one loses the answer.
         emit({
           type: "session.status",
           data: { sessionID: "session-1", status: { type: "idle" } },
         });
         emit({ type: "session.idle", data: { sessionID: "session-1" } });
+        emit({
+          type: "session.text.ended",
+          seq: startCursor + 6,
+          data: { ...textPart, text: "live answer" },
+        });
         emit({
           type: "session.step.ended",
           seq: startCursor + 7,

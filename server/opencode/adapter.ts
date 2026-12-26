@@ -152,21 +152,13 @@ function hasCompleteV2LogCoverage(
     log.cursor! < after
   )
     return false;
-  let previous = after;
+  let next = after + 1;
   for (const envelope of log.events) {
-    if (
-      envelope.coverageGap ||
-      !Number.isSafeInteger(envelope.cursor) ||
-      envelope.cursor! <= previous ||
-      envelope.cursor! > log.cursor! ||
-      (envelope.cursor !== previous + 1 && log.hasRetainedHistory !== true)
-    )
+    if (!Number.isSafeInteger(envelope.cursor) || envelope.cursor !== next)
       return false;
-    previous = envelope.cursor!;
+    next++;
   }
-  // Reserved/internal omissions are accounted for only by a completed retained
-  // log. A watermark-only response without that evidence cannot certify recovery.
-  return previous === log.cursor || log.hasRetainedHistory === true;
+  return next === log.cursor! + 1;
 }
 
 function hasSafeV2LogWatermark(
@@ -662,24 +654,27 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         envelope: OpenCodeTransportEventEnvelope,
       ) => void | Promise<void> = (envelope) => {
         if (initialSubscriptionEnvelopes.has(envelope)) return;
-        const forwarded = envelope;
+        let forwarded = envelope;
         if (transport.protocol === "v2" && !idleBoundaryEstablished && envelope.event?.type === "permission" && envelope.event.action === "asked")
           preIdlePermissionIDs.add(`${envelope.event.sessionId}\u0000${envelope.event.permissionId}`);
         if (envelope.coverageGap) preflightCoverageGap = true;
         if (typeof envelope.cursor === "number") {
           if (
             preflightCursor !== undefined &&
+            envelope.cursor > preflightCursor
+          ) {
+            if (
+              envelope.cursor !== preflightCursor + 1 &&
+              envelope.observedAfter !== preflightCursor
+            ) {
+              preflightCoverageGap = true;
+              forwarded = { ...envelope, coverageGap: true };
+            } else preflightCursor = envelope.cursor;
+          } else if (
+            preflightCursor !== undefined &&
             envelope.cursor <= preflightCursor
           ) {
             if (!envelope.coverageGap) return;
-          } else {
-            // The transport certifies legal public/replay omissions. Attribution
-            // ordering is checked against the public cursor in observeEnvelope;
-            // this separate watermark tracker must not reject an accounted tail.
-            preflightCursor = Math.max(
-              preflightCursor ?? -Infinity,
-              envelope.cursor,
-            );
           }
         }
         if (liveSubscriptionObserver) {

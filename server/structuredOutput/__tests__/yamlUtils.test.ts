@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import * as jsYaml from 'js-yaml'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -919,7 +919,7 @@ describe.concurrent('parseYamlOrJsonCandidate', () => {
     expect(parseYamlOrJsonCandidate(content)).toEqual(expected)
   })
 
-  it('never invents, drops or rewrites text in a valid document', () => {
+  it('never invents, drops or rewrites text in a valid document', async () => {
     const text = fc.array(fc.constantFrom(
       'foo', 'questions:', '- id: x', 'a: b', '# note: y', '"q"', "it's", '`code`', '@team', 'key:v', 'items: - a',
       '|', '>', '\\d', 'C:\\dir', '<tag>', '```', 'é', '日本', '[1, 2]', '{a: b}', '---', '\t', '   ',
@@ -932,7 +932,7 @@ describe.concurrent('parseYamlOrJsonCandidate', () => {
     const scalar = fc.tuple(key, text, text).map(([name, first, second]) =>
       `x_${name}: "${JSON.stringify(first).slice(1, -1)}\n  ${JSON.stringify(second.trim() || 'x').slice(1, -1)}"`)
 
-    fc.assert(fc.property(fc.dictionary(key.filter((name) => name !== 'free_text'), value, { minKeys: 1, maxKeys: 4 }), scalar, (document, extra) => {
+    await fc.assert(fc.property(fc.dictionary(key.filter((name) => name !== 'free_text'), value, { minKeys: 1, maxKeys: 4 }), scalar, (document, extra) => {
       const content = `${jsYaml.dump(document)}${extra}\n`
       const expected = jsYaml.load(content)
       // A non-string free_text is converted to text on purpose.

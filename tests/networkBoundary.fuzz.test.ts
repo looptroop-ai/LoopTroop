@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { isLoopbackHost } from '../shared/appConfig'
 import { canonicalAuthority, isLoopbackAuthority, parseOrigin } from '../server/middleware/hostGuard'
@@ -9,8 +9,8 @@ const octet = fc.integer({ min: 0, max: 255 })
 // URL normalization must not promote alternate IPv4 spellings into trust.
 // Keep randomized exploration: fast-check reports the seed and path on failure.
 describe('generated network trust boundaries', () => {
-  it('trusts exactly IPv4 127/8, including equivalent IPv4-mapped IPv6', () => {
-    fc.assert(fc.property(fc.tuple(octet, octet, octet, octet), ([a, b, c, d]) => {
+  it('trusts exactly IPv4 127/8, including equivalent IPv4-mapped IPv6', async () => {
+    await fc.assert(fc.property(fc.tuple(octet, octet, octet, octet), ([a, b, c, d]) => {
       const address = `${a}.${b}.${c}.${d}`
       const mapped = `::ffff:${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`
       for (const host of [address, `::ffff:${address}`, `[::ffff:${address}]`, mapped, `[${mapped}]`]) {
@@ -19,8 +19,8 @@ describe('generated network trust boundaries', () => {
     }), { numRuns: 2000 })
   })
 
-  it('recognizes only literal loopback among extended IPv4 spellings', () => {
-    fc.assert(fc.property(fc.ipV4Extended(), (host) => {
+  it('recognizes only literal loopback among extended IPv4 spellings', async () => {
+    await fc.assert(fc.property(fc.ipV4Extended(), (host) => {
       const canonical = new URL(`http://${host}`).hostname
       const literal = canonical === host
       expect(isLoopbackHost(host), host).toBe(literal && canonical.startsWith('127.'))
@@ -29,8 +29,8 @@ describe('generated network trust boundaries', () => {
     }), { numRuns: 2000 })
   })
 
-  it('recognizes the loopback ranges across generated IPv6 representations', () => {
-    fc.assert(fc.property(fc.ipV6(), (host) => {
+  it('recognizes the loopback ranges across generated IPv6 representations', async () => {
+    await fc.assert(fc.property(fc.ipV6(), (host) => {
       const canonical = new URL(`http://[${host}]`).hostname
       const loopback = canonical === '[::1]' || /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(canonical)
       for (const spelling of [host, host.toUpperCase(), `[${host}]`]) {
@@ -63,8 +63,8 @@ describe('generated network trust boundaries', () => {
     },
   )
 
-  it('rejects every generated invalid port on a loopback authority', () => {
-    fc.assert(fc.property(
+  it('rejects every generated invalid port on a loopback authority', async () => {
+    await fc.assert(fc.property(
       fc.oneof(fc.integer({ min: -2147483648, max: 0 }), fc.integer({ min: 65536, max: 2147483647 })),
       (port) => {
         for (const host of ['localhost', '127.0.0.1', '[::1]']) {
@@ -76,8 +76,8 @@ describe('generated network trust boundaries', () => {
     ), { numRuns: 1000 })
   })
 
-  it('never treats a generated DNS suffix as a loopback address', () => {
-    fc.assert(fc.property(fc.stringMatching(/^[a-z][a-z0-9]{0,40}$/), (label) => {
+  it('never treats a generated DNS suffix as a loopback address', async () => {
+    await fc.assert(fc.property(fc.stringMatching(/^[a-z][a-z0-9]{0,40}$/), (label) => {
       for (const host of [`localhost.${label}`, `127.0.0.1.${label}`, `127.${label}`]) {
         expect(isLoopbackHost(host)).toBe(false)
         expect(isLoopbackAuthority(`${host}:3000`)).toBe(false)

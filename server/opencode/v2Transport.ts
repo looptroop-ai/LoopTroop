@@ -1548,7 +1548,12 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
         const durable = asRecord(event.durable);
         const aggregateID = stringValue(durable?.aggregateID);
         const sequence = numberValue(durable?.seq);
-        if (aggregateID !== sessionId || sequence === undefined) {
+        if (
+          aggregateID !== sessionId ||
+          sequence === undefined ||
+          !Number.isSafeInteger(sequence) ||
+          sequence < 0
+        ) {
           throw new Error(
             "OpenCode v2 session log returned an event without its session cursor",
           );

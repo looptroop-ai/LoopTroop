@@ -2448,6 +2448,15 @@ describe("OpenCode v2 fetch transport", () => {
   });
 
   it.each([
+    ...[-1, 1.5].map((seq) => ({
+      event: {
+        type: "session.inbox.enqueued",
+        data: { sessionID: "session-1", inboxID: "inbox-1" },
+        durable: { aggregateID: "session-1", seq },
+      },
+      watermark: { type: "log.synced", aggregateID: "session-1", seq: 0 },
+      error: "without its session cursor",
+    })),
     {
       event: {
         type: "session.inbox.enqueued",

@@ -1,4 +1,4 @@
-import { STREAMING_LOG_MIN_INTERVAL_MS, buildBeadLogFields, emitDebugLog, emitModelSystemLog, emitPhaseLog, formatStreamEventDuration, formatTimestamp, getToolLogLimits, normalizeAttachmentMetadata, stringifyToolDetail, type ToolLogLimits } from './logEmission'
+import { STREAMING_LOG_MIN_INTERVAL_MS, buildBeadLogFields, emitDebugLog, emitModelSystemLog, emitPhaseLog, formatStreamEventDuration, getToolLogLimits, normalizeAttachmentMetadata, stringifyToolDetail, type ToolLogLimits } from './logEmission'
 import { broadcaster } from '../../sse/broadcaster'
 import type { LogEventType } from '../../log/types'
 import { buildOpenCodeQuestionLogIdentity } from '@shared/logIdentity'
@@ -150,10 +150,6 @@ export function formatToolState(
         return `- ${filename}${mime ? ` (${mime})` : ''}`
       }),
     )
-  }
-
-  if (typeof event.compactedAt === 'number' && Number.isFinite(event.compactedAt)) {
-    lines.push(`Compacted: ${formatTimestamp(event.compactedAt)}`)
   }
 
   if (lines.length === 1) {
@@ -529,7 +525,6 @@ function emitAssistantMessagePartDetails(
           ...(output ? { output } : {}),
           ...(error ? { error } : {}),
           ...(start !== undefined && end !== undefined && end >= start ? { durationMs: end - start } : {}),
-          ...(typeof timeRecord?.compacted === 'number' ? { compactedAt: timeRecord.compacted } : {}),
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
           complete: true,
         })

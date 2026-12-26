@@ -135,11 +135,4 @@ describe('formatToolState', () => {
     expect(formatToolState(toolEvent({ tool: 'read', status: 'completed', attachments: [] }), limits))
       .toBe('[TOOL] read completed.')
   })
-
-  it('reports a compaction time it can read, and nothing when it cannot', () => {
-    expect(formatToolState(toolEvent({ tool: 'shell', status: 'completed', compactedAt: 0 }), limits))
-      .toBe('[TOOL] shell completed\nCompacted: 1970-01-01T00:00:00.000Z')
-    expect(formatToolState(toolEvent({ tool: 'shell', status: 'completed', compactedAt: Number.NaN }), limits))
-      .toBe('[TOOL] shell completed.')
-  })
 })

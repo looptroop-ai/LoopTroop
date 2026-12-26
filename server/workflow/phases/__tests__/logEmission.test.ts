@@ -13,7 +13,6 @@ import {
   emitDebugLog,
   emitPhaseLog,
   formatStreamEventDuration,
-  formatTimestamp,
   normalizeAttachmentMetadata,
   stringifyForLog,
   stringifyToolDetail,
@@ -230,17 +229,6 @@ describe('formatStreamEventDuration', () => {
 
     expect(formatStreamEventDuration(90_000)).toBe('1m 30s')
     expect(formatDurationMs(90_000)).not.toBe(formatStreamEventDuration(90_000))
-  })
-})
-
-describe('formatTimestamp', () => {
-  it('renders an epoch millisecond value as an ISO string', () => {
-    expect(formatTimestamp(0)).toBe('1970-01-01T00:00:00.000Z')
-  })
-
-  it('echoes a value that is not a date rather than emitting "Invalid Date"', () => {
-    expect(formatTimestamp(Number.NaN)).toBe('NaN')
-    expect(formatTimestamp(Number.POSITIVE_INFINITY)).toBe('Infinity')
   })
 })
 

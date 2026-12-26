@@ -122,7 +122,6 @@ export interface ToolMessagePart extends MessagePartBase {
     time?: {
       start?: number
       end?: number
-      compacted?: number
     }
     attachments?: Array<Record<string, unknown>>
     raw?: string
@@ -249,7 +248,6 @@ export interface ToolStreamEvent extends StreamEventBase {
   error?: string
   metadata?: Record<string, unknown>
   durationMs?: number
-  compactedAt?: number
   attachments?: ToolAttachmentSummary[]
   complete: boolean
 }

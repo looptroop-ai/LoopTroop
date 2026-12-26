@@ -1218,7 +1218,6 @@ describe('OpenCode log canonicalization', () => {
       output: 'stdout line',
       error: 'stderr line',
       durationMs: 1250,
-      compactedAt: Date.UTC(2026, 6, 23, 10, 0, 0),
       attachments: [
         { filename: 'results.json', mime: 'application/json' },
         { mime: 'text/plain' },
@@ -1244,7 +1243,6 @@ describe('OpenCode log canonicalization', () => {
     expect(toolEntry?.content).toContain('Error:\nstderr line')
     expect(toolEntry?.content).toContain('Attachments: 2')
     expect(toolEntry?.content).toContain('- results.json (application/json)')
-    expect(toolEntry?.content).toContain('Compacted: 2026-07-23T10:00:00.000Z')
   })
 
   it('finalizes reasoning, steps, and pending text when the session becomes idle', () => {

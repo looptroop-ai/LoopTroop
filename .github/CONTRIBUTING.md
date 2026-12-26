@@ -156,7 +156,7 @@ floating tags only when npm's dist-tags and published versions authorize them;
 invalid or ambiguous response shapes stop the repair.
 See [npm's publication scan announcement](https://github.blog/changelog/2026-07-28-npm-publish-time-malware-scanning-and-dual-use-metadata/).
 
-Standalone binary jobs use Node `v26.9.0`'s native `--build-sea` builder. This is
+Standalone binary jobs use Node `v26.15.1`'s native `--build-sea` builder. This is
 an embedded-runtime pin only. Application, package and container jobs run the
 toolchain pin in `.nvmrc`, which sits above the `engines.node` floor users are
 held to. Workflows read it with `node-version-file: .nvmrc` rather than typing

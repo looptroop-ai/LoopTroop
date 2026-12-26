@@ -48,7 +48,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Long logs open without freezing the page, including the log of a single bead.
 - The setup plan you approve shows its commands instead of `[object Object]`.
 - A ticket open in two tabs no longer loses the newer draft after a refresh or reconnect.
-- The container image now runs Node 26.15.1, which fixes a critical memory-corruption flaw in `JSON.parse` (CVE-2026-143945).
+- The standalone binaries and the container image now run Node 26.15.1, which fixes a critical memory-corruption flaw in `JSON.parse` (CVE-2026-143945).
 
 ### Performance
 
@@ -196,6 +196,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 ### Security
 
 - Updated the Node toolchain (`.nvmrc` and the container base image) from 26.15.0 to 26.15.1. In earlier 26.x releases, malformed input to `JSON.parse` can crash the process or run an attacker's code (CVE-2026-143945). Node 24 is not affected.
+- Standalone binaries now embed Node 26.15.1. They carried Node 26.9.0, which has the same flaw.
 - The command guard reads `-T` and bundled flags such as `-rt` correctly for `cp`, `mv`, `ln` and `install`, so the real target directory is checked.
 - Command logs hide user names, passwords and tokens embedded in URLs.
 - Workspace inputs refuse every spelling of the `.git`, `.looptroop` and `.ticket` folders, such as `././.git` or `.GIT`.

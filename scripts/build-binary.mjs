@@ -9,19 +9,20 @@
  * refuses anything but an `.exe`, and `ubi` and `eget` fetch a binary or
  * nothing. This is what serves those.
  *
- * ## Why the standalone builder pins Node 26.9.0
+ * ## Why the standalone builder pins Node 26.15.1
  *
  * Native `node --build-sea` generation arrived in Node 25.5 and is the
- * maintained path in Node 26.9.0. It writes the final executable directly,
+ * maintained path in Node 26. It writes the final executable directly,
  * including the bundled CommonJS entry point and assets, so there is no
  * preparation blob, copy step or third-party injector to keep in sync.
  *
  * The application and package support Node from the `engines.node` floor
  * up. A standalone executable is different: its embedded runtime is the builder's
- * runtime, so this script refuses every version except Node 26.9.0. The binary
+ * runtime, so this script refuses every version except Node 26.15.1. The binary
  * CI and release jobs pin that exact runtime; the other jobs run the `.nvmrc`
  * toolchain pin, which sits above the floor. This is an explicit
- * binary-toolchain boundary, not a package-engine bump.
+ * binary-toolchain boundary, not a package-engine bump. Never move it below
+ * 26.15.1: earlier 26.x has a critical `JSON.parse` flaw (CVE-2026-143945).
  *
  * ## Why CommonJS
  *
@@ -71,7 +72,7 @@ try {
 }
 const outDir = resolve(parsedArgs.value('out') ?? join(repoRoot, 'dist-binary'))
 
-const EMBEDDED_NODE_VERSION = 'v26.9.0'
+const EMBEDDED_NODE_VERSION = 'v26.15.1'
 if (process.version !== EMBEDDED_NODE_VERSION) {
   fail(
     `Standalone binaries must be built with Node ${EMBEDDED_NODE_VERSION}.`,

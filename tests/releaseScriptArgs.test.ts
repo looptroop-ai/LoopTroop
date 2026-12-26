@@ -89,7 +89,7 @@ describe('release script argument contracts', () => {
   it('uses the pinned native SEA builder without a legacy injector fallback', () => {
     const builder = readFileSync(join(repo, 'scripts/build-binary.mjs'), 'utf8')
 
-    expect(builder).toContain("const EMBEDDED_NODE_VERSION = 'v26.9.0'")
+    expect(builder).toContain("const EMBEDDED_NODE_VERSION = 'v26.15.1'")
     expect(builder).toContain("['--build-sea', join(work, 'sea-config.json')]")
     expect(builder).toContain("mainFormat: 'commonjs'")
     expect(builder).toContain('output: binaryPath')

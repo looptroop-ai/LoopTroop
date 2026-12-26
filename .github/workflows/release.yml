@@ -257,9 +257,9 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           # Standalone binaries use the maintained native SEA builder in Node
-          # 26.9.0. The release/package jobs keep the `.nvmrc` toolchain pin,
+          # 26.15.1. The release/package jobs keep the `.nvmrc` toolchain pin,
           # which is above the `engines.node` floor users are held to.
-          node-version: 26.9.0
+          node-version: 26.15.1
           package-manager-cache: false
 
       - name: Pin npm to the declared version

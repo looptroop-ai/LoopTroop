@@ -47,7 +47,7 @@ const FLOOR = formatNodeVersion(parseNodeFloor((JSON.parse(readFileSync(join(rep
 }).engines.node))
 const TOOLCHAIN = formatNodeVersion(parseNodeVersion(readFileSync(join(repo, '.nvmrc'), 'utf8').trim()))
 /** The standalone builder's embedded runtime. Confined to binary jobs by the test that pins it. */
-const EMBEDDED_BUILDER = '26.9.0'
+const EMBEDDED_BUILDER = '26.15.1'
 const PLATFORMS = ['macos-latest', 'ubuntu-latest', 'windows-latest']
 /** The gate step every aggregate job in ci.yml shares; rerun-unacquired.yml reads failures of it as consequences. */
 const GATE_STEP = 'Require every needed job to have succeeded'
@@ -669,7 +669,7 @@ describe('release workflow policy', () => {
     )
   })
 
-  it('pins only standalone binary jobs to Node 26.9.0 and blocks embedded-runtime app checks', () => {
+  it('pins only standalone binary jobs to Node 26.15.1 and blocks embedded-runtime app checks', () => {
     for (const file of ['ci.yml', 'release.yml']) {
       const text = source.get(file)!
       const start = text.indexOf('  binary:')
@@ -678,16 +678,16 @@ describe('release workflow policy', () => {
       const end = nextJob === null ? text.length : start + 3 + nextJob.index
       const binary = text.slice(start, end)
 
-      expect(binary, `${file}: binary runtime`).toContain('node-version: 26.9.0')
+      expect(binary, `${file}: binary runtime`).toContain('node-version: 26.15.1')
       expect(binary, `${file}: binary runtime`).not.toContain('node-version-file')
       expect(binary, `${file}: embedded-runtime check`).toContain('Run blocking application checks on the embedded runtime')
       expect(binary, `${file}: embedded-runtime check`).toContain('doctor --json')
       expect(binary, `${file}: embedded-runtime check`).toContain('nodeCheck?.node?.version')
       expect(binary, `${file}: embedded-runtime check`).toContain('EXPECTED_NODE_VERSION')
-      expect(binary, `${file}: embedded-runtime check`).not.toContain('v26.9.0 (latest')
+      expect(binary, `${file}: embedded-runtime check`).not.toContain('v26.15.1 (latest')
       expect(binary, `${file}: binary job`).not.toContain('continue-on-error:')
 
-      expect((text.match(/^\s*node-version:\s*26\.9\.0\s*$/gm) ?? []).length, `${file}: only binary jobs pin Node 26.9.0`).toBe(1)
+      expect((text.match(/^\s*node-version:\s*26\.15\.1\s*$/gm) ?? []).length, `${file}: only binary jobs pin Node 26.15.1`).toBe(1)
     }
 
     const earlyWarning = workflows.get('ci.yml')!.jobs!['early-warning']!

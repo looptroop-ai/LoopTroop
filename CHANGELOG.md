@@ -101,7 +101,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules, and aligned `CONTRIBUTING.md` so every change gets an `Unreleased` entry.
 - Upgraded the `fast-check` property-testing library from 4.11 to 5.0 (test-only, nothing that ships changes). v5 has no default export and `fc.assert` now always returns a promise, so the generated-input tests import the namespace and await every assertion.
 - LoopTroop talks to OpenCode 2 only. It checks a server with one `/api/info` request instead of detecting the protocol, sends permission rules under OpenCode 2's own action names (`shell`, `subagent`, `edit`), and replies to questions and permissions without first looking up the session's directory.
-- `looptroop doctor` fails an installed `opencode` older than 2.2.6 and prints the command that upgrades it.
+- `looptroop doctor` fails an installed `opencode` older than 2.2.6 and prints the command that upgrades it. It only warns when a supported server that LoopTroop did not start is already answering.
 - The implementer's step limit goes into the project's `opencode.json` under `agents`, or under `agent` when the file already configures the build agent there.
 - The server LoopTroop starts gets its password in `OPENCODE_PASSWORD` only. `OPENCODE_SERVER_PASSWORD` is still read when `OPENCODE_PASSWORD` is blank or unset.
 - Local dependency maintenance upgrades an OpenCode 2 CLI older than 2.2.6, and reports an OpenCode 1 install instead of upgrading it.
@@ -192,7 +192,6 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Bead and pull request diffs read the same whatever prefixes the user's Git config sets, and bead diffs show non-ASCII file names.
 - A setup plan regeneration that cannot stop the running sessions, and a plan save on a ticket being canceled, answer with the reason.
 - A refused OpenCode 2.x event stream no longer hangs.
-- A turn that fails with only "Provider returned error" now shows the cause recorded in the OpenCode 2 log.
 - When OpenCode 2 retries a provider request that needs your action, such as a used-up free tier, the ticket log shows the reason, the suggested action and its link.
 - The setup plan view lists the commands of each step instead of `[object Object]`.
 - Diffs count and show changed lines whose own text starts with `--` or `++`, such as SQL comments, and the line numbers after them are right.

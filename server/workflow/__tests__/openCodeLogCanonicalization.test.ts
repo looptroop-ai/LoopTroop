@@ -590,12 +590,6 @@ describe('OpenCode log canonicalization', () => {
           content: '<RESULT>done</RESULT>',
           parts: [
             {
-              id: 'step-start-1',
-              sessionID: 'ses-snapshot',
-              messageID: 'msg-snapshot',
-              type: 'step-start',
-            },
-            {
               id: 'reasoning-1',
               sessionID: 'ses-snapshot',
               messageID: 'msg-snapshot',
@@ -638,12 +632,6 @@ describe('OpenCode log canonicalization', () => {
 
     const aiEntries = getAiPersistedEntries()
     expect(aiEntries).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        entryId: 'ses-snapshot:step-start-1',
-        kind: 'step',
-        op: 'append',
-        content: 'Step started.',
-      }),
       expect.objectContaining({
         entryId: 'ses-snapshot:reasoning-1',
         kind: 'reasoning',
@@ -728,12 +716,6 @@ describe('OpenCode log canonicalization', () => {
               messageID: 'msg-tool-turn',
               type: 'text',
               text: 'I will inspect the theme variables before answering.',
-            },
-            {
-              id: 'tool-turn-step-start',
-              sessionID: 'ses-tools',
-              messageID: 'msg-tool-turn',
-              type: 'step-start',
             },
             {
               id: 'tool-turn-reasoning',

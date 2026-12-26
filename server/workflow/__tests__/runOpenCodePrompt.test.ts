@@ -1,6 +1,3 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { patchTicket } from '../../storage/tickets'
 import { getTicketPaths } from '../../storage/ticketQueries'
@@ -41,7 +38,6 @@ import {
 } from '../../opencode/sessionContinuation'
 import { WorkflowDeadlineTimeoutError } from '../../lib/deadlineErrors'
 import { createWorkBudget, getTicketWaitingMs, resumeTicketWork, suspendTicketWork } from '../workBudget'
-import { removeTempDir } from '../../test/tempDir'
 import { V2OpenCodeHttpError, V2OpenCodeTransport } from '../../opencode/v2Transport'
 import type { OpenCodeTransport, OpenCodeTransportEvent } from '../../opencode/transport'
 import { savePhaseRetryNote, hasSessionRetryGuidance } from '../retryNotes'
@@ -1805,34 +1801,6 @@ describe('runOpenCodePrompt', () => {
 
     await expect(adapter.promptSession('ses-1', [{ type: 'text', content: 'Prompt body' }]))
       .rejects.toThrow(/Your authentication token has been invalidated.*HTTP 401/)
-  })
-
-  it('enriches generic streamed provider errors from matching OpenCode log entries', async () => {
-    const logDir = mkdtempSync(join(tmpdir(), 'looptroop-opencode-stream-'))
-    const previousLogDir = process.env.LOOPTROOP_OPENCODE_LOG_DIR
-    process.env.LOOPTROOP_OPENCODE_LOG_DIR = logDir
-    writeFileSync(join(logDir, '2026-05-22T151603.log'), 'timestamp=2026-05-22T15:45:45.000Z level=ERROR message="Failed to drain Session" cause="AI.Error.Quota: Low Credit Warning!: Add credits to continue, or switch to a free model" sessionID=ses-1')
-    try {
-      const { adapter } = turnAdapter({
-        events: [{ type: 'session_error', sessionId: 'ses-1', error: 'Provider returned error' }],
-      })
-
-      await expect(runOpenCodePrompt({
-        adapter,
-        projectPath: '/tmp/project',
-        parts: [{ type: 'text', content: 'Prompt body' }],
-      })).rejects.toMatchObject({
-        message: expect.stringContaining('Low Credit Warning!: Add credits to continue, or switch to a free model'),
-        modelErrorDetails: expect.objectContaining({ name: 'AI.Error.Quota' }),
-      })
-    } finally {
-      if (previousLogDir === undefined) {
-        delete process.env.LOOPTROOP_OPENCODE_LOG_DIR
-      } else {
-        process.env.LOOPTROOP_OPENCODE_LOG_DIR = previousLogDir
-      }
-      removeTempDir(logDir)
-    }
   })
 
   it('discards parseable output when the session stream emitted a provider error and the caller opts in', async () => {

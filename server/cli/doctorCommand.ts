@@ -1381,6 +1381,11 @@ export async function runChecks(): Promise<Check[]> {
     checkOpenCode(daemonProbe, opencodeCli),
   ])
 
+  // An old CLI blocks only a machine that has to launch it. A supported server
+  // someone else runs is already usable, so the CLI is then only a warning.
+  const ownsServer = daemonProbe.kind === 'running' && daemonProbe.state.opencode?.owned === true
+  const cliUnused = opencodeCli.status === 'fail' && opencode.status === 'ok' && !ownsServer
+
   return [
     checkNode(resolved.node),
     npm,
@@ -1392,7 +1397,7 @@ export async function runChecks(): Promise<Check[]> {
     await checkSchema(),
     await checkLastStart(),
     await checkProjectIgnores(),
-    opencodeCli,
+    cliUnused ? { ...opencodeCli, status: 'warn' as const } : opencodeCli,
     opencode,
     await checkPort(daemonProbe),
     await checkDaemon(daemonProbe),

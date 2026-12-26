@@ -536,15 +536,6 @@ function emitAssistantMessagePartDetails(
         continue
       }
 
-      if (part.type === 'step-start') {
-        emitBackfilledAiDetail(ticketId, ticketExternalId, phase, 'info', 'Step started.', state, {
-          ...commonFields,
-          kind: 'step',
-          op: 'append',
-        })
-        continue
-      }
-
       if (part.type === 'step-finish') {
         const reason = getString(partRecord.reason)
         emitBackfilledAiDetail(

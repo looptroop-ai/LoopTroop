@@ -569,7 +569,7 @@ export class OpenCodeHttpAdapter implements OpenCodeAdapter {
             );
         permissionReplyPending = permissionReply
           .then((receipt) => {
-            reportReplyTiming("confirmed", undefined, receipt ?? undefined);
+            reportReplyTiming("confirmed", undefined, receipt);
             if (rejectionMessage)
               successfullyRejectedPermissionSessions.add(permissionSessionId);
           })
@@ -1963,19 +1963,13 @@ export class OpenCodeHttpAdapter implements OpenCodeAdapter {
         throw error;
       }
       if (isAbortError(err)) throw err;
-      // Some provider failures arrive only as "Provider returned error"; the OpenCode log has the cause.
-      const enriched = enrichGenericOpenCodeProviderError(err, sessionId);
       if (
         err instanceof Error &&
         (err.name === "OpenCodeSessionError" ||
           err.name === "OpenCodeSessionInterrupted")
       )
-        throw Object.assign(err, {
-          openCodeOperation: operation,
-          ...(enriched
-            ? { message: enriched.message, details: enriched.details, modelErrorDetails: enriched.details }
-            : {}),
-        });
+        throw Object.assign(err, { openCodeOperation: operation });
+      const enriched = enrichGenericOpenCodeProviderError(err, sessionId);
       if (enriched) {
         const error = new Error(
           `Failed to prompt OpenCode session: ${enriched.message}`,

@@ -1398,6 +1398,25 @@ describe('doctor command', () => {
       })
     })
 
+    it('only warns about an old CLI when a supported server someone else runs is reachable', async () => {
+      const root = useConfigDir()
+      fakeOpenCode(root, '1.19.6')
+      vi.stubEnv('LOOPTROOP_OPENCODE_MODE', 'real')
+      vi.stubEnv('LOOPTROOP_OPENCODE_BASE_URL', 'http://127.0.0.1:1')
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+        JSON.stringify({ version: '2.6.7', pid: 812 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ))
+
+      const checks = await runChecks()
+
+      expect(checks.find((check) => check.name === 'opencode')).toMatchObject({ status: 'ok' })
+      expect(checks.find((check) => check.name === 'opencode cli')).toMatchObject({
+        status: 'warn',
+        remedy: expect.stringContaining('opencode upgrade --major'),
+      })
+    })
+
     it('reports missing tools when no executables resolve from PATH', async () => {
       const root = mkdtempSync(join(tmpdir(), 'looptroop-doctor-empty-path-'))
       tempDirs.push(root)

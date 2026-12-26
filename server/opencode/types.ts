@@ -143,11 +143,6 @@ export interface OpenCodeProviderAction {
   link?: string
 }
 
-export interface StepStartMessagePart extends MessagePartBase {
-  type: 'step-start'
-  snapshot?: string
-}
-
 export interface StepFinishMessagePart extends MessagePartBase {
   type: 'step-finish'
   reason: string
@@ -174,7 +169,6 @@ export type MessagePart =
   | TextMessagePart
   | ReasoningMessagePart
   | ToolMessagePart
-  | StepStartMessagePart
   | StepFinishMessagePart
   | GenericMessagePart
 

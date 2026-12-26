@@ -4,7 +4,7 @@ const listing = vi.hoisted(() => ({
   inFlight: 0,
   maxInFlight: 0,
   started: [] as string[],
-  /** What the adapter's complete listing answers; undefined = no such method (v1). */
+  /** What the adapter's complete listing answers; undefined = no such method (mock mode). */
   live: undefined as ReadonlySet<string> | null | undefined,
   listError: null as Error | null,
   /** Sessions an exact lookup reports as gone, and ones whose lookup fails. */

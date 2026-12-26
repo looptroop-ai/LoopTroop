@@ -77,7 +77,7 @@ export function mapV2PermissionRules(
   rules?: ReadonlyArray<OpenCodePermissionRule>,
 ) {
   return (rules ?? []).map((rule) => ({
-    action: mapPermissionName(rule.permission),
+    action: rule.permission,
     resource: rule.pattern,
     effect: rule.action,
   }));
@@ -794,6 +794,15 @@ function mapEventData(
       const status = asRecord(data.status);
       const statusType = stringValue(status?.type) ?? stringValue(data.status);
       if (!statusType) return null;
+      // sessionStatusLogging checks the link before showing it.
+      const action = asRecord(status?.action);
+      const recoveryAction = action
+        ? Object.fromEntries(
+            ["reason", "provider", "title", "message", "label", "link"].flatMap(
+              (key) => (typeof action[key] === "string" ? [[key, action[key]]] : []),
+            ),
+          )
+        : undefined;
       return {
         type: "session_status",
         sessionId,
@@ -806,6 +815,7 @@ function mapEventData(
         attempt: numberValue(status?.attempt),
         message: stringValue(status?.message),
         next: numberValue(status?.next),
+        ...(recoveryAction ? { action: recoveryAction } : {}),
       };
     }
     case "permission.asked":
@@ -815,9 +825,7 @@ function mapEventData(
         sessionId,
         action: "asked",
         permissionId: stringValue(data.id)!,
-        permission: stringValue(data.action)
-          ? mapPermissionEventName(stringValue(data.action)!)
-          : undefined,
+        permission: stringValue(data.action),
         patterns: stringArray(data.resources),
         details:
           asRecord(data.metadata) ??
@@ -1174,20 +1182,6 @@ function errorText(value: unknown): string {
 
 function isQuestionForm(form: RecordValue): boolean {
   return asRecord(form.metadata)?.kind === "question";
-}
-
-function mapPermissionName(name: string): string {
-  if (name === "bash") return "shell";
-  if (name === "task") return "subagent";
-  if (name === "write") return "edit";
-  return name;
-}
-
-function mapPermissionEventName(name: string): string {
-  if (name === "shell") return "bash";
-  if (name === "subagent") return "task";
-  if (name === "edit") return "write";
-  return name;
 }
 
 function dataUrlBytes(value: string): number {

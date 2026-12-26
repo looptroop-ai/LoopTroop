@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeTempDir, removeTempDir } from '../../test/tempDir'
@@ -24,18 +24,18 @@ describe('registerOpenRouterRoutingModels', () => {
     const configPath = join(directory, 'opencode.json')
     vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
 
-    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v1')).toBe(true)
+    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'])).toBe(true)
     expect(registerOpenRouterRoutingModels([
       'openrouter/deepseek/deepseek-v4-flash:floor',
       'openrouter/anthropic/claude-sonnet-4:nitro',
       'openrouter/google/gemini-2.5-pro',
       'openai/gpt-5.4',
-    ], 'v1')).toBe(true)
-    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v1')).toBe(false)
-    expect(registerOpenRouterRoutingModels(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v1')).toBe(false)
+    ])).toBe(true)
+    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'])).toBe(false)
+    expect(registerOpenRouterRoutingModels(['openrouter/deepseek/deepseek-v4-flash:floor'])).toBe(false)
 
     expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
-      provider: {
+      providers: {
         openrouter: {
           models: {
             'deepseek/deepseek-v4-flash:floor': {},
@@ -46,7 +46,7 @@ describe('registerOpenRouterRoutingModels', () => {
     })
   })
 
-  it('writes v2 routes under native providers and preserves legacy fields and provider overrides', () => {
+  it('adds routes to an existing providers map and leaves the rest of the file alone', () => {
     const directory = makeTempDir('looptroop-routing-config-v2-')
     temporaryDirectories.push(directory)
     const configPath = join(directory, 'opencode.json')
@@ -58,18 +58,17 @@ describe('registerOpenRouterRoutingModels', () => {
           options: { baseURL: 'https://provider.example' },
         },
       },
-      provider: { openrouter: { models: { legacy: { name: 'legacy' } } } },
       unrelated: { preserve: true },
     }
     writeFileSync(configPath, JSON.stringify(original))
 
-    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v2')).toBe(true)
+    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'])).toBe(true)
     expect(registerOpenRouterRoutingModels([
       'openrouter/deepseek/deepseek-v4-flash:floor',
       'openai/gpt-5.4',
-    ], 'v2')).toBe(true)
-    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v2')).toBe(false)
-    expect(registerOpenRouterRoutingModels(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v2')).toBe(false)
+    ])).toBe(true)
+    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'])).toBe(false)
+    expect(registerOpenRouterRoutingModels(['openrouter/deepseek/deepseek-v4-flash:floor'])).toBe(false)
 
     expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
       providers: {
@@ -81,55 +80,20 @@ describe('registerOpenRouterRoutingModels', () => {
           options: { baseURL: 'https://provider.example' },
         },
       },
-      provider: { openrouter: { models: { legacy: { name: 'legacy' } } } },
       unrelated: { preserve: true },
     })
   })
 
-  it('keeps v2 routes in an existing legacy provider map when no native map exists', () => {
-    const directory = makeTempDir('looptroop-routing-config-v2-legacy-')
+  it('changes nothing without a managed config or a routing suffix', () => {
+    const directory = makeTempDir('looptroop-routing-config-none-')
     temporaryDirectories.push(directory)
     const configPath = join(directory, 'opencode.json')
+
+    vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, '')
+    expect(openRouterRoutingModelsWouldChangeConfig(['openrouter/deepseek/deepseek-v4-flash:floor'])).toBe(false)
     vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
-    const original = {
-      provider: {
-        openrouter: {
-          models: { existing: { name: 'existing' } },
-          options: { baseURL: 'https://provider.example' },
-        },
-      },
-      unrelated: { preserve: true },
-    }
-    writeFileSync(configPath, JSON.stringify(original))
+    expect(registerOpenRouterRoutingModels(['openai/gpt-5.4'])).toBe(false)
 
-    expect(registerOpenRouterRoutingModels(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v2')).toBe(true)
-
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
-      provider: {
-        openrouter: {
-          models: {
-            existing: { name: 'existing' },
-            'deepseek/deepseek-v4-flash:floor': {},
-          },
-          options: { baseURL: 'https://provider.example' },
-        },
-      },
-      unrelated: { preserve: true },
-    })
-  })
-
-  it('does not rewrite ignored legacy routes when native v2 routes already exist', () => {
-    const directory = makeTempDir('looptroop-routing-config-v2-native-')
-    temporaryDirectories.push(directory)
-    const configPath = join(directory, 'opencode.json')
-    vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
-    const original = {
-      providers: { openrouter: { models: { 'deepseek/deepseek-v4-flash:floor': { native: true } } } },
-      provider: { openrouter: { models: {} } },
-    }
-    writeFileSync(configPath, JSON.stringify(original))
-
-    expect(registerOpenRouterRoutingModels(['openrouter/deepseek/deepseek-v4-flash:floor'], 'v2')).toBe(false)
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(original)
+    expect(existsSync(configPath)).toBe(false)
   })
 })

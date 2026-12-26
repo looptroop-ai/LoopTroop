@@ -341,8 +341,7 @@ export async function startupSequence(): Promise<void> {
     if (health.failureKind === 'model_discovery') {
       console.warn(`[startup] ${health.error ?? 'OpenCode is reachable, but model discovery failed.'}`)
     } else if (health.available) {
-      const protocol = health.protocol ? ` via ${health.protocol}` : ''
-      console.log(`[startup] OpenCode${protocol} is reachable (version: ${health.version ?? 'unknown'}).`)
+      console.log(`[startup] OpenCode is reachable (version: ${health.version ?? 'unknown'}).`)
     } else {
       const reason = health.error ?? 'unknown error'
       switch (health.failureKind) {

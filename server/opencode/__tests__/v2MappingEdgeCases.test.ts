@@ -30,7 +30,7 @@ describe('OpenCode v2 mapping edge cases', () => {
         {
           type: 'tool',
           id: 'call-1',
-          name: 'bash',
+          name: 'shell',
           state: {
             status: 'streaming',
             input: { command: 'pwd' },
@@ -57,7 +57,7 @@ describe('OpenCode v2 mapping edge cases', () => {
         {
           type: 'tool',
           callID: 'call-1',
-          tool: 'bash',
+          tool: 'shell',
           state: {
             status: 'running',
             input: { command: 'pwd' },
@@ -138,12 +138,12 @@ describe('OpenCode v2 mapping edge cases', () => {
     expect(mapV2Event({ type: 'session.execution.started', data: { sessionID: 'other' } }, 'session-1')).toBeNull()
 
     expect(map('session.tool.input.started', { id: 'call-1' })).toBeNull()
-    expect(map('session.tool.input.started', { assistantMessageID: 'assistant-1', id: 'call-1', name: 'bash' }))
-      .toMatchObject({ event: { type: 'tool', status: 'pending', callId: 'call-1', title: 'bash' } })
+    expect(map('session.tool.input.started', { assistantMessageID: 'assistant-1', id: 'call-1', name: 'shell' }))
+      .toMatchObject({ event: { type: 'tool', status: 'pending', callId: 'call-1', title: 'shell' } })
     expect(map('session.tool.input.delta', { id: 'call-1', delta: '{"command":' }))
       .toMatchObject({ event: { input: { raw: '{"command":' } } })
     expect(map('session.tool.input.delta', { id: 'call-1', delta: '"pwd"}' }))
-      .toMatchObject({ event: { input: { command: 'pwd' }, tool: 'bash' } })
+      .toMatchObject({ event: { input: { command: 'pwd' }, tool: 'shell' } })
     expect(map('session.tool.input.ended', { id: 'call-1', text: '{bad json' }))
       .toMatchObject({ event: { input: { raw: '{bad json' }, title: undefined } })
     expect(map('session.tool.called', { id: 'call-1' }))
@@ -388,7 +388,7 @@ describe('OpenCode v2 mapping edge cases', () => {
       .toMatchObject({ event: {
         type: 'permission',
         action: 'asked',
-        permission: 'bash',
+        permission: 'shell',
         patterns: ['src/**'],
         details: { message: 'Run command' },
       } })

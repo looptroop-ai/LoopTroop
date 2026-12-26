@@ -1,5 +1,4 @@
 import { STREAMING_LOG_MIN_INTERVAL_MS, buildBeadLogFields, emitDebugLog, emitModelSystemLog, emitPhaseLog, formatStreamEventDuration, formatTimestamp, getToolLogLimits, normalizeAttachmentMetadata, stringifyToolDetail, type ToolLogLimits } from './logEmission'
-import { formatTodoTransitionSummary } from './todoSummary'
 import { broadcaster } from '../../sse/broadcaster'
 import type { LogEventType } from '../../log/types'
 import { buildOpenCodeQuestionLogIdentity } from '@shared/logIdentity'
@@ -27,9 +26,7 @@ export function createOpenCodeStreamState(): OpenCodeStreamState {
     liveKinds: new Map(),
     liveContents: new Map(),
     liveStreamEmissions: new Map(),
-    todoStatuses: new Map(),
     liveTextMessages: new Map(),
-    textPartToMessageIds: new Map(),
     finalizedTextEntryIds: new Set(),
     finalizedDetailEntryIds: new Set(),
   }
@@ -112,30 +109,7 @@ function upsertLiveTextMessage(
     message.partOrder.push(partId)
   }
   message.partTexts.set(partId, text)
-  state.textPartToMessageIds.set(partId, messageId)
   return message
-}
-
-function removeLiveTextPart(
-  state: OpenCodeStreamState,
-  partId: string,
-) {
-  const messageId = state.textPartToMessageIds.get(partId)
-  if (!messageId) return
-
-  const message = state.liveTextMessages.get(messageId)
-  if (!message) {
-    state.textPartToMessageIds.delete(partId)
-    return
-  }
-
-  message.partTexts.delete(partId)
-  message.partOrder = message.partOrder.filter((candidate) => candidate !== partId)
-  state.textPartToMessageIds.delete(partId)
-
-  if (message.partOrder.length === 0) {
-    state.liveTextMessages.delete(messageId)
-  }
 }
 
 export function formatToolState(
@@ -354,11 +328,9 @@ export function finalizeOpenCodeParts(
     state.liveStreamEmissions.delete(entryId)
   }
   state.liveTextMessages.clear()
-  state.textPartToMessageIds.clear()
   state.liveKinds.clear()
   state.liveContents.clear()
   state.liveStreamEmissions.clear()
-  state.todoStatuses.clear()
 }
 
 function getRecord(value: unknown): Record<string, unknown> | null {
@@ -844,79 +816,6 @@ export function emitOpenCodeStreamEvent(
     return
   }
 
-  if (event.type === 'todo') {
-    emitFirstActivity()
-    const summary = formatTodoTransitionSummary(event.todos, state)
-    if (summary) {
-      emitAiDetail(
-        ticketId,
-        ticketExternalId,
-        phase,
-        'info',
-        summary,
-        {
-          entryId: `${sessionId}:todo:${Date.now()}`,
-          audience: 'ai',
-          kind: 'session',
-          op: 'append',
-          source,
-          modelId: memberId || undefined,
-          sessionId,
-          ...beadFields,
-          streaming: false,
-        },
-      )
-    }
-    return
-  }
-
-  if (event.type === 'part_summary') {
-    emitFirstActivity()
-    emitAiDetail(
-      ticketId,
-      ticketExternalId,
-      phase,
-      event.severity === 'error' ? 'error' : 'info',
-      event.summary,
-      {
-        entryId: `${sessionId}:${event.partId ?? event.partType}`,
-        audience: 'ai',
-        kind: event.severity === 'error' ? 'error' : 'session',
-        op: 'append',
-        source,
-        modelId: memberId || undefined,
-        sessionId,
-        ...beadFields,
-        streaming: false,
-        ...(event.details ? { details: event.details } : {}),
-      },
-    )
-    return
-  }
-
-  if (event.type === 'file_edited') {
-    emitFirstActivity()
-    emitAiDetail(
-      ticketId,
-      ticketExternalId,
-      phase,
-      'info',
-      `[TOOL] File edited: ${event.file}`,
-      {
-        entryId: `${sessionId}:file-edited:${event.file}`,
-        audience: 'ai',
-        kind: 'tool',
-        op: 'append',
-        source,
-        modelId: memberId || undefined,
-        sessionId,
-        ...beadFields,
-        streaming: false,
-      },
-    )
-    return
-  }
-
   if (event.type === 'debug_event') {
     emitDebugLog(ticketId, phase, `opencode.${event.eventName}`, event.details ?? { summary: event.summary })
     if (event.severity === 'error') {
@@ -982,18 +881,6 @@ export function emitOpenCodeStreamEvent(
       `${sessionId}:failed`,
       { modelId: memberId || undefined, sessionId, source, ...beadFields },
     )
-    return
-  }
-
-  if (event.type === 'part_removed') {
-    const partId = event.partId
-    if (partId) {
-      emitDebugLog(ticketId, phase, `opencode.part_removed partId=${partId}`, { partId, sessionId, source }, false)
-      removeLiveTextPart(state, partId)
-      state.liveKinds.delete(partId)
-      state.liveContents.delete(partId)
-      state.liveStreamEmissions.delete(`${sessionId}:${partId}`)
-    }
     return
   }
 

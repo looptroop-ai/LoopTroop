@@ -36,7 +36,7 @@ function mockAbortTimeouts() {
 
 function delayedResponse(value: unknown, delay: number, signal: AbortSignal, status = 200): Promise<Response> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(jsonResponse(value, status)), delay)
+    const timer = setTimeout(() => resolve(status === 204 ? new Response(null, { status }) : jsonResponse(value, status)), delay)
     signal.addEventListener('abort', () => {
       clearTimeout(timer)
       reject(signal.reason)
@@ -44,13 +44,23 @@ function delayedResponse(value: unknown, delay: number, signal: AbortSignal, sta
   })
 }
 
+/** A server with one enabled provider that offers GPT-5. */
+function catalogResponse(input: RequestInfo | URL): Promise<Response> {
+  const path = new URL(String(input)).pathname
+  if (path === '/api/integration') return Promise.resolve(locationResponse([]))
+  if (path === '/api/provider') return Promise.resolve(locationResponse([{ id: 'openai', name: 'OpenAI' }]))
+  if (path === '/api/model') return Promise.resolve(locationResponse([
+    { id: 'gpt-5', modelID: 'gpt-5', providerID: 'openai', name: 'GPT-5', enabled: true },
+  ]))
+  if (path === '/api/model/default') return Promise.resolve(locationResponse(null))
+  throw new Error(`Unexpected catalog request: ${path}`)
+}
+
 describe('fetchProviderCatalog', () => {
   beforeEach(() => {
     delete process.env.LOOPTROOP_OPENCODE_MODE
     delete process.env.LOOPTROOP_OPENCODE_BASE_URL
-    delete process.env.OPENCODE_SERVER_USERNAME
-    delete process.env.OPENCODE_SERVER_PASSWORD
-    getOpenCodeConnection.mockReset().mockResolvedValue({ protocol: 'v1', version: '1.0.0', headers: {} })
+    getOpenCodeConnection.mockReset().mockResolvedValue({ version: '2.6.7', headers: {} })
     listNonTerminalTicketRefs.mockReset().mockReturnValue([])
     listOpenCodeSessionsForTicket.mockReset().mockReturnValue([])
   })
@@ -60,143 +70,42 @@ describe('fetchProviderCatalog', () => {
     vi.restoreAllMocks()
     delete process.env.LOOPTROOP_OPENCODE_MODE
     delete process.env.LOOPTROOP_OPENCODE_BASE_URL
-    delete process.env.OPENCODE_SERVER_USERNAME
-    delete process.env.OPENCODE_SERVER_PASSWORD
     getOpenCodeConnection.mockReset()
     listNonTerminalTicketRefs.mockReset()
     listOpenCodeSessionsForTicket.mockReset()
   })
 
-  it('loads connected provider metadata and includes basic auth when the OpenCode server is protected', async () => {
-    getOpenCodeConnection.mockResolvedValue({
-      protocol: 'v1',
-      version: '1.2.3',
-      headers: { Authorization: 'Basic ZGV2LXVzZXI6ZGV2LXNlY3JldA==' },
-    })
-
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
-      providers: [
-        {
-          id: 'openai',
-          name: 'OpenAI',
-          models: {
-            'gpt-5': {
-              id: 'gpt-5',
-              name: 'GPT-5',
-              family: 'gpt',
-              capabilities: { reasoning: true, toolcall: true, input: { image: true } },
-              cost: { input: 1, output: 2 },
-              limit: { context: 200_000 },
-              variants: { high: { reasoningEffort: 'high' } },
-            },
-          },
-        },
-      ],
-      default: { openai: 'gpt-5' },
-    }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    const catalog = await fetchProviderCatalog()
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://127.0.0.1:4096/config/providers',
-      expect.objectContaining({
-        headers: { Authorization: 'Basic ZGV2LXVzZXI6ZGV2LXNlY3JldA==' },
-        signal: expect.any(AbortSignal),
-      }),
-    )
-    expect(catalog).toEqual({
-      all: [
-        {
-          id: 'openai',
-          name: 'OpenAI',
-          models: {
-            'gpt-5': {
-              id: 'gpt-5',
-              name: 'GPT-5',
-              family: 'gpt',
-              capabilities: { reasoning: true, toolcall: true, input: { image: true } },
-              cost: { input: 1, output: 2 },
-              limit: { context: 200_000 },
-              variants: { high: { reasoningEffort: 'high' } },
-            },
-          },
-        },
-      ],
-      connected: ['openai'],
-      default: { openai: 'gpt-5' },
-      supportsAllModels: true,
-    })
-  })
-
   it('trims trailing slashes from the configured base URL', async () => {
     vi.stubEnv('LOOPTROOP_OPENCODE_BASE_URL', 'http://127.0.0.1:4096///')
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ all: [], connected: [], default: {} }))
+    const fetchMock = vi.fn(catalogResponse)
     vi.stubGlobal('fetch', fetchMock)
 
     await fetchProviderCatalog()
 
-    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:4096/config/providers', expect.any(Object))
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4096/api/integration')
   })
 
   it('fetches connected providers for model validation', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
-      providers: [{ id: 'openai', name: 'OpenAI', models: { 'gpt-5': { id: 'gpt-5', name: 'GPT-5' } } }],
-      default: {},
-    }))
+    const fetchMock = vi.fn(catalogResponse)
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(fetchConnectedModelIds()).resolves.toEqual(['openai/gpt-5'])
 
-    expect(fetchMock).toHaveBeenCalledOnce()
-    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:4096/config/providers', expect.any(Object))
+    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
-  it('fetches the full provider catalog only for all scope', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
-      all: [
-        { id: 'openai', name: 'OpenAI', models: {} },
-        { id: 'anthropic', name: 'Anthropic', models: {} },
-      ],
-      connected: ['openai'],
-      default: { openai: 'gpt-5' },
-    }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    const catalog = await fetchProviderCatalog(undefined, 'all')
-
-    expect(fetchMock).toHaveBeenCalledOnce()
-    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:4096/provider', expect.any(Object))
-    expect(catalog.all.map((provider) => provider.id)).toEqual(['openai', 'anthropic'])
-    expect(catalog.connected).toEqual(['openai'])
-    expect(catalog.supportsAllModels).toBe(true)
-  })
-
-  it.each([404, 500, 503])('does not request the full catalog after a connected catalog %s failure', async (status) => {
-    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}, status))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(fetchProviderCatalog()).rejects.toThrow(`request failed with ${status}`)
-
-    expect(fetchMock).toHaveBeenCalledOnce()
-    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:4096/config/providers', expect.any(Object))
-  })
-
-  it.each(['connected', 'all'] as const)('loads a healthy %s provider catalog that takes twenty seconds', async (scope) => {
+  it('loads a healthy provider catalog that takes twenty seconds', async () => {
     vi.useFakeTimers()
     try {
       // Native AbortSignal.timeout does not follow Vitest's clock.
       mockAbortTimeouts()
-      vi.stubGlobal('fetch', vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
-        setTimeout(() => resolve(jsonResponse({
-          all: [{ id: 'openai', name: 'OpenAI', models: { 'gpt-5': { id: 'gpt-5', name: 'GPT-5' } } }],
-          connected: ['openai'],
-          default: {},
-        })), 20_000)
-      })))
+      vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) =>
+        new URL(String(input)).pathname === '/api/integration'
+          ? delayedResponse({ location: { directory: '/workspace' }, data: [] }, 20_000, signal)
+          : catalogResponse(input),
+      ))
 
-      const catalog = fetchProviderCatalog(undefined, scope)
+      const catalog = fetchProviderCatalog()
       const loaded = expect(catalog).resolves.toMatchObject({ connected: ['openai'] })
       await vi.advanceTimersByTimeAsync(20_000)
       await loaded
@@ -220,27 +129,26 @@ describe('fetchProviderCatalog', () => {
     await cancelled
   })
 
-  it('shares one read deadline across protocol discovery and the all-catalog fallback', async () => {
+  it('shares one read deadline between connection discovery and the catalog reads', async () => {
     vi.useFakeTimers()
     try {
       const timeout = mockAbortTimeouts()
       getOpenCodeConnection.mockImplementation(async (_baseUrl: string, signal: AbortSignal) => {
         await delayedResponse({}, 2_000, signal)
-        return { protocol: 'v1', version: '1.0.0', headers: {} }
+        return { version: '2.6.7', headers: {} }
       })
-      const fetchMock = vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) => {
-        const fullCatalog = new URL(String(input)).pathname === '/provider'
-        return delayedResponse({}, fullCatalog ? 18_000 : 8_000, signal, fullCatalog ? 404 : 200)
-      })
+      const fetchMock = vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) =>
+        new URL(String(input)).pathname === '/api/integration'
+          ? delayedResponse({ location: { directory: '/workspace' }, data: [] }, 18_000, signal)
+          : delayedResponse({}, 8_000, signal),
+      )
       vi.stubGlobal('fetch', fetchMock)
-      const rejected = expect(fetchProviderCatalog(undefined, 'all')).rejects.toMatchObject({ name: 'TimeoutError' })
+      const rejected = expect(fetchProviderCatalog()).rejects.toMatchObject({ name: 'TimeoutError' })
 
       await vi.advanceTimersByTimeAsync(25_000)
 
       await rejected
-      expect(fetchMock).toHaveBeenCalledTimes(2)
-      const sharedSignal = getOpenCodeConnection.mock.calls[0]?.[1]
-      expect(fetchMock.mock.calls.every(([, init]) => init?.signal === sharedSignal)).toBe(true)
+      expect(fetchMock).toHaveBeenCalledTimes(4)
       expect(timeout.mock.calls).toEqual([[25_000]])
     } finally {
       vi.useRealTimers()
@@ -270,118 +178,19 @@ describe('fetchProviderCatalog', () => {
     }
   })
 
-  it('falls back to /config/providers for all scope when /provider is unavailable', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 404,
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          providers: [
-            {
-              id: 'openai',
-              name: 'OpenAI',
-              models: {
-                'gpt-5': {
-                  id: 'gpt-5',
-                  name: 'GPT-5',
-                },
-              },
-            },
-          ],
-          default: { openai: 'gpt-5' },
-        }),
-      })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const catalog = await fetchProviderCatalog(undefined, 'all')
-
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      'http://127.0.0.1:4096/provider',
-      expect.objectContaining({
-        signal: expect.any(AbortSignal),
-      }),
-    )
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      'http://127.0.0.1:4096/config/providers',
-      expect.objectContaining({
-        signal: expect.any(AbortSignal),
-      }),
-    )
-    expect(catalog).toEqual({
-      all: [
-        {
-          id: 'openai',
-          name: 'OpenAI',
-          models: {
-            'gpt-5': {
-              id: 'gpt-5',
-              name: 'GPT-5',
-            },
-          },
-        },
-      ],
-      connected: ['openai'],
-      default: { openai: 'gpt-5' },
-      supportsAllModels: true,
-    })
-  })
-
-  it('disposes the catalog instance before fetching newly connected providers', async () => {
-    getOpenCodeConnection.mockResolvedValue({
-      protocol: 'v1',
-      version: '1.2.3',
-      headers: { Authorization: 'Basic ZGV2LXVzZXI6ZGV2LXNlY3JldA==' },
-    })
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: true, status: 200 })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          all: [{ id: 'openai', name: 'OpenAI', models: {} }],
-          connected: ['openai'],
-          default: {},
-        }),
-      })
-    vi.stubGlobal('fetch', fetchMock)
-
-    const onReloadState = vi.fn()
-    const catalog = await refreshProviderCatalog(undefined, onReloadState)
-
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      'http://127.0.0.1:4096/instance/dispose',
-      expect.objectContaining({
-        method: 'POST',
-        headers: { Authorization: 'Basic ZGV2LXVzZXI6ZGV2LXNlY3JldA==' },
-      }),
-    )
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      'http://127.0.0.1:4096/config/providers',
-      expect.any(Object),
-    )
-    expect(catalog.connected).toEqual(['openai'])
-    expect(onReloadState.mock.calls).toEqual([['unknown'], ['completed']])
-  })
-
-  it('fails without fetching providers when instance disposal fails', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 500 })
+  it('fails without fetching providers when the location reload fails', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => Promise.resolve(
+      new URL(String(input)).pathname === '/api/session/active' ? jsonResponse({ data: {} }) : jsonResponse({}, 500),
+    ))
     vi.stubGlobal('fetch', fetchMock)
     const onReloadState = vi.fn()
 
     await expect(refreshProviderCatalog(undefined, onReloadState)).rejects.toThrow('refresh failed with 500')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(onReloadState.mock.calls).toEqual([['unknown']])
   })
 
-  it('does not report a dispatched reload when protocol discovery fails', async () => {
+  it('does not report a dispatched reload when connection discovery fails', async () => {
     const reason = new Error('Connection unavailable')
     getOpenCodeConnection.mockRejectedValue(reason)
     const fetchMock = vi.fn()
@@ -398,7 +207,6 @@ describe('fetchProviderCatalog', () => {
     vi.useFakeTimers()
     try {
       mockAbortTimeouts()
-      getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
       const fetchMock = vi.fn((_input: RequestInfo | URL, { signal }: { signal: AbortSignal }) =>
         delayedResponse({ data: {} }, 6_000, signal),
       )
@@ -416,11 +224,10 @@ describe('fetchProviderCatalog', () => {
     }
   })
 
-  it.each(['v1', 'v2'] as const)('reports unknown when the %s reload POST times out', async (protocol) => {
+  it('reports unknown when the reload POST times out', async () => {
     vi.useFakeTimers()
     try {
       mockAbortTimeouts()
-      getOpenCodeConnection.mockResolvedValue({ protocol, version: '', headers: {} })
       const fetchMock = vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) => {
         if (new URL(String(input)).pathname === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
         return delayedResponse({}, 60_000, signal)
@@ -433,7 +240,7 @@ describe('fetchProviderCatalog', () => {
 
       await rejected
       expect(onReloadState.mock.calls).toEqual([['unknown']])
-      expect(fetchMock.mock.calls.some(([input]) => new URL(String(input)).pathname === '/config/providers')).toBe(false)
+      expect(fetchMock.mock.calls.some(([input]) => new URL(String(input)).pathname === '/api/integration')).toBe(false)
       const endPrompt = beginOpenCodePromptActivity()
       endPrompt()
     } finally {
@@ -441,13 +248,11 @@ describe('fetchProviderCatalog', () => {
     }
   })
 
-  it.each(['v1', 'v2'] as const)('reports completed when the catalog fetch fails after the confirmed %s reload', async (protocol) => {
-    getOpenCodeConnection.mockResolvedValue({ protocol, version: '', headers: {} })
+  it('reports completed when the catalog fetch fails after a confirmed reload', async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
       if (path === '/api/location/reload') return Promise.resolve(new Response(null, { status: 204 }))
-      if (path === '/instance/dispose') return Promise.resolve(jsonResponse({}))
       if (path === '/api/integration') return Promise.resolve(locationResponse([]))
       return Promise.resolve(jsonResponse({}, 503))
     })
@@ -464,18 +269,21 @@ describe('fetchProviderCatalog', () => {
     try {
       const timeout = mockAbortTimeouts()
       const fetchMock = vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) => {
-        const disposing = new URL(String(input)).pathname === '/instance/dispose'
-        return delayedResponse({ providers: [], default: {} }, disposing ? 1_000 : 34_000, signal)
+        const path = new URL(String(input)).pathname
+        if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
+        if (path === '/api/location/reload') return delayedResponse(null, 1_000, signal, 204)
+        if (path === '/api/integration') return delayedResponse({ location: { directory: '/workspace' }, data: [] }, 34_000, signal)
+        return catalogResponse(input)
       })
       vi.stubGlobal('fetch', fetchMock)
-      const loaded = expect(refreshProviderCatalog()).resolves.toMatchObject({ connected: [] })
+      const loaded = expect(refreshProviderCatalog()).resolves.toMatchObject({ connected: ['openai'] })
 
       await vi.advanceTimersByTimeAsync(35_000)
 
       await loaded
-      expect(fetchMock).toHaveBeenCalledTimes(2)
-      expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(fetchMock.mock.calls[1]?.[1]?.signal)
-      expect(timeout.mock.calls).toEqual([[55_000]])
+      expect(fetchMock).toHaveBeenCalledTimes(6)
+      // One deadline for the whole reload, plus the safety check's own.
+      expect(timeout.mock.calls).toEqual([[55_000], [5_000]])
     } finally {
       vi.useRealTimers()
     }
@@ -485,9 +293,12 @@ describe('fetchProviderCatalog', () => {
     vi.useFakeTimers()
     try {
       const timeout = mockAbortTimeouts()
-      const fetchMock = vi.fn((_input: RequestInfo | URL, { signal }: { signal: AbortSignal }) =>
-        delayedResponse({ providers: [], default: {} }, 30_000, signal),
-      )
+      const fetchMock = vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) => {
+        const path = new URL(String(input)).pathname
+        if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
+        if (path === '/api/location/reload') return delayedResponse(null, 30_000, signal, 204)
+        return delayedResponse({ location: { directory: '/workspace' }, data: [] }, 30_000, signal)
+      })
       vi.stubGlobal('fetch', fetchMock)
       const onReloadState = vi.fn()
       const rejected = expect(refreshProviderCatalog(undefined, onReloadState)).rejects.toMatchObject({ name: 'TimeoutError' })
@@ -495,8 +306,8 @@ describe('fetchProviderCatalog', () => {
       await vi.advanceTimersByTimeAsync(55_000)
 
       await rejected
-      expect(fetchMock).toHaveBeenCalledTimes(2)
-      expect(timeout.mock.calls).toEqual([[55_000]])
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(timeout.mock.calls).toEqual([[55_000], [5_000]])
       expect(onReloadState.mock.calls).toEqual([['unknown'], ['completed']])
       const endPrompt = beginOpenCodePromptActivity()
       endPrompt()
@@ -508,12 +319,13 @@ describe('fetchProviderCatalog', () => {
   it('cancels a reload response body when the caller disconnects and releases the prompt lease', async () => {
     const bodyRead = vi.fn()
     vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const response = jsonResponse({ providers: [], default: {} })
-      if (new URL(String(input)).pathname === '/config/providers') {
-        response.json = bodyRead.mockImplementation(() => new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
-        }))
-      }
+      const path = new URL(String(input)).pathname
+      if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
+      if (path === '/api/location/reload') return Promise.resolve(new Response(null, { status: 204 }))
+      const response = locationResponse([])
+      response.json = bodyRead.mockImplementation(() => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+      }))
       return Promise.resolve(response)
     }))
     const controller = new AbortController()
@@ -529,7 +341,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('rejects reload when a running OpenCode session exists at any location', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ data: { 'external-session': { type: 'running' } } }))
     vi.stubGlobal('fetch', fetchMock)
     const writeConfig = vi.fn().mockResolvedValue('changed')
@@ -544,7 +355,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('rejects reload for pending forms and permissions in persisted sessions after reconnect', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     listNonTerminalTicketRefs.mockReturnValue(['project:ticket'])
     listOpenCodeSessionsForTicket.mockReturnValue([
       { sessionId: 'session-with-form' },
@@ -570,7 +380,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('releases the response body of a session that no longer exists', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     listNonTerminalTicketRefs.mockReturnValue(['project:ticket'])
     listOpenCodeSessionsForTicket.mockReturnValue([{ sessionId: 'gone' }])
     const missing: Response[] = []
@@ -590,7 +399,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('fails closed when it cannot verify whether OpenCode sessions are active', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ error: 'unavailable' }, 503))
     vi.stubGlobal('fetch', fetchMock)
     const writeConfig = vi.fn().mockResolvedValue('changed')
@@ -609,7 +417,6 @@ describe('fetchProviderCatalog', () => {
     vi.useFakeTimers()
     try {
       mockAbortTimeouts()
-      getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
       listNonTerminalTicketRefs.mockReturnValue(['project:ticket'])
       listOpenCodeSessionsForTicket.mockReturnValue([{ sessionId: 'session-1' }])
       const bodyRead = vi.fn()
@@ -637,7 +444,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('preserves caller cancellation while reading the safety-check response body', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     const bodyRead = vi.fn()
     vi.stubGlobal('fetch', vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
       const response = jsonResponse({})
@@ -659,7 +465,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('adds the invalid JSON context only for a safety-check syntax error', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{')))
     const writeConfig = vi.fn().mockResolvedValue('changed')
 
@@ -668,7 +473,7 @@ describe('fetchProviderCatalog', () => {
     expect(writeConfig).not.toHaveBeenCalled()
   })
 
-  it('skips instance disposal in mock mode', async () => {
+  it('skips the location reload in mock mode', async () => {
     process.env.LOOPTROOP_OPENCODE_MODE = 'mock'
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
@@ -679,11 +484,12 @@ describe('fetchProviderCatalog', () => {
     expect(fetchMock).not.toHaveBeenCalled()
     expect(getOpenCodeConnection).not.toHaveBeenCalled()
     expect(catalog.connected).toContain('openai')
+    expect(flattenCatalogModels(catalog).every((model) => model.canUseTools)).toBe(true)
     expect(onReloadState.mock.calls).toEqual([['completed']])
   })
 
   it('normalizes the v2 provider/model/default envelopes and keeps canonical and upstream IDs distinct', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.15', headers: { Authorization: 'Bearer test' } })
+    getOpenCodeConnection.mockResolvedValue({ version: '2.6.7', headers: { Authorization: 'Bearer test' } })
     const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/integration') return Promise.resolve(locationResponse([]))
@@ -717,6 +523,18 @@ describe('fetchProviderCatalog', () => {
           name: 'Compatibility Reasoning',
           enabled: true,
           compatibility: { reasoningField: 'reasoning' },
+          capabilities: { tools: false, input: ['text'], output: ['text'] },
+          cost: [],
+          limit: { context: 8_000, output: 1_000 },
+          variants: [],
+          status: 'active',
+        },
+        {
+          id: 'off-provider-model',
+          modelID: 'off-provider-model',
+          providerID: 'disabled-provider',
+          name: 'Off Provider Model',
+          enabled: true,
           capabilities: { tools: false, input: ['text'], output: ['text'] },
           cost: [],
           limit: { context: 8_000, output: 1_000 },
@@ -781,7 +599,6 @@ describe('fetchProviderCatalog', () => {
     for (const [, init] of fetchMock.mock.calls) {
       expect(init).toEqual(expect.objectContaining({ headers: { Authorization: 'Bearer test' }, signal: expect.any(AbortSignal) }))
     }
-    expect(catalog.supportsAllModels).toBe(false)
     expect(catalog.all.map((provider) => provider.id)).toEqual(['openai', 'disabled-provider', 'unspecified-provider'])
     expect(catalog.connected).toEqual(['openai', 'unspecified-provider'])
     expect(catalog.default).toEqual({ chat: 'openai/catalog-model-id' })
@@ -791,6 +608,7 @@ describe('fetchProviderCatalog', () => {
       'openai/unknown-cost',
       'openai/catalog-model-id',
     ])
+    expect(flattenCatalogModels(catalog, 'all').map((model) => model.fullId)).toContain('disabled-provider/off-provider-model')
     expect(models.find((model) => model.id === 'catalog-model-id')).toMatchObject({
       id: 'catalog-model-id',
       modelID: 'upstream-model-id',
@@ -824,7 +642,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('cancels sibling v2 HTTP requests and JSON reads after a catalog endpoint fails', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     const bodyRead = vi.fn()
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(input)).pathname
@@ -856,7 +673,6 @@ describe('fetchProviderCatalog', () => {
     ['null data', locationResponse(null)],
     ['undefined data omitted by JSON serialization', jsonResponse({ location: { directory: '/workspace' }, data: undefined })],
   ] as const)('accepts an empty v2 model.default response when %s', async (_label, defaultResponse) => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.15', headers: {} })
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/integration') return Promise.resolve(locationResponse([]))
@@ -867,11 +683,10 @@ describe('fetchProviderCatalog', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    expect(await fetchProviderCatalog()).toEqual({ all: [], connected: [], default: {}, supportsAllModels: false })
+    expect(await fetchProviderCatalog()).toEqual({ all: [], connected: [], default: {} })
   })
 
   it.each(['/api/integration', '/api/provider', '/api/model'])('still rejects a missing v2 %s data envelope', async (malformedPath) => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.15', headers: {} })
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname
       if (path === malformedPath) return Promise.resolve(jsonResponse({ location: { directory: '/workspace' } }))
@@ -887,7 +702,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it.each(['/api/integration', '/api/provider', '/api/model'])('rejects null data in the v2 %s envelope', async (malformedPath) => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.15', headers: {} })
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname
       if (path === malformedPath) return Promise.resolve(locationResponse(null))
@@ -903,7 +717,7 @@ describe('fetchProviderCatalog', () => {
   })
 
   it('reloads the v2 location with an empty POST and refetches the catalog', async () => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.15', headers: { Authorization: 'Bearer test' } })
+    getOpenCodeConnection.mockResolvedValue({ version: '2.6.7', headers: { Authorization: 'Bearer test' } })
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ data: {} }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -937,22 +751,20 @@ describe('fetchProviderCatalog', () => {
       'http://127.0.0.1:4096/api/model/default',
       'http://127.0.0.1:4096/api/provider',
     ])
-    expect(catalog.supportsAllModels).toBe(false)
+    expect(flattenCatalogModels(catalog).map((model) => model.fullId)).toEqual(['openai/gpt-5'])
     expect(getOpenCodeConnection).toHaveBeenCalledOnce()
     expect(onReloadState.mock.calls).toEqual([['unknown'], ['completed']])
   })
 
   it.each([
-    { operation: 'read', initialModels: false, scope: 'connected' },
-    { operation: 'read', initialModels: true, scope: 'connected' },
-    { operation: 'read', initialModels: true, scope: 'all' },
-    { operation: 'reload', initialModels: false, scope: 'connected' },
-    { operation: 'reload', initialModels: true, scope: 'connected' },
-  ] as const)('waits for v2 activation during $operation ($scope) with initial models=$initialModels', async ({ operation, initialModels, scope }) => {
+    { operation: 'read', initialModels: false },
+    { operation: 'read', initialModels: true },
+    { operation: 'reload', initialModels: false },
+    { operation: 'reload', initialModels: true },
+  ] as const)('waits for v2 activation during $operation with initial models=$initialModels', async ({ operation, initialModels }) => {
     vi.useFakeTimers()
     try {
       const timeout = mockAbortTimeouts()
-      getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.24', headers: {} })
       const model = { id: 'gpt-5', modelID: 'gpt-5', providerID: 'openai', name: 'GPT-5', enabled: true }
       const customModel = { id: 'chat', modelID: 'chat', providerID: 'custom', name: 'Custom Chat', enabled: true }
       const providers = [{ id: 'openai', name: 'OpenAI', activation: 'enabled' }]
@@ -974,7 +786,7 @@ describe('fetchProviderCatalog', () => {
       })
       vi.stubGlobal('fetch', fetchMock)
       const onReloadState = vi.fn()
-      const catalog = operation === 'reload' ? refreshProviderCatalog(undefined, onReloadState) : fetchProviderCatalog(undefined, scope)
+      const catalog = operation === 'reload' ? refreshProviderCatalog(undefined, onReloadState) : fetchProviderCatalog()
 
       await vi.advanceTimersByTimeAsync(2_000)
       expect(fetchMock).toHaveBeenCalledTimes(operation === 'reload' ? 3 : 1)
@@ -983,7 +795,7 @@ describe('fetchProviderCatalog', () => {
       activated = true
       completeActivation?.(locationResponse([{ id: 'opencode', name: 'OpenCode', methods: [] }]))
 
-      expect(flattenCatalogModels(await catalog, scope).map((entry) => entry.fullId)).toEqual(['custom/chat', 'openai/gpt-5'])
+      expect(flattenCatalogModels(await catalog).map((entry) => entry.fullId)).toEqual(['custom/chat', 'openai/gpt-5'])
       for (const path of ['/api/integration', '/api/provider', '/api/model', '/api/model/default']) {
         expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).pathname === path)).toHaveLength(1)
       }
@@ -1008,7 +820,7 @@ describe('fetchProviderCatalog', () => {
       const timeout = mockAbortTimeouts()
       getOpenCodeConnection.mockImplementation(async (_baseUrl: string, signal: AbortSignal) => {
         await delayedResponse({}, deadline - 100, signal)
-        return { protocol: 'v2', version: '2.0.24', headers: {} }
+        return { version: '2.6.7', headers: {} }
       })
       const fetchMock = vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) => {
         const path = new URL(String(input)).pathname
@@ -1051,7 +863,6 @@ describe('fetchProviderCatalog', () => {
     vi.useFakeTimers()
     try {
       mockAbortTimeouts()
-      getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.24', headers: {} })
       const fetchMock = vi.fn((input: RequestInfo | URL) => {
         const path = new URL(String(input)).pathname
         if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
@@ -1068,7 +879,7 @@ describe('fetchProviderCatalog', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(settled).toBe(true)
 
-      expect(await catalog).toEqual({ all: [], connected: [], default: {}, supportsAllModels: false })
+      expect(await catalog).toEqual({ all: [], connected: [], default: {} })
       for (const path of ['/api/integration', '/api/provider', '/api/model', '/api/model/default']) {
         expect(fetchMock.mock.calls.filter(([input]) => new URL(String(input)).pathname === path)).toHaveLength(1)
       }
@@ -1081,7 +892,6 @@ describe('fetchProviderCatalog', () => {
   })
 
   it.each(['read', 'reload'] as const)('fails the %s without reading a partial catalog when activation discovery fails', async (operation) => {
-    getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.24', headers: {} })
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const path = new URL(String(input)).pathname
       if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))
@@ -1112,7 +922,6 @@ describe('fetchProviderCatalog', () => {
     vi.useFakeTimers()
     try {
       mockAbortTimeouts()
-      getOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.24', headers: {} })
       const fetchMock = vi.fn((input: RequestInfo | URL, { signal }: { signal: AbortSignal }) => {
         const path = new URL(String(input)).pathname
         if (path === '/api/session/active') return Promise.resolve(jsonResponse({ data: {} }))

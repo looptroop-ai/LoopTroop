@@ -53,13 +53,11 @@ export interface OpenCodeStreamState {
   liveStreamEmissions: Map<string, {
     lastEmittedAt: number
   }>
-  todoStatuses: Map<string, string>
   liveTextMessages: Map<string, {
     entryId: string
     partOrder: string[]
     partTexts: Map<string, string>
   }>
-  textPartToMessageIds: Map<string, string>
   finalizedTextEntryIds: Set<string>
   finalizedDetailEntryIds: Set<string>
 }

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TEST } from '../../test/factories'
 import { makeTempDir, removeTempDir } from '../../test/tempDir'
 import { getLatestPhaseArtifact, getTicketContext, getTicketPaths, readTicketFile } from '../../storage/tickets'
-import { OpenCodeSDKAdapter } from '../adapter'
+import { OpenCodeHttpAdapter } from '../adapter'
 
 vi.mock('../../storage/tickets', () => ({
   getTicketContext: vi.fn(),
@@ -42,7 +42,7 @@ describe('OpenCode adapter remaining coverage', () => {
       return file === 'prd.yaml' ? 'approved product requirements' : null
     })
 
-    const parts = await new OpenCodeSDKAdapter().assembleCouncilContext(TEST.ticketId, 'beads_draft')
+    const parts = await new OpenCodeHttpAdapter().assembleCouncilContext(TEST.ticketId, 'beads_draft')
 
     expect(parts).toEqual(expect.arrayContaining([
       expect.objectContaining({ source: 'ticket_details', content: expect.stringContaining('Test ticket') }),
@@ -59,7 +59,7 @@ describe('OpenCode adapter remaining coverage', () => {
       beadsPath: join(ticketDir, 'beads.jsonl'),
     } as NonNullable<ReturnType<typeof getTicketPaths>>)
 
-    await expect(new OpenCodeSDKAdapter().assembleBeadContext(TEST.ticketId, 'bead'))
+    await expect(new OpenCodeHttpAdapter().assembleBeadContext(TEST.ticketId, 'bead'))
       .resolves.toEqual([])
   })
 
@@ -73,7 +73,7 @@ describe('OpenCode adapter remaining coverage', () => {
       beadsPath,
     } as NonNullable<ReturnType<typeof getTicketPaths>>)
 
-    await expect(new OpenCodeSDKAdapter().assembleBeadContext(TEST.ticketId, 'bead'))
+    await expect(new OpenCodeHttpAdapter().assembleBeadContext(TEST.ticketId, 'bead'))
       .rejects.toThrow('Failed to load Manual QA evidence manifest for bead bead:')
   })
 })

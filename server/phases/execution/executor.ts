@@ -487,7 +487,7 @@ export async function executeBead(
             type: 'text',
             content: promptContent,
           },
-          // Keep SDK file parts out of the rendered text template and forward
+          // Keep file parts out of the rendered text template and forward
           // them intact. Manual QA image evidence relies on the OpenCode file
           // part contract; provider/context failures must surface normally.
           ...resolvedContextParts.filter((part) => part.type === 'file'),

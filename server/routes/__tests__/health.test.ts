@@ -409,18 +409,18 @@ describe('OpenCode health route', () => {
   }
 
   it('forwards cancellation and preserves the health payload without a model catalog', async () => {
-    checkHealth.mockResolvedValueOnce({ available: true, protocol: 'v1', version: 'test-version' })
+    checkHealth.mockResolvedValueOnce({ available: true, version: 'test-version' })
     const request = new Request('http://localhost/api/health/opencode')
 
     const payload = await requestOpenCodeHealth(request)
 
     expect(checkHealth).toHaveBeenCalledWith(request.signal)
-    expect(payload).toEqual({ status: 'ok', protocol: 'v1', version: 'test-version', models: [] })
+    expect(payload).toEqual({ status: 'ok', version: 'test-version', models: [] })
   })
 
   it('words a refusal by what was sent, not by an environment the supervisor fills in itself', async () => {
-    // The setup notice shows this advice. One sentence telling everyone to set
-    // OPENCODE_PASSWORD was wrong for a v1 server and for a wrong password.
+    // The setup notice shows this advice. Telling everyone to set
+    // OPENCODE_PASSWORD was wrong when the password sent was simply incorrect.
     vi.stubEnv('OPENCODE_PASSWORD', 'generated-by-the-supervisor')
     checkHealth.mockResolvedValueOnce({ available: false, failureKind: 'authentication', error: 'HTTP 401', credentialsSent: false })
     const none = await requestOpenCodeHealth()
@@ -439,7 +439,7 @@ describe('OpenCode health route', () => {
     const rejected = await requestOpenCodeHealth()
     expect(rejected).toMatchObject({ failureKind: 'authentication', credentialsSent: true })
     expect(rejected.advice).toMatch(/^OpenCode rejected the configured credentials\./)
-    expect(rejected.advice).toContain('OPENCODE_SERVER_PASSWORD and OPENCODE_SERVER_USERNAME for v1')
+    expect(rejected.advice).toContain('Check OPENCODE_PASSWORD, then run `looptroop restart`.')
 
     // A result that does not say falls back to the environment, as the model
     // screen and the interview phase do.

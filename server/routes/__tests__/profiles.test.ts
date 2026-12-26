@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { initializeDatabase } from '../../db/init'
 import { db } from '../../db/index'
@@ -409,7 +409,7 @@ describe('profileRouter numeric validation', () => {
     const directory = makeTempDir('looptroop-profile-busy-')
     const configPath = join(directory, 'opencode.json')
     vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
-    mockGetOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
+    mockGetOpenCodeConnection.mockResolvedValue({ version: '2.6.7', headers: {} })
     vi.mocked(validateModelSelection).mockResolvedValue({
       mainImplementer: 'openrouter/deepseek/deepseek-v4-flash:floor',
       councilMembers: ['openrouter/deepseek/deepseek-v4-flash:floor'],
@@ -439,6 +439,37 @@ describe('profileRouter numeric validation', () => {
       expect(db.select().from(profiles).get()).toEqual(before)
     } finally {
       releasePrompt()
+      removeTempDir(directory)
+    }
+  })
+
+  it('registers a newly selected OpenRouter routing variant and reloads OpenCode', async () => {
+    const directory = makeTempDir('looptroop-profile-routing-')
+    const configPath = join(directory, 'opencode.json')
+    const modelId = 'openrouter/deepseek/deepseek-v4-flash:floor'
+    vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
+    mockGetOpenCodeConnection.mockResolvedValue({ version: '2.6.7', headers: {} })
+    vi.mocked(validateModelSelection).mockResolvedValue({ mainImplementer: modelId, councilMembers: [modelId] })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/api/location/reload') return new Response(null, { status: 204 })
+      const data = path === '/api/session/active' || path === '/api/model/default' ? {} : []
+      return Response.json({ location: { directory }, data })
+    })
+
+    try {
+      const response = await createProfileApp().request('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mainImplementer: modelId, councilMembers: JSON.stringify([modelId]) }),
+      })
+
+      expect(response.status).toBe(201)
+      expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+        providers: { openrouter: { models: { 'deepseek/deepseek-v4-flash:floor': {} } } },
+      })
+      expect(fetchSpy.mock.calls.map(([input]) => new URL(String(input)).pathname)).toContain('/api/location/reload')
+    } finally {
       removeTempDir(directory)
     }
   })

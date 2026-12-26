@@ -8,7 +8,7 @@ import {
   type OpenCodeTransportEventEnvelope,
 } from "../transport";
 import { V2OpenCodeHttpError, V2OpenCodeTransport } from "../v2Transport";
-import { OpenCodeSDKAdapter } from "../adapter";
+import { OpenCodeHttpAdapter } from "../adapter";
 import { buildOpenCodeBlockedErrorDiagnostics } from "../blockedErrorDiagnostics";
 import { isContinuableBlockedError } from "../sessionContinuation";
 
@@ -247,7 +247,6 @@ function promptRequest(
 ): OpenCodePromptRequest {
   return {
     sessionId: "session/1",
-    directory: "/workspace",
     parts: [
       { type: "system", content: "Be precise." },
       { type: "text", content: "Review the file." },
@@ -278,9 +277,9 @@ describe("OpenCode v2 fetch transport", () => {
       return jsonResponse({ message: "forbidden" }, 401);
     });
 
-    await expect(transport.deleteSession("session/1", "/workspace")).resolves.toBeUndefined();
-    await expect(transport.deleteSession("session/1", "/workspace")).resolves.toBeUndefined();
-    await expect(transport.deleteSession("session/1", "/workspace")).rejects.toMatchObject({
+    await expect(transport.deleteSession("session/1")).resolves.toBeUndefined();
+    await expect(transport.deleteSession("session/1")).resolves.toBeUndefined();
+    await expect(transport.deleteSession("session/1")).rejects.toMatchObject({
       name: "V2OpenCodeHttpError",
       status: 401,
     });
@@ -306,7 +305,7 @@ describe("OpenCode v2 fetch transport", () => {
       id: "session/1",
       projectPath: "/workspace",
     });
-    await transport.updateSession("session/1", "/workspace", {});
+    await transport.updateSession("session/1", {});
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url.pathname).toBe("/api/session/session%2F1");
@@ -413,10 +412,7 @@ describe("OpenCode v2 fetch transport", () => {
 
     const dispatched = await transport.dispatchPrompt(promptRequest());
 
-    expect(dispatched).toEqual({
-      kind: "accepted",
-      receipt: { inboxID: "inbox-1" },
-    });
+    expect(dispatched).toEqual({ inboxID: "inbox-1" });
     expect(
       requests.map((request) => `${request.method} ${request.url.pathname}`),
     ).toEqual([
@@ -568,7 +564,7 @@ describe("OpenCode v2 fetch transport", () => {
     ).rejects.toBeInstanceOf(OpenCodePromptReceiptUnavailableError);
   });
 
-  it("removes prior instructions when the next prompt has none and rejects unsupported tool overrides", async () => {
+  it("removes prior instructions when the next prompt has none", async () => {
     const { transport, requests } = createTransport((request) => {
       if (request.url.pathname.endsWith("/instructions/entries/looptroop"))
         return emptyResponse();
@@ -593,12 +589,6 @@ describe("OpenCode v2 fetch transport", () => {
       }),
     });
     expect(requests[1]?.body).toEqual({ text: "Next turn", resume: true });
-
-    const before = requests.length;
-    await expect(
-      transport.dispatchPrompt(promptRequest({ tools: { bash: false } })),
-    ).rejects.toThrow("does not support per-prompt tool overrides");
-    expect(requests).toHaveLength(before);
   });
 
   it("requires a model selection before applying a prompt variant", async () => {
@@ -640,7 +630,6 @@ describe("OpenCode v2 fetch transport", () => {
     const opening = transport.subscribeToEvents(
       "session-1",
       "/workspace",
-      undefined,
       undefined,
       4,
     );
@@ -841,7 +830,6 @@ describe("OpenCode v2 fetch transport", () => {
       "session-1",
       "/workspace",
       undefined,
-      undefined,
       4,
     );
 
@@ -894,7 +882,6 @@ describe("OpenCode v2 fetch transport", () => {
       const subscription = await transport.subscribeToEvents(
         "session-1",
         "/workspace",
-        undefined,
         undefined,
         4,
       );
@@ -987,7 +974,6 @@ describe("OpenCode v2 fetch transport", () => {
     const subscription = await transport.subscribeToEvents(
       "session-1",
       "/workspace",
-      undefined,
       undefined,
       4,
     );
@@ -1231,13 +1217,9 @@ describe("OpenCode v2 fetch transport", () => {
     );
     const dispatch = await transport.dispatchPrompt({
       sessionId: "session-1",
-      directory: "/workspace",
       parts: [{ type: "text", content: "Run once" }],
     });
-    expect(dispatch).toEqual({
-      kind: "accepted",
-      receipt: { inboxID: "inbox-1" },
-    });
+    expect(dispatch).toEqual({ inboxID: "inbox-1" });
     const iterator = subscription.events[Symbol.asyncIterator]();
     const received: string[] = [];
     while (true) {
@@ -1686,7 +1668,7 @@ describe("OpenCode v2 fetch transport", () => {
         return eventStream([
           {
             type: "session.tool.input.started",
-            data: { sessionID: "session-1", assistantMessageID: "message-1", id: "call-1", name: "bash" },
+            data: { sessionID: "session-1", assistantMessageID: "message-1", id: "call-1", name: "shell" },
             durable: { aggregateID: "session-1", seq: 1 },
           },
           {
@@ -1720,7 +1702,7 @@ describe("OpenCode v2 fetch transport", () => {
         value: {
           event: {
             type: "permission",
-            permission: "bash",
+            permission: "shell",
             permissionDirectory: resolve("/outside"),
           },
         },
@@ -1930,7 +1912,6 @@ describe("OpenCode v2 fetch transport", () => {
       "session-1",
       "/workspace",
       undefined,
-      undefined,
       4,
     );
     expect(subscription).toMatchObject({
@@ -1968,7 +1949,6 @@ describe("OpenCode v2 fetch transport", () => {
     const subscription = await transport.subscribeToEvents(
       "session-1",
       "/workspace",
-      undefined,
       undefined,
       4,
     );
@@ -2030,7 +2010,6 @@ describe("OpenCode v2 fetch transport", () => {
         "session-1",
         "/workspace",
         undefined,
-        undefined,
         0,
       );
       expect(certified).toMatchObject({
@@ -2085,7 +2064,6 @@ describe("OpenCode v2 fetch transport", () => {
     const subscription = await transport.subscribeToEvents(
       "session-1",
       "/workspace",
-      undefined,
       undefined,
       4,
     );
@@ -2153,7 +2131,6 @@ describe("OpenCode v2 fetch transport", () => {
       "session-1",
       "/workspace",
       undefined,
-      undefined,
       4,
     );
     const iterator = subscription.events[Symbol.asyncIterator]();
@@ -2202,7 +2179,6 @@ describe("OpenCode v2 fetch transport", () => {
       const subscription = await transport.subscribeToEvents(
         "session-1",
         "/workspace",
-        undefined,
         undefined,
         4,
       );
@@ -2337,7 +2313,6 @@ describe("OpenCode v2 fetch transport", () => {
       "session-1",
       "/workspace",
       undefined,
-      undefined,
       0,
     );
     expect(uncertified.coverageComplete).toBe(false);
@@ -2373,7 +2348,6 @@ describe("OpenCode v2 fetch transport", () => {
       const uncertified = await initial.transport.subscribeToEvents(
         "session-1",
         "/workspace",
-        undefined,
         undefined,
         0,
       );
@@ -2519,7 +2493,6 @@ describe("OpenCode v2 fetch transport", () => {
       "session-1",
       "/workspace",
       undefined,
-      undefined,
       4,
     );
     expect(subscription.coverageComplete).toBe(false);
@@ -2613,7 +2586,6 @@ describe("OpenCode v2 fetch transport", () => {
       const subscription = await transport.subscribeToEvents(
         "session-1",
         "/workspace",
-        undefined,
         undefined,
         4,
       );
@@ -2759,7 +2731,6 @@ describe("OpenCode v2 fetch transport", () => {
     );
     expect(health).toEqual({
       available: true,
-      protocol: "v2",
       version: "2.0.15",
     });
     expect(requests[0]?.body).toEqual({
@@ -2885,7 +2856,7 @@ describe("OpenCode v2 fetch transport", () => {
 
   it.each([new TypeError('Response body stream failed'), undefined])('does not turn an unreadable 404 lookup into a confirmed missing or stopped session: %s', async (cause) => {
     const { transport } = createTransport(() => unreadableResponse(404, cause));
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, async () => transport);
+    const adapter = new OpenCodeHttpAdapter('http://127.0.0.1:4096', async () => transport);
 
     const failure = await adapter.getSession('session-1').catch((error: unknown) => error);
     expect(failure).toMatchObject({ name: 'V2OpenCodeHttpError', status: 404, cause });
@@ -2899,11 +2870,14 @@ describe("OpenCode v2 fetch transport", () => {
     const { transport, requests } = createTransport((request) => request.url.pathname.endsWith('/interrupt')
       ? unreadableResponse(404, cause)
       : jsonResponse({ data: { id: 'session-1', location: { directory: '/workspace' } } }));
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, async () => transport);
+    const retire = vi.spyOn(transport, 'retireSession').mockResolvedValue(false);
+    const adapter = new OpenCodeHttpAdapter('http://127.0.0.1:4096', async () => transport);
     await adapter.getSession('session-1');
 
     await expect(adapter.abortSession('session-1')).resolves.toBe(false);
-    await expect(adapter.abortSession('session-1')).resolves.toBe(false);
+    // Retirement starts from the cached worktree, so a second lookup would show it had been dropped.
+    await expect(adapter.abortSession('session-1', { retire: true })).resolves.toBe(false);
+    expect(retire).toHaveBeenCalledWith('session-1', '/workspace');
     expect(requests.filter((request) => request.method === 'GET')).toHaveLength(1);
   });
 
@@ -2916,15 +2890,13 @@ describe("OpenCode v2 fetch transport", () => {
           ? jsonResponse({ version: "2.0.16", pid: 1 })
           : jsonResponse({ message: "forbidden" }, 403),
       );
-      const adapter = new OpenCodeSDKAdapter(
+      const adapter = new OpenCodeHttpAdapter(
         "http://127.0.0.1:4096",
-        undefined,
         () => Promise.resolve(transport),
       );
 
       await expect(adapter.checkHealth()).resolves.toEqual({
         available: true,
-        protocol: "v2",
         version: "2.0.16",
       });
       expect(requests.map((request) => request.url.pathname)).toEqual([
@@ -2962,7 +2934,6 @@ describe("OpenCode v2 fetch transport", () => {
 
     await expect(transport.checkHealth()).resolves.toEqual({
       available: true,
-      protocol: "v2",
       version: "2.0.16",
     });
     expect(requests.map((request) => request.url.href)).toEqual([
@@ -2988,13 +2959,13 @@ describe("OpenCode v2 fetch transport", () => {
       throw new Error(`Unexpected ${request.method} ${request.url}`);
     });
 
-    await transport.updateSession("session-1", "/workspace", {
+    await transport.updateSession("session-1", {
       permission: [
-        { permission: "bash", pattern: "git status", action: "deny" },
+        { permission: "shell", pattern: "git status", action: "deny" },
       ],
     });
     await expect(
-      transport.interruptSession("session-1", "/workspace"),
+      transport.interruptSession("session-1"),
     ).resolves.toBe(true);
 
     expect(
@@ -3023,7 +2994,7 @@ describe("OpenCode v2 fetch transport", () => {
       throw new Error(`Unexpected ${request.method} ${request.url}`);
     });
 
-    await expect(transport.updateSession("session-1", "/workspace", {
+    await expect(transport.updateSession("session-1", {
       permission: [
         { permission: "read", pattern: "evidence/**", action: "allow" },
       ],
@@ -3052,7 +3023,7 @@ describe("OpenCode v2 fetch transport", () => {
       });
     });
 
-    await expect(transport.updateSession("session-1", "/workspace", {
+    await expect(transport.updateSession("session-1", {
       permission: requested,
     })).rejects.toThrow("did not confirm the requested session permissions");
     expect(requests.map((request) => request.method)).toEqual(["PATCH", "GET"]);
@@ -3115,7 +3086,7 @@ describe("OpenCode v2 fetch transport", () => {
     });
 
     await expect(
-      transport.listPendingQuestions("/project-root", undefined, "/workspace"),
+      transport.listPendingQuestions("/workspace"),
     ).resolves.toMatchObject([{ id: "form-1", sessionID: "session-1" }]);
     await expect(
       transport.listPendingQuestions(undefined, "session-1"),
@@ -3126,24 +3097,13 @@ describe("OpenCode v2 fetch transport", () => {
         questions: [{ options: [{ label: "Production", value: "prod" }] }],
       },
     ]);
-    await transport.replyQuestion(
-      "session-1",
-      "form-1",
-      [["prod"]],
-      "/workspace",
-    );
-    await transport.rejectQuestion("session-1", "form-1", "/workspace");
-    await transport.replyPermission(
-      "session-1",
-      "permission-1",
-      "once",
-      "/workspace",
-    );
+    await transport.replyQuestion("session-1", "form-1", [["prod"]]);
+    await transport.rejectQuestion("session-1", "form-1");
+    await transport.replyPermission("session-1", "permission-1", "once");
     await transport.replyPermission(
       "session-1",
       "permission-2",
       "reject",
-      "/workspace",
       undefined,
       "LoopTroop denied this guarded operation.",
     );
@@ -3182,7 +3142,7 @@ describe("OpenCode v2 fetch transport", () => {
     );
 
     await expect(
-      transport.replyQuestion("session-1", "form-1", [["prod"]], "/workspace"),
+      transport.replyQuestion("session-1", "form-1", [["prod"]]),
     ).rejects.toThrow("belongs to another session");
     expect(requests).toHaveLength(1);
     expect(requests[0]?.method).toBe("GET");
@@ -3339,11 +3299,7 @@ describe("OpenCode v2 fetch transport", () => {
             );
           }),
       );
-      const idle = transport.waitForIdle(
-        "session-1",
-        "/workspace",
-        caller.signal,
-      );
+      const idle = transport.waitForIdle("session-1", caller.signal);
       const idleResult = expect(idle).rejects.toMatchObject({
         name: "AbortError",
       });
@@ -3374,7 +3330,7 @@ describe("OpenCode v2 fetch transport", () => {
             );
           }),
       );
-      const idle = transport.waitForIdle("session-1", "/workspace");
+      const idle = transport.waitForIdle("session-1");
       const idleResult = expect(idle).rejects.toMatchObject({
         name: "TimeoutError",
       });
@@ -3411,7 +3367,7 @@ describe("OpenCode v2 fetch transport", () => {
       },
       {
         type: "session.tool.input.started",
-        data: { sessionID: child, assistantMessageID: "message-1", id: "call-1", name: "bash" },
+        data: { sessionID: child, assistantMessageID: "message-1", id: "call-1", name: "shell" },
         durable: { aggregateID: child, seq: 2 },
       },
       {
@@ -3470,7 +3426,7 @@ describe("OpenCode v2 fetch transport", () => {
         sessionId: child,
         action: "asked",
         permissionId: "child-permission",
-        permission: "bash",
+        permission: "shell",
         permissionDirectory: resolve("/worktree/child", "../other"),
       },
     });
@@ -3486,9 +3442,9 @@ describe("OpenCode v2 fetch transport", () => {
         data: { sessionID: child, parentID: "session-1", location: { directory: "/worktree/child" } },
         durable: { aggregateID: child, seq: 1 },
       },
-      { type: "session.tool.input.started", data: { ...call, name: "bash" }, durable: { aggregateID: child, seq: 2 } },
+      { type: "session.tool.input.started", data: { ...call, name: "shell" }, durable: { aggregateID: child, seq: 2 } },
       { type: "session.tool.input.delta", data: { ...call, delta: '{"command":"git st' }, durable: { aggregateID: child, seq: 3 } },
-      { type: "session.tool.input.started", data: { ...call, name: "bash" }, durable: { aggregateID: child, seq: 4 } },
+      { type: "session.tool.input.started", data: { ...call, name: "shell" }, durable: { aggregateID: child, seq: 4 } },
       {
         type: "session.tool.input.delta",
         data: { ...call, delta: JSON.stringify({ command: "git status", workdir: "../other" }) },
@@ -3589,7 +3545,7 @@ describe("OpenCode v2 fetch transport", () => {
         value: {
           event: {
             type: "permission",
-            permission: "bash",
+            permission: "shell",
             permissionDirectory: "/workspace",
             permissionDirectoryUnverified: true,
           },
@@ -3617,7 +3573,7 @@ describe("OpenCode v2 fetch transport", () => {
         value: {
           event: {
             type: "permission",
-            permission: "write",
+            permission: "edit",
             permissionDirectoryUnverified: true,
           },
         },
@@ -3865,7 +3821,7 @@ describe("OpenCode v2 fetch transport", () => {
         return jsonResponse({ data: [{ id: "child-request", action: "shell", resources: ["git status"], source: { type: "tool", messageID: "child-message", id: "child-call" } }] });
       if (request.url.pathname === `/api/session/${child}/message`)
         return jsonResponse({ data: [{ id: "child-message", sessionID: child, type: "assistant", content: [{
-          type: "tool", id: "child-call", name: "bash", state: { status: "running", input: { command: "git status", workdir: childDirectory } },
+          type: "tool", id: "child-call", name: "shell", state: { status: "running", input: { command: "git status", workdir: childDirectory } },
         }] }], cursor: {} });
       if (request.url.pathname === "/api/session/session-1/permission")
         return jsonResponse({ data: [{ id: "root-request", action: "read", resources: ["src/app.ts"] }] });
@@ -3960,7 +3916,7 @@ describe("OpenCode v2 slow permission replies and prompts", () => {
       }
       throw new Error(`Unexpected ${request.method} ${request.url}`);
     });
-    const result = transport.replyPermission("session-1", "permission-1", "once", "/workspace", signal)
+    const result = transport.replyPermission("session-1", "permission-1", "once", signal)
       .then((value) => ({ value }), (error: unknown) => ({ error }));
     await vi.advanceTimersByTimeAsync(60_000);
     return { outcome: await result, calls: requests.map((request) => `${request.method} ${request.url.pathname}`) };
@@ -4040,7 +3996,7 @@ describe("OpenCode v2 slow permission replies and prompts", () => {
   it("does not retry after the caller cancels", async () => {
     const controller = new AbortController();
     const { transport, requests } = createTransport((_request, init) => hang(init));
-    const result = transport.replyPermission("session-1", "permission-1", "once", undefined, controller.signal)
+    const result = transport.replyPermission("session-1", "permission-1", "once", controller.signal)
       .catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(1_000);
     controller.abort(new DOMException("stopped", "AbortError"));
@@ -4056,6 +4012,6 @@ describe("OpenCode v2 slow permission replies and prompts", () => {
     });
     const dispatch = transport.dispatchPrompt(promptRequest());
     await vi.advanceTimersByTimeAsync(10_000);
-    await expect(dispatch).resolves.toMatchObject({ kind: "accepted", receipt: { inboxID: "inbox-1" } });
+    await expect(dispatch).resolves.toEqual({ inboxID: "inbox-1" });
   });
 });

@@ -265,7 +265,7 @@ describe('startup OpenCode session reconciliation', () => {
     })
     const context = getTicketContext(ticket.id)!
     openQuestionWait(buildTicketRef(secondProject.id, ticket.externalId), Date.now())
-    // No complete listing (as on OpenCode v1): every recorded session is asked,
+    // No complete listing: every recorded session is asked,
     // and asking a gone session fails. OpenCode then says it does not exist.
     const getSession = vi.fn(async () => null)
     Object.assign(questionReconcileAdapter, { getSession })

@@ -171,14 +171,14 @@ request, and none of them merges itself: a person, or an agent acting for one,
 reviews and merges each. Updates below a major arrive in a few grouped pull
 requests: what ships to users (runtime dependencies and the frontend Vite
 bundles), dev tooling, CI actions with container base-image digests, and CI
-tools. Bun, pnpm, Yarn and the two OpenCode test lanes share the CI-tools group
-for patch and minor updates; their major updates stay separate per package.
-Yarn stays on Classic, and each OpenCode lane stays on its tested major. The
-weekly lockfile refresh covers the root lockfile and all five CI-tool lockfiles
-in one pull request.
+tools. Bun, pnpm, Yarn and the OpenCode test lane share the CI-tools group for
+patch and minor updates; their major updates stay separate per package. Yarn
+stays on Classic, and the OpenCode lane stays on OpenCode 2. The weekly lockfile
+refresh covers the root lockfile and all four CI-tool lockfiles in one pull
+request.
 
 Pull requests that need a hand edit or move together stay on their own: esbuild,
-Drizzle, the OpenCode SDK, the toolchain (`.nvmrc`, `packageManager` and the
+Drizzle, the toolchain (`.nvmrc`, `packageManager` and the
 Dockerfile base), the Node floor, the weekly lockfile refresh and security
 fixes. A major arrives alone unless its packages have to move together: React
 with react-dom and their types, Vite with its React plugin, the Drizzle pair,

@@ -8,7 +8,7 @@ import * as ticketQueries from '../../storage/ticketQueries'
 import { TEST } from '../../test/factories'
 import { createInitializedTestTicket, createTestRepoManager, resetTestDb } from '../../test/integration'
 import { buildFormattedBatchAnswers } from '../phases/interviewPhase'
-import { OpenCodeSDKAdapter, type OpenCodeAdapter } from '../../opencode/adapter'
+import { OpenCodeHttpAdapter, type OpenCodeAdapter } from '../../opencode/adapter'
 import { OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS } from '../../opencode/permissions'
 import type {
   HealthStatus,
@@ -42,11 +42,10 @@ import {
 import { WorkflowDeadlineTimeoutError } from '../../lib/deadlineErrors'
 import { createWorkBudget, getTicketWaitingMs, resumeTicketWork, suspendTicketWork } from '../workBudget'
 import { removeTempDir } from '../../test/tempDir'
-import { V2OpenCodeHttpError } from '../../opencode/v2Transport'
+import { V2OpenCodeHttpError, V2OpenCodeTransport } from '../../opencode/v2Transport'
+import type { OpenCodeTransport, OpenCodeTransportEvent } from '../../opencode/transport'
 import { savePhaseRetryNote, hasSessionRetryGuidance } from '../retryNotes'
 import { archiveActivePhaseAttempts, createFreshPhaseAttempts, ensureActivePhaseAttempt } from '../../storage/ticketPhaseAttempts'
-
-type OpenCodeSDKClient = NonNullable<ConstructorParameters<typeof OpenCodeSDKAdapter>[1]>
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -265,16 +264,96 @@ class TestOpenCodeAdapter implements OpenCodeAdapter {
 }
 
 const GUARDED_PROMPT_PERMISSIONS = [
-  { permission: 'bash', pattern: '*', action: 'ask' },
+  { permission: 'shell', pattern: '*', action: 'ask' },
   { permission: 'edit', pattern: '*', action: 'ask' },
-  { permission: 'write', pattern: '*', action: 'ask' },
-  { permission: 'apply_patch', pattern: '*', action: 'ask' },
 ]
 
 function expectGuardedPromptPermissions(adapter: TestOpenCodeAdapter, callIndex: number) {
-  const guarded = new Set(['bash', 'edit', 'write', 'apply_patch'])
+  const guarded = new Set(['shell', 'edit'])
   const permission = adapter.promptCalls[callIndex]?.options?.permission ?? []
   expect(permission.filter((rule) => guarded.has(rule.permission))).toEqual(GUARDED_PROMPT_PERMISSIONS)
+}
+
+const BASE_URL = 'http://localhost:4096'
+
+/** The real OpenCode 2 transport over a fake server, for what goes on the wire. */
+function wireAdapter(fetcher: typeof fetch): OpenCodeHttpAdapter {
+  const transport = new V2OpenCodeTransport(BASE_URL, { fetch: fetcher })
+  return new OpenCodeHttpAdapter(BASE_URL, async () => transport)
+}
+
+function assistantMessage(id: string, content: string, info: Partial<MessageInfo> = {}): Message {
+  return { id, role: 'assistant', content, info: { id, sessionID: 'ses-1', role: 'assistant', ...info } }
+}
+
+/**
+ * An adapter over a fake OpenCode 2 transport. Dispatching the prompt starts a
+ * turn that reports `events` and finishes once `finishAfter` settles. Each message
+ * read after dispatch returns the next entry of `replies`; the last one repeats.
+ */
+function turnAdapter({ replies = [[]], events = [], finishAfter, dropStream = false, overrides = {} }: {
+  replies?: Message[][]
+  events?: StreamEvent[]
+  finishAfter?: Promise<unknown>
+  /** Closes the live stream before the turn, so only the durable log reports it. */
+  dropStream?: boolean
+  overrides?: Partial<OpenCodeTransport>
+} = {}) {
+  const turn: OpenCodeTransportEvent[] = [
+    { type: 'inbox_enqueued', sessionId: 'ses-1', inboxID: 'inbox-own' },
+    { type: 'execution_started', sessionId: 'ses-1' },
+    { type: 'inbox_delivered', sessionId: 'ses-1', inboxID: 'inbox-own' },
+    ...events,
+    { type: 'execution_terminal', sessionId: 'ses-1', outcome: 'succeeded' },
+  ]
+  const envelopes = turn.map((event, index) => ({ cursor: index + 1, event }))
+  let dispatched = false
+  let accept!: () => void
+  const accepted = new Promise<void>(resolve => { accept = resolve })
+  let reads = 0
+  const session = { id: 'ses-1', directory: '/tmp/project' }
+  const transport = {
+    createSession: vi.fn(async () => session),
+    getSession: vi.fn(async () => session),
+    listSessions: vi.fn(async () => []),
+    updateSession: vi.fn(async () => undefined),
+    getSessionMessages: vi.fn(async () => dispatched ? replies[Math.min(reads++, replies.length - 1)]! : []),
+    readSessionLog: vi.fn(async (_sessionId: string, after?: number) => {
+      const replay = dropStream && dispatched && after !== undefined ? envelopes.slice(after) : []
+      return { events: replay, cursor: replay.at(-1)?.cursor ?? after ?? 0, coverageComplete: true }
+    }),
+    subscribeToEvents: vi.fn(async (_sessionId: string, _directory: string, signal: AbortSignal) => ({
+      cursor: 0,
+      coverageComplete: true,
+      events: (async function* () {
+        const stopped = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+        await Promise.race([accepted, stopped])
+        if (dropStream || signal.aborted) return
+        yield* envelopes.slice(0, -1)
+        await Promise.race([finishAfter, stopped])
+        if (signal.aborted) return
+        yield envelopes.at(-1)!
+        await stopped
+      })(),
+    })),
+    waitForIdle: vi.fn(async () => undefined),
+    listPendingInboxes: vi.fn(async () => []),
+    getPendingPermissions: vi.fn(async () => []),
+    dispatchPrompt: vi.fn(async () => {
+      dispatched = true
+      accept()
+      return { inboxID: 'inbox-own' }
+    }),
+    replyPermission: vi.fn(async () => ({ attempts: 1, confirmedBy: 'response' as const })),
+    interruptSession: vi.fn(async () => true),
+    retireSession: vi.fn(async () => true),
+    listPendingQuestions: vi.fn(async () => []),
+    replyQuestion: vi.fn(async () => undefined),
+    rejectQuestion: vi.fn(async () => undefined),
+    checkHealth: vi.fn(async () => ({ available: true })),
+    ...overrides,
+  } as unknown as OpenCodeTransport
+  return { adapter: new OpenCodeHttpAdapter(BASE_URL, async () => transport), transport }
 }
 
 describe('runOpenCodePrompt', () => {
@@ -357,115 +436,39 @@ describe('runOpenCodePrompt', () => {
     repoManager.cleanup()
   })
 
-  function createFakeSdkClient(overrides: {
-    create?: (...args: unknown[]) => Promise<unknown>
-    update?: (...args: unknown[]) => Promise<unknown>
-    prompt?: (...args: unknown[]) => Promise<unknown>
-    permissionReply?: (...args: unknown[]) => Promise<unknown>
-    abort?: (...args: unknown[]) => Promise<unknown>
-    list?: (...args: unknown[]) => Promise<unknown>
-    messages?: (...args: unknown[]) => Promise<unknown>
-    subscribe?: (...args: unknown[]) => Promise<{ stream: AsyncIterable<unknown> }>
-    eventSubscribe?: (...args: unknown[]) => Promise<{ stream: AsyncIterable<unknown> }>
-    globalEvent?: (...args: unknown[]) => Promise<{ stream: AsyncIterable<unknown> }>
-    get?: (...args: unknown[]) => Promise<unknown>
-    questionList?: (...args: unknown[]) => Promise<unknown>
-    questionReply?: (...args: unknown[]) => Promise<unknown>
-    questionReject?: (...args: unknown[]) => Promise<unknown>
-  } = {}) {
-    const defaultSubscribe = async () => ({
-      stream: (async function* () {
-        yield { type: 'session.idle', properties: { info: { id: 'ses-1' } } }
-      })(),
-    })
-    const eventSubscribe = overrides.eventSubscribe ?? overrides.subscribe ?? defaultSubscribe
-    const globalEvent = overrides.globalEvent ?? overrides.subscribe ?? defaultSubscribe
-    let sessionPermissions: unknown[] = []
-    return {
-      session: {
-        create: overrides.create ?? (async (input: { permission?: unknown[] }) => {
-          sessionPermissions = input.permission ?? []
-          return { data: { id: 'ses-1', directory: '/tmp/project', permission: sessionPermissions } }
-        }),
-        update: overrides.update ?? (async (input: { permission?: unknown[] }) => {
-          sessionPermissions = [...sessionPermissions, ...(input.permission ?? [])]
-          return { data: { id: 'ses-1', directory: '/tmp/project', permission: sessionPermissions } }
-        }),
-        list: overrides.list ?? (async () => ({ data: [] })),
-        prompt: overrides.prompt ?? (async () => ({ data: { parts: [] } })),
-        messages: overrides.messages ?? (async () => ({ data: [] })),
-        abort: overrides.abort ?? (async () => ({ data: true })),
-        get: overrides.get ?? (async () => ({ data: { directory: '/tmp/project' } })),
-      },
-      permission: {
-        reply: overrides.permissionReply ?? (async () => ({ data: true })),
-      },
-      question: {
-        list: overrides.questionList ?? (async () => ({ data: [] })),
-        reply: overrides.questionReply ?? (async () => ({ data: true })),
-        reject: overrides.questionReject ?? (async () => ({ data: true })),
-      },
-      event: {
-        subscribe: eventSubscribe,
-      },
-      global: {
-        health: async () => ({ data: { version: 'test' } }),
-        event: globalEvent,
-      },
-      config: {
-        providers: async () => ({ data: { providers: [] } }),
-      },
-    }
+  const unexpectedPermission: StreamEvent = {
+    type: 'permission',
+    sessionId: 'ses-1',
+    action: 'asked',
+    permissionId: 'per-1',
+    permission: 'external_directory',
+    patterns: ['/tmp/test/*'],
   }
 
-  it('passes session-scoped allow-all permissions to the SDK when requested', async () => {
-    const sessionCreate = createFakeSdkClient({
-      create: async (...args: unknown[]) => {
-        expect(args[0]).toMatchObject({
-          directory: '/tmp/project',
-          permission: OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS,
-        })
-        return { data: { id: 'ses-1', directory: '/tmp/project', permission: OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS } }
-      },
+  it('sends session permissions on create only when requested', async () => {
+    const bodies: unknown[] = []
+    const adapter = wireAdapter(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return Response.json({ data: { id: 'ses-1', location: { directory: '/tmp/project' } } })
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', sessionCreate as unknown as OpenCodeSDKClient)
 
-    await adapter.createSession('/tmp/project', undefined, {
-      permission: OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS,
-    })
-  })
-
-  it('omits session-scoped permissions when none are requested', async () => {
-    const sessionCreate = createFakeSdkClient({
-      create: async (...args: unknown[]) => {
-        expect(args[0]).toEqual({ directory: '/tmp/project' })
-        return { data: { id: 'ses-1', directory: '/tmp/project' } }
-      },
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', sessionCreate as unknown as OpenCodeSDKClient)
-
+    await adapter.createSession('/tmp/project', undefined, { permission: OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS })
     await adapter.createSession('/tmp/project')
+
+    expect(bodies).toEqual([
+      {
+        location: { directory: '/tmp/project' },
+        title: 'LoopTroop',
+        permissions: OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS.map(rule => ({
+          action: rule.permission, resource: rule.pattern, effect: rule.action,
+        })),
+      },
+      { location: { directory: '/tmp/project' }, title: 'LoopTroop' },
+    ])
   })
 
-  it('applies complete session permissions before prompting without sending deprecated tools', async () => {
-    const updateCalls: unknown[][] = []
-    const promptCalls: unknown[][] = []
-    const fakeClient = createFakeSdkClient({
-      update: async (...args: unknown[]) => {
-        updateCalls.push(args)
-        return { data: { id: 'ses-1', directory: '/tmp/project', permission: (args[0] as { permission?: unknown }).permission } }
-      },
-      prompt: async (...args: unknown[]) => {
-        promptCalls.push(args)
-        return {
-          data: {
-            info: { id: 'msg-1' },
-            parts: [{ type: 'text', text: 'assistant response' }],
-          },
-        }
-      },
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
+  it('applies complete session permissions before dispatching the prompt', async () => {
+    const { adapter, transport } = turnAdapter({ replies: [[assistantMessage('msg-1', 'assistant response')]] })
 
     await expect(adapter.promptSession(
       'ses-1',
@@ -474,392 +477,160 @@ describe('runOpenCodePrompt', () => {
       { permission: SILENT_DEFAULT_PERMISSIONS },
     )).resolves.toBe('assistant response')
 
-    expect(updateCalls[0]?.[0]).toMatchObject({
-      sessionID: 'ses-1',
-      directory: '/tmp/project',
-      permission: SILENT_DEFAULT_PERMISSIONS,
-    })
-    expect(promptCalls[0]?.[0]).not.toHaveProperty('tools')
+    expect(vi.mocked(transport.updateSession).mock.calls.map(([sessionId, update]) => [sessionId, update]))
+      .toEqual([['ses-1', { permission: SILENT_DEFAULT_PERMISSIONS }]])
+    expect(vi.mocked(transport.updateSession).mock.invocationCallOrder[0]!)
+      .toBeLessThan(vi.mocked(transport.dispatchPrompt).mock.invocationCallOrder[0]!)
   })
 
   it('auto-approves each unexpected permission request once and continues the prompt', async () => {
-    const promptResponse = createDeferred<unknown>()
-    const permissionReplies: unknown[][] = []
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => promptResponse.promise,
-      permissionReply: async (...args: unknown[]) => {
-        permissionReplies.push(args)
-        promptResponse.resolve({
-          data: {
-            info: { id: 'msg-1' },
-            parts: [{ type: 'text', text: 'assistant response' }],
-          },
-        })
-        return { data: true }
+    const replied = createDeferred<void>()
+    const { adapter, transport } = turnAdapter({
+      events: [unexpectedPermission, unexpectedPermission],
+      finishAfter: replied.promise,
+      replies: [[assistantMessage('msg-1', 'assistant response')]],
+      overrides: {
+        replyPermission: vi.fn(async () => {
+          replied.resolve()
+          return { attempts: 1, confirmedBy: 'response' as const }
+        }),
       },
-      subscribe: async () => ({
-        stream: (async function* () {
-          const permission = {
-            type: 'permission.asked',
-            properties: {
-              id: 'per-1',
-              sessionID: 'ses-1',
-              permission: 'external_directory',
-              patterns: ['/tmp/test/*'],
-            },
-          }
-          yield permission
-          yield permission
-          yield { type: 'session.idle', properties: { sessionID: 'ses-1' } }
-        })(),
-      }),
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
 
     await expect(adapter.promptSession(
       'ses-1',
       [{ type: 'text', content: 'Prompt body' }],
       undefined,
-      {
-        permission: SILENT_DEFAULT_PERMISSIONS,
-        autoApprovePermissions: true,
-      },
+      { permission: SILENT_DEFAULT_PERMISSIONS, autoApprovePermissions: true },
     )).resolves.toBe('assistant response')
 
-    expect(permissionReplies).toHaveLength(1)
-    expect(permissionReplies[0]?.[0]).toMatchObject({
-      requestID: 'per-1',
-      directory: '/tmp/project',
-      reply: 'once',
-    })
+    expect(transport.replyPermission).toHaveBeenCalledExactlyOnceWith('ses-1', 'per-1', 'once', undefined)
   })
 
   it('aborts immediately when an unexpected permission cannot be auto-approved', async () => {
-    const abortCalls: unknown[][] = []
-    const fakeClient = createFakeSdkClient({
-      prompt: async (...args: unknown[]) => {
-        const options = args[1] as { signal?: AbortSignal } | undefined
-        return await new Promise((_, reject) => {
-          options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
-        })
-      },
-      permissionReply: async () => {
-        throw new Error('permission endpoint unavailable')
-      },
-      abort: async (...args: unknown[]) => {
-        abortCalls.push(args)
-        return { data: true }
-      },
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'permission.asked',
-            properties: {
-              id: 'per-1',
-              sessionID: 'ses-1',
-              permission: 'external_directory',
-              patterns: ['/tmp/test/*'],
-            },
-          }
-        })(),
-      }),
+    const { adapter, transport } = turnAdapter({
+      events: [unexpectedPermission],
+      finishAfter: createDeferred<void>().promise,
+      overrides: { replyPermission: vi.fn(async () => { throw new Error('permission endpoint unavailable') }) },
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
 
     await expect(adapter.promptSession(
       'ses-1',
       [{ type: 'text', content: 'Prompt body' }],
       undefined,
-      {
-        permission: SILENT_DEFAULT_PERMISSIONS,
-        autoApprovePermissions: true,
-      },
+      { permission: SILENT_DEFAULT_PERMISSIONS, autoApprovePermissions: true },
     )).rejects.toThrow(
       'Failed to auto-approve OpenCode permission external_directory: permission endpoint unavailable',
     )
-    expect(abortCalls).toHaveLength(1)
-    expect(abortCalls[0]?.[0]).toMatchObject({ sessionID: 'ses-1' })
+    expect(transport.interruptSession).toHaveBeenCalledExactlyOnceWith('ses-1')
   })
 
-  it('passes bounded caller signals to create, list, session get, and messages SDK calls', async () => {
-    const capturedSignals: AbortSignal[] = []
-    const captureSignal = (args: unknown[]) => {
-      const options = args[1] as { signal?: AbortSignal } | undefined
-      expect(options?.signal).toBeDefined()
-      capturedSignals.push(options!.signal!)
-    }
-    const fakeClient = createFakeSdkClient({
-      create: async (...args: unknown[]) => {
-        captureSignal(args)
-        return { data: { id: 'ses-1', directory: '/tmp/project' } }
-      },
-      list: async (...args: unknown[]) => {
-        captureSignal(args)
-        return { data: [{ id: 'ses-1', directory: '/tmp/project' }] }
-      },
-      get: async (...args: unknown[]) => {
-        captureSignal(args)
-        return { data: { id: 'ses-1', directory: '/tmp/project' } }
-      },
-      messages: async (...args: unknown[]) => {
-        captureSignal(args)
-        return { data: [] }
-      },
+  it('passes caller signals through create, list, session get, and messages requests', async () => {
+    const signals: AbortSignal[] = []
+    const adapter = wireAdapter(async (input, init) => {
+      signals.push(init!.signal!)
+      const session = { id: 'ses-1', location: { directory: '/tmp/project' } }
+      if (init?.method === 'POST' || new URL(String(input)).pathname.endsWith('/ses-1')) {
+        return Response.json({ data: session })
+      }
+      return Response.json({ data: [], cursor: {} })
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
     const controller = new AbortController()
 
     await adapter.createSession('/tmp/project', controller.signal)
     await adapter.listSessions(controller.signal)
+    await adapter.getSession('ses-1', controller.signal)
     await adapter.getSessionMessages('ses-2', controller.signal)
 
-    expect(capturedSignals).toHaveLength(4)
-    expect(capturedSignals.every(signal => signal.aborted === false)).toBe(true)
+    expect(signals).toHaveLength(4)
+    expect(signals.every(signal => signal.aborted === false)).toBe(true)
     controller.abort()
-    expect(capturedSignals.every(signal => signal.aborted)).toBe(true)
+    expect(signals.every(signal => signal.aborted)).toBe(true)
   })
 
-  it('gets the exact session through the SDK v2 flat parameter contract', async () => {
-    const get = vi.fn(async (..._args: unknown[]) => ({
-      data: { id: 'ses-exact', directory: '/tmp/project' },
-    }))
-    const fakeClient = createFakeSdkClient({ get })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    await expect(adapter.getSession('ses-exact')).resolves.toMatchObject({
-      id: 'ses-exact',
-      directory: '/tmp/project',
+  it('answers each question in the session that asked it, ignoring the caller project path', async () => {
+    const { adapter, transport } = turnAdapter({
+      overrides: {
+        listPendingQuestions: vi.fn(async (_projectPath?: string, sessionId?: string) => [{
+          id: `question-${sessionId}`,
+          sessionID: sessionId!,
+          questions: [{ question: 'Continue?', header: 'Confirm', options: [] }],
+        }]),
+      },
     })
-    expect(get).toHaveBeenCalledOnce()
-    expect(get.mock.calls[0]?.[0]).toEqual({ sessionID: 'ses-exact' })
+
+    await adapter.listPendingQuestions(undefined, undefined, 'ses-1')
+    await adapter.listPendingQuestions(undefined, undefined, 'ses-2')
+    await adapter.replyQuestion('question-ses-1', [['yes']], '/tmp/attacker-controlled')
+    await adapter.rejectQuestion('question-ses-2', '/tmp/attacker-controlled')
+
+    expect(transport.replyQuestion).toHaveBeenCalledExactlyOnceWith('ses-1', 'question-ses-1', [['yes']], undefined)
+    expect(transport.rejectQuestion).toHaveBeenCalledExactlyOnceWith('ses-2', 'question-ses-2', undefined)
   })
 
-  it('returns a missing session only for a confirmed SDK 404 response', async () => {
-    const missingClient = createFakeSdkClient({
-      get: async () => ({
-        error: { name: 'NotFoundError', message: 'Session not found' },
-        response: { status: 404 },
-      }),
-    })
-    const unavailableClient = createFakeSdkClient({
-      get: async () => ({
-        error: { name: 'InternalServerError', message: 'OpenCode unavailable' },
-        response: { status: 500 },
-      }),
-    })
+  it('refuses to answer a question whose session it does not know', async () => {
+    const { adapter, transport } = turnAdapter()
 
-    const missingAdapter = new OpenCodeSDKAdapter('http://localhost:4096', missingClient as unknown as OpenCodeSDKClient)
-    const unavailableAdapter = new OpenCodeSDKAdapter('http://localhost:4096', unavailableClient as unknown as OpenCodeSDKClient)
-
-    await expect(missingAdapter.getSession('ses-missing')).resolves.toBeNull()
-    await expect(unavailableAdapter.getSession('ses-preserve')).rejects.toThrow(
-      'OpenCode session lookup failed with HTTP 500',
-    )
-  })
-
-  it('uses each session worktree for question list, reply, and reject operations', async () => {
-    const questionListCalls: unknown[][] = []
-    const questionReplyCalls: unknown[][] = []
-    const questionRejectCalls: unknown[][] = []
-    let createCount = 0
-    const fakeClient = createFakeSdkClient({
-      create: async () => {
-        createCount += 1
-        return { data: { id: `ses-${createCount}`, directory: `/tmp/worktree-${createCount}` } }
-      },
-      questionList: async (...args: unknown[]) => {
-        questionListCalls.push(args)
-        const directory = (args[0] as { directory?: string } | undefined)?.directory
-        const sessionID = directory === '/tmp/worktree-1' ? 'ses-1' : 'ses-2'
-        return {
-          data: [{
-            id: sessionID === 'ses-1' ? 'question-1' : 'question-2',
-            sessionID,
-            questions: [{ question: 'Continue?', header: 'Confirm', options: [] }],
-          }],
-        }
-      },
-      questionReply: async (...args: unknown[]) => {
-        questionReplyCalls.push(args)
-        return { data: true }
-      },
-      questionReject: async (...args: unknown[]) => {
-        questionRejectCalls.push(args)
-        return { data: true }
-      },
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-    const first = await adapter.createSession('/tmp/project-a')
-    const second = await adapter.createSession('/tmp/project-b')
-
-    await adapter.listPendingQuestions(undefined, undefined, first.id)
-    await adapter.listPendingQuestions(undefined, undefined, second.id)
-    await adapter.replyQuestion('question-1', [['yes']], '/tmp/attacker-controlled', undefined, first.id)
-    await adapter.rejectQuestion('question-2', '/tmp/attacker-controlled', undefined, second.id)
-
-    expect(questionListCalls.map((args) => args[0])).toEqual([
-      { directory: '/tmp/worktree-1' },
-      { directory: '/tmp/worktree-2' },
-    ])
-    expect(questionReplyCalls[0]?.[0]).toMatchObject({
-      requestID: 'question-1',
-      directory: '/tmp/worktree-1',
-    })
-    expect(questionRejectCalls[0]?.[0]).toMatchObject({
-      requestID: 'question-2',
-      directory: '/tmp/worktree-2',
-    })
-  })
-
-  it('requires a trusted session directory before answering a question', async () => {
-    const questionReply = vi.fn(async () => ({ data: true }))
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { id: 'ses-no-directory' } }),
-      questionReply,
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    await expect(adapter.replyQuestion(
-      'question-1',
-      [['yes']],
-      '/tmp/attacker-controlled',
-      undefined,
-      'ses-no-directory',
-    )).rejects.toThrow('no trusted worktree directory')
-    expect(questionReply).not.toHaveBeenCalled()
+    await expect(adapter.replyQuestion('question-1', [['yes']], '/tmp/attacker-controlled'))
+      .rejects.toThrow('no trusted session owner')
+    await expect(adapter.rejectQuestion('question-1')).rejects.toThrow('no trusted session owner')
+    expect(transport.replyQuestion).not.toHaveBeenCalled()
+    expect(transport.rejectQuestion).not.toHaveBeenCalled()
   })
 
   it('reports only confirmed aborts and retries an unconfirmed one', async () => {
-    const abortCalls: unknown[][] = []
-    let abortCount = 0
-    const fakeClient = createFakeSdkClient({
-      abort: async (...args: unknown[]) => {
-        abortCalls.push(args)
-        abortCount += 1
-        return { data: abortCount > 1 }
-      },
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-    await adapter.createSession('/tmp/project')
+    const interruptSession = vi.fn<OpenCodeTransport['interruptSession']>()
+      .mockRejectedValueOnce(new Error('OpenCode unavailable'))
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true)
+    const { adapter } = turnAdapter({ overrides: { interruptSession } })
 
+    await expect(adapter.abortSession('ses-1')).resolves.toBe(false)
     await expect(adapter.abortSession('ses-1')).resolves.toBe(false)
     await expect(adapter.abortSession('ses-1')).resolves.toBe(true)
     await expect(adapter.abortSession('ses-1')).resolves.toBe(true)
 
-    // Confirmation is per remote operation. A later abort must still reach
-    // OpenCode because the same session id may have been prompted again.
-    expect(abortCalls).toHaveLength(3)
-    expect(abortCalls[0]?.[0]).toMatchObject({ sessionID: 'ses-1', directory: '/tmp/project' })
+    // Confirmation is per remote operation: the same session may have been prompted again.
+    expect(interruptSession).toHaveBeenCalledTimes(4)
   })
 
   it('treats an exact remote 404 as an already-stopped session', async () => {
-    const abort = vi.fn(async () => ({
-      error: { name: 'NotFoundError', message: 'Session not found' },
-      response: { status: 404 },
-    }))
-    const get = vi.fn(async () => ({
-      error: { name: 'NotFoundError', message: 'Session not found' },
-      response: { status: 404 },
-    }))
-    const fakeClient = createFakeSdkClient({ abort, get })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    await expect(adapter.abortSession('ses-gone')).resolves.toBe(true)
-    expect(get).toHaveBeenCalledOnce()
-    expect(abort).not.toHaveBeenCalled()
-  })
-
-  it('keeps an unconfirmed session lookup as a failed stop', async () => {
-    const abort = vi.fn(async () => ({ data: true }))
-    const get = vi.fn(async () => ({
-      error: { name: 'InternalServerError', message: 'OpenCode unavailable' },
-      response: { status: 500 },
-    }))
-    const fakeClient = createFakeSdkClient({ abort, get })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    await expect(adapter.abortSession('ses-unknown')).resolves.toBe(false)
-    expect(abort).not.toHaveBeenCalled()
-  })
-
-  it('does not treat a message-only 404 lookup failure as a confirmed stop', async () => {
-    const abort = vi.fn(async () => ({ data: true }))
-    const get = vi.fn(async () => ({
-      error: { name: 'TransportError', message: 'request failed with status 404' },
-    }))
-    const fakeClient = createFakeSdkClient({ abort, get })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    await expect(adapter.abortSession('ses-ambiguous')).resolves.toBe(false)
-    expect(abort).not.toHaveBeenCalled()
-  })
-
-  it('rechecks a session after a new prompt follows a confirmed abort', async () => {
-    const abortCalls: unknown[][] = []
-    let promptCalls = 0
-    const fakeClient = createFakeSdkClient({
-      abort: async (...args: unknown[]) => {
-        abortCalls.push(args)
-        return { data: true }
-      },
-      prompt: async (...args: unknown[]) => {
-        promptCalls += 1
-        expect(promptCalls).toBe(1)
-        const signal = (args[1] as { signal?: AbortSignal } | undefined)?.signal
-        return await new Promise<never>((_, reject) => {
-          const abort = () => {
-            const error = new DOMException('The operation was aborted', 'AbortError')
-            reject(error)
-          }
-          if (signal?.aborted) {
-            abort()
-            return
-          }
-          signal?.addEventListener('abort', abort, { once: true })
-        })
-      },
-      subscribe: async (...args: unknown[]) => {
-        const signal = (args[0] as { signal?: AbortSignal } | undefined)?.signal
-        return {
-          stream: (async function* () {
-            await new Promise<void>((resolve) => {
-              if (signal?.aborted) {
-                resolve()
-                return
-              }
-              signal?.addEventListener('abort', () => resolve(), { once: true })
-            })
-            yield* []
-          })(),
-        }
+    const { adapter, transport } = turnAdapter({
+      overrides: {
+        getSession: vi.fn(async () => null),
+        interruptSession: vi.fn(async () => { throw new V2OpenCodeHttpError(404, { _tag: 'SessionNotFoundError' }) }),
       },
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-    await adapter.createSession('/tmp/project')
 
-    await expect(adapter.abortSession('ses-1')).resolves.toBe(true)
-    const controller = new AbortController()
-    const prompt = adapter.promptSession('ses-1', [{ type: 'text', content: 'Recovery note' }], controller.signal)
-    await vi.waitFor(() => expect(promptCalls).toBe(1))
-    controller.abort()
-    await expect(prompt).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(adapter.abortSession('ses-gone', { retire: true })).resolves.toBe(true)
+    await expect(adapter.abortSession('ses-gone')).resolves.toBe(true)
+    expect(transport.retireSession).not.toHaveBeenCalled()
+  })
 
-    // A previous confirmed stop must not be reused after the session has been
-    // prompted again: the second call is the only proof for the new remote
-    // work, even though it has the same session id.
-    await expect(adapter.abortSession('ses-1')).resolves.toBe(true)
-    expect(abortCalls).toHaveLength(2)
+  it('does not treat an unconfirmed failure as a stopped session', async () => {
+    const getSession = vi.fn<OpenCodeTransport['getSession']>()
+      .mockRejectedValueOnce(new Error('OpenCode unavailable'))
+      .mockResolvedValue({ id: 'ses-1' })
+    const interruptSession = vi.fn<OpenCodeTransport['interruptSession']>()
+      .mockRejectedValueOnce(new Error('request failed with status 404'))
+      .mockRejectedValueOnce(new V2OpenCodeHttpError(404, undefined, 'opencode_server', { cause: new Error('connection reset') }))
+    const { adapter, transport } = turnAdapter({ overrides: { getSession, interruptSession } })
+
+    await expect(adapter.abortSession('ses-1')).resolves.toBe(false)
+    await expect(adapter.abortSession('ses-1')).resolves.toBe(false)
+    // Retiring needs the worktree: neither a failed lookup nor a session without one confirms anything.
+    await expect(adapter.abortSession('ses-1', { retire: true })).rejects.toThrow('OpenCode unavailable')
+    await expect(adapter.abortSession('ses-1', { retire: true })).resolves.toBe(false)
+    expect(transport.retireSession).not.toHaveBeenCalled()
   })
 
   it('propagates cancellation before resolving a session directory', async () => {
-    const get = vi.fn(async () => ({ data: { id: 'ses-1', directory: '/tmp/project' } }))
-    const fakeClient = createFakeSdkClient({ get })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
+    const { adapter, transport } = turnAdapter()
     const controller = new AbortController()
     controller.abort()
 
-    await expect(adapter.getSessionMessages('ses-1', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
-    expect(get).not.toHaveBeenCalled()
+    await expect(adapter.subscribeToEvents('ses-1', controller.signal).next()).rejects.toMatchObject({ name: 'AbortError' })
+    expect(transport.getSession).not.toHaveBeenCalled()
   })
 
   it('dispatches prompt metadata before the prompt completes', async () => {
@@ -1783,7 +1554,7 @@ describe('runOpenCodePrompt', () => {
     ])
   })
 
-  it('retains upgrade guidance after execution-band session creation retries are exhausted', async () => {
+  it('reports rejected session permissions once execution creation retries are exhausted', async () => {
     vi.useFakeTimers()
     try {
       resetTestDb()
@@ -1791,33 +1562,22 @@ describe('runOpenCodePrompt', () => {
         title: 'Execution permission rejection',
       })
       patchTicket(ticket.id, { status: 'CODING' })
-      let createCalls = 0
-      const fakeClient = createFakeSdkClient({
-        create: async (...args: unknown[]) => {
-          createCalls += 1
-          expect(args[0]).toMatchObject({
-            directory: '/tmp/project',
-            permission: OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS,
-          })
-          throw new Error('400 Bad Request: unknown field "permission"')
-        },
-      })
-      const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
+      const createSession = vi.fn<OpenCodeTransport['createSession']>()
+        .mockRejectedValue(new Error('400 Bad Request: unknown field "permissions"'))
+      const { adapter } = turnAdapter({ overrides: { createSession } })
 
-      const runPromise = runOpenCodePrompt({
+      const rejected = expect(runOpenCodePrompt({
         adapter,
         projectPath: '/tmp/project',
         parts: [{ type: 'text', content: 'Prompt body' }],
-        sessionOwnership: {
-          ticketId: ticket.id,
-          phase: 'CODING',
-        },
-      })
-      const rejected = expect(runPromise).rejects.toThrow('Upgrade OpenCode, then restart LoopTroop (`looptroop restart`) or the OpenCode server it uses.')
+        sessionOwnership: { ticketId: ticket.id, phase: 'CODING' },
+      })).rejects.toThrow('Failed to create OpenCode session with requested permissions: 400 Bad Request')
 
       await vi.runAllTimersAsync()
       await rejected
-      expect(createCalls).toBe(4)
+      expect(createSession).toHaveBeenCalledTimes(4)
+      expect(createSession.mock.calls[3]?.slice(0, 2))
+        .toEqual(['/tmp/project', { permission: OPENCODE_EXECUTION_ALLOW_ALL_PERMISSIONS }])
     } finally {
       vi.useRealTimers()
     }
@@ -1921,10 +1681,9 @@ describe('runOpenCodePrompt', () => {
     expect(adapter.promptCalls[0]?.options?.permissionGuard).toBe(true)
     expect(adapter.promptCalls[0]?.options?.permission).toEqual(expect.arrayContaining([
       { permission: 'external_directory', pattern: '*', action: 'allow' },
-      { permission: 'doom_loop', pattern: '*', action: 'allow' },
       { permission: 'webfetch', pattern: '*', action: 'deny' },
       { permission: 'websearch', pattern: '*', action: 'deny' },
-      { permission: 'bash', pattern: '*', action: 'ask' },
+      { permission: 'shell', pattern: '*', action: 'ask' },
       { permission: 'edit', pattern: '*', action: 'ask' },
     ]))
     expect(adapter.promptCalls[0]?.options?.autoApprovePermissions).toBe(true)
@@ -1945,7 +1704,7 @@ describe('runOpenCodePrompt', () => {
     expect(adapter.promptCalls[0]?.options?.permission).toEqual(expect.arrayContaining([
       { permission: 'webfetch', pattern: '*', action: 'allow' },
       { permission: 'websearch', pattern: '*', action: 'allow' },
-      { permission: 'bash', pattern: '*', action: 'ask' },
+      { permission: 'shell', pattern: '*', action: 'ask' },
       { permission: 'edit', pattern: '*', action: 'ask' },
     ]))
   })
@@ -1999,188 +1758,14 @@ describe('runOpenCodePrompt', () => {
     expect(adapter.promptCalls[0]?.options?.permission).toEqual(SILENT_READ_ONLY_PERMISSIONS)
   })
 
-  it('returns snapshot content when stream done arrives before SDK prompt resolves', async () => {
-    const deferredPrompt = createDeferred<{ data?: { parts?: Array<{ type: string; text: string }> } }>()
-    let messageReads = 0
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => deferredPrompt.promise,
-      messages: async () => ({
-        data: messageReads++ === 0 ? [] : [
-          {
-            info: { id: 'msg-1', role: 'assistant', time: { created: Date.now() } },
-            parts: [
-              {
-                id: 'part-1',
-                type: 'text',
-                text: 'stream snapshot response',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                time: { end: Date.now() },
-              },
-            ],
-          },
-        ],
-      }),
+  it('does not fall back to older or streamed text when the latest assistant snapshot is empty', async () => {
+    const { adapter } = turnAdapter({
+      events: [{
+        type: 'text', sessionId: 'ses-1', messageId: 'msg-2', partId: 'part-2',
+        text: 'streamed draft', streaming: false, complete: true,
+      }],
+      replies: [[assistantMessage('msg-1', 'older assistant output'), assistantMessage('msg-2', '')]],
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const runPromise = runOpenCodePrompt({
-      adapter,
-      projectPath: '/tmp/project',
-      parts: [{ type: 'text', content: 'Prompt body' }],
-    })
-
-    // The stream reports done before the SDK prompt settles, so this resolves
-    // without the deferred below. A wall-clock race here would only measure how
-    // loaded the worker is; a regression hangs and fails on the test timeout.
-    const result = await runPromise
-    expect(result.response).toBe('stream snapshot response')
-
-    deferredPrompt.resolve({
-      data: {
-        parts: [
-          { type: 'text', text: 'late sdk response' },
-        ],
-      },
-    })
-  })
-
-  it('falls back to streamed text when the final snapshot text is empty', async () => {
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => ({
-        data: {
-          info: { id: 'msg-1' },
-          parts: [
-            { type: 'text', text: '' },
-          ],
-        },
-      }),
-      messages: async () => ({
-        data: [
-          {
-            info: { id: 'msg-1', role: 'assistant', time: { created: Date.now() } },
-            parts: [
-              {
-                id: 'part-1',
-                type: 'text',
-                text: '',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                time: { end: Date.now() },
-              },
-            ],
-          },
-        ],
-      }),
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'part-1',
-                type: 'text',
-                text: '<RELEVANT_FILES_RESULT>streamed artifact</RELEVANT_FILES_RESULT>',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                time: { end: Date.now() },
-              },
-            },
-          }
-          yield {
-            type: 'session.idle',
-            properties: { info: { id: 'ses-1' } },
-          }
-        })(),
-      }),
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const result = await runOpenCodePrompt({
-      adapter,
-      projectPath: '/tmp/project',
-      parts: [{ type: 'text', content: 'Prompt body' }],
-    })
-
-    expect(result.response).toBe('<RELEVANT_FILES_RESULT>streamed artifact</RELEVANT_FILES_RESULT>')
-  })
-
-  it('keeps streamed text when the final message read fails', async () => {
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => ({ data: { parts: [] } }),
-      messages: async () => {
-        throw new Error('session messages temporarily unavailable')
-      },
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'part-1',
-                type: 'text',
-                text: 'stream survived the snapshot failure',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                time: { end: Date.now() },
-              },
-            },
-          }
-          yield { type: 'session.idle', properties: { info: { id: 'ses-1' } } }
-        })(),
-      }),
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const result = await runOpenCodePrompt({
-      adapter,
-      projectPath: '/tmp/project',
-      parts: [{ type: 'text', content: 'Prompt body' }],
-    })
-
-    expect(result.response).toBe('stream survived the snapshot failure')
-  })
-
-  it('does not fall back to older assistant text when the latest assistant snapshot is empty', async () => {
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => ({
-        data: {
-          info: { id: 'msg-2' },
-          parts: [{ type: 'text', text: '' }],
-        },
-      }),
-      messages: async () => ({
-        data: [
-          {
-            info: { id: 'msg-1', role: 'assistant', time: { created: Date.now() - 10 } },
-            parts: [
-              {
-                id: 'part-1',
-                type: 'text',
-                text: 'older assistant output',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                time: { end: Date.now() - 10 },
-              },
-            ],
-          },
-          {
-            info: { id: 'msg-2', role: 'assistant', time: { created: Date.now() } },
-            parts: [
-              {
-                id: 'part-2',
-                type: 'text',
-                text: '',
-                sessionID: 'ses-1',
-                messageID: 'msg-2',
-                time: { end: Date.now() },
-              },
-            ],
-          },
-        ],
-      }),
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
 
     const result = await runOpenCodePrompt({
       adapter,
@@ -2197,74 +1782,40 @@ describe('runOpenCodePrompt', () => {
     })
   })
 
-  it('throws the streamed provider error when the SDK prompt response is empty', async () => {
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 20))
-        return { data: { parts: [] } }
-      },
-      messages: async () => ({ data: [] }),
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'session.error',
-            properties: {
-              sessionID: 'ses-1',
-              error: {
-                name: 'APIError',
-                data: {
-                  message: 'Your authentication token has been invalidated. Please try signing in again.',
-                  statusCode: 401,
-                  isRetryable: false,
-                  responseBody: JSON.stringify({
-                    error: {
-                      type: 'invalid_request_error',
-                      code: 'token_invalidated',
-                      message: 'Your authentication token has been invalidated. Please try signing in again.',
-                    },
-                  }),
-                },
-              },
-            },
-          }
-          yield { type: 'session.idle', properties: { info: { id: 'ses-1' } } }
-        })(),
-      }),
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
+  it('fails the prompt when the final message read fails', async () => {
+    const getSessionMessages = vi.fn<OpenCodeTransport['getSessionMessages']>()
+      .mockResolvedValueOnce([])
+      .mockRejectedValue(new Error('session messages temporarily unavailable'))
+    const { adapter, transport } = turnAdapter({ overrides: { getSessionMessages } })
 
     await expect(adapter.promptSession('ses-1', [{ type: 'text', content: 'Prompt body' }]))
-      .rejects
-      .toThrow(/Your authentication token has been invalidated.*HTTP 401/)
+      .rejects.toThrow('session messages temporarily unavailable')
+    expect(transport.dispatchPrompt).toHaveBeenCalledOnce()
+  })
+
+  it('throws the streamed provider error when the turn leaves no answer', async () => {
+    const error = {
+      type: 'provider.auth',
+      message: 'Your authentication token has been invalidated. Please try signing in again.',
+      status: 401,
+    }
+    const { adapter } = turnAdapter({
+      events: [{ type: 'session_error', sessionId: 'ses-1', error: error.message, details: error }],
+    })
+
+    await expect(adapter.promptSession('ses-1', [{ type: 'text', content: 'Prompt body' }]))
+      .rejects.toThrow(/Your authentication token has been invalidated.*HTTP 401/)
   })
 
   it('enriches generic streamed provider errors from matching OpenCode log entries', async () => {
     const logDir = mkdtempSync(join(tmpdir(), 'looptroop-opencode-stream-'))
     const previousLogDir = process.env.LOOPTROOP_OPENCODE_LOG_DIR
     process.env.LOOPTROOP_OPENCODE_LOG_DIR = logDir
-    writeFileSync(join(logDir, '2026-05-22T151603.log'), 'ERROR 2026-05-22T15:45:45 +166301ms service=llm providerID=kilo modelID=kilo-auto/free session.id=ses-generic small=false agent=build mode=primary error={"error":{"name":"AI_APICallError","url":"https://api.kilo.ai/api/gateway/chat/completions","requestBodyValues":{"model":"anthropic/claude-haiku-4.5","messages":[{"role":"user","content":"prompt must not leak"}]},"statusCode":402,"isRetryable":false,"responseBody":"{\\"error\\":{\\"title\\":\\"Low Credit Warning!\\",\\"message\\":\\"Add credits to continue, or switch to a free model\\"},\\"error_type\\":\\"usage_limit_exceeded\\"}"}}} stream error')
+    writeFileSync(join(logDir, '2026-05-22T151603.log'), 'timestamp=2026-05-22T15:45:45.000Z level=ERROR message="Failed to drain Session" cause="AI.Error.Quota: Low Credit Warning!: Add credits to continue, or switch to a free model" sessionID=ses-1')
     try {
-      const fakeClient = createFakeSdkClient({
-        create: async (...args: unknown[]) => ({ data: { id: 'ses-generic', directory: '/tmp/project', permission: (args[0] as { permission?: unknown }).permission } }),
-        prompt: async () => {
-          await new Promise<void>((resolve) => setTimeout(resolve, 20))
-          return { data: { parts: [] } }
-        },
-        messages: async () => ({ data: [] }),
-        subscribe: async () => ({
-          stream: (async function* () {
-            yield {
-              type: 'session.error',
-              properties: {
-                sessionID: 'ses-generic',
-                error: 'Provider returned error',
-              },
-            }
-            yield { type: 'session.idle', properties: { info: { id: 'ses-generic' } } }
-          })(),
-        }),
+      const { adapter } = turnAdapter({
+        events: [{ type: 'session_error', sessionId: 'ses-1', error: 'Provider returned error' }],
       })
-      const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
 
       await expect(runOpenCodePrompt({
         adapter,
@@ -2272,13 +1823,7 @@ describe('runOpenCodePrompt', () => {
         parts: [{ type: 'text', content: 'Prompt body' }],
       })).rejects.toMatchObject({
         message: expect.stringContaining('Low Credit Warning!: Add credits to continue, or switch to a free model'),
-        modelErrorDetails: expect.objectContaining({
-          statusCode: 402,
-          responseErrorType: 'usage_limit_exceeded',
-          responseErrorTitle: 'Low Credit Warning!',
-          responseErrorMessage: 'Add credits to continue, or switch to a free model',
-          requestModel: 'anthropic/claude-haiku-4.5',
-        }),
+        modelErrorDetails: expect.objectContaining({ name: 'AI.Error.Quota' }),
       })
     } finally {
       if (previousLogDir === undefined) {
@@ -2288,59 +1833,6 @@ describe('runOpenCodePrompt', () => {
       }
       removeTempDir(logDir)
     }
-  })
-
-  it('surfaces provider metadata from the latest assistant snapshot instead of reusing stale text', async () => {
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => ({
-        data: {
-          info: { id: 'msg-2' },
-          parts: [],
-        },
-      }),
-      messages: async () => ({
-        data: [
-          {
-            info: { id: 'msg-1', role: 'assistant', time: { created: Date.now() - 10 } },
-            parts: [
-              {
-                id: 'part-1',
-                type: 'text',
-                text: 'older assistant output',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                time: { end: Date.now() - 10 },
-              },
-            ],
-          },
-          {
-            info: {
-              id: 'msg-2',
-              role: 'assistant',
-              error: "Provider returned error: The last message cannot have role 'assistant'",
-              time: { created: Date.now() },
-            },
-            parts: [],
-          },
-        ],
-      }),
-    })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const result = await runOpenCodePrompt({
-      adapter,
-      projectPath: '/tmp/project',
-      parts: [{ type: 'text', content: 'Prompt body' }],
-    })
-
-    expect(result.response).toBe('')
-    expect(result.responseMeta).toMatchObject({
-      hasAssistantMessage: true,
-      latestAssistantMessageId: 'msg-2',
-      latestAssistantWasEmpty: true,
-      latestAssistantHasError: true,
-      latestAssistantError: "Provider returned error: The last message cannot have role 'assistant'",
-    })
   })
 
   it('discards parseable output when the session stream emitted a provider error and the caller opts in', async () => {
@@ -2411,135 +1903,51 @@ describe('runOpenCodePrompt', () => {
     })
   })
 
-  it('extracts structured provider error details from the latest assistant snapshot', async () => {
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => ({
-        data: {
-          info: { id: 'msg-2' },
-          parts: [],
-        },
-      }),
-      messages: async () => ({
-        data: [
-          {
-            info: {
-              id: 'msg-2',
-              role: 'assistant',
-              error: {
-                name: 'AI_APICallError',
-                statusCode: 402,
-                requestBodyValues: { model: 'gpt-5-nano' },
-                responseBody: JSON.stringify({
-                  error: {
-                    title: 'Low Credit Warning!',
-                    message: 'Add credits to continue, or switch to a free model',
-                  },
-                }),
-                data: {
-                  error: {
-                    type: 'ModelError',
-                    message: 'Add credits to continue, or switch to a free model',
-                  },
-                },
-              },
-              time: { created: Date.now() },
-            },
-            parts: [],
-          },
-        ],
-      }),
+  it('fails with the latest assistant error and its provider details instead of reusing older text', async () => {
+    const error = { type: 'provider.quota', message: 'Add credits to continue, or switch to a free model', status: 402 }
+    const { adapter } = turnAdapter({
+      replies: [[assistantMessage('msg-1', 'older assistant output'), assistantMessage('msg-2', '', { error })]],
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
 
-    const result = await runOpenCodePrompt({
+    await expect(runOpenCodePrompt({
       adapter,
       projectPath: '/tmp/project',
       parts: [{ type: 'text', content: 'Prompt body' }],
-    })
-
-    expect(result.responseMeta.latestAssistantErrorInfo).toMatchObject({
-      name: 'AI_APICallError',
-      statusCode: 402,
-      requestModel: 'gpt-5-nano',
-      responseErrorType: 'ModelError',
-      responseErrorMessage: 'Add credits to continue, or switch to a free model',
-      responseErrorTitle: 'Low Credit Warning!',
+    })).rejects.toMatchObject({
+      name: 'OpenCodeSessionError',
+      message: expect.stringContaining('Add credits to continue, or switch to a free model'),
+      details: expect.objectContaining({
+        statusCode: 402,
+        responseErrorType: 'provider.quota',
+        responseErrorMessage: 'Add credits to continue, or switch to a free model',
+      }),
     })
   })
 
-  it('waits for the terminal snapshot when the immediate SDK response echoes the prompt', async () => {
-    let messageReads = 0
-    let latestAssistantText = [
+  it('re-reads past a prompt echo after a dropped stream, without synthesizing a done event', async () => {
+    const echo = [
       'CRITICAL OUTPUT RULE:',
       'Return strict machine-readable output.',
       '',
       'CONTEXT REFRESH:',
       'Use the latest ticket context.',
     ].join('\n')
-
-    const fakeClient = {
-      session: {
-        create: async (input: { permission?: unknown }) => ({ data: { id: 'ses-1', directory: '/tmp/project', permission: input.permission } }),
-        update: async (input: { permission?: unknown }) => ({ data: { id: 'ses-1', directory: '/tmp/project', permission: input.permission } }),
-        prompt: async () => ({
-          data: {
-            info: { id: 'msg-echo' },
-            parts: [
-              { type: 'text', text: latestAssistantText },
-            ],
-          },
-        }),
-        messages: async () => ({
-          data: messageReads++ === 0 ? [] : [
-            {
-              info: { id: 'msg-final', role: 'assistant', time: { created: Date.now() } },
-              parts: [
-                {
-                  id: 'part-final',
-                  type: 'text',
-                  text: latestAssistantText,
-                  sessionID: 'ses-1',
-                  messageID: 'msg-final',
-                  time: { end: Date.now() },
-                },
-              ],
-            },
-          ],
-        }),
-        abort: async () => ({ data: true }),
-      },
-      global: {
-        event: async () => ({
-          stream: (async function* () {
-            await new Promise((resolve) => setTimeout(resolve, 20))
-            latestAssistantText = [
-              '<RELEVANT_FILES_RESULT>',
-              'file_count: 1',
-              'files:',
-              '  - path: src/app.ts',
-              '    rationale: Entry point.',
-              '    relevance: high',
-              '    likely_action: modify',
-              '</RELEVANT_FILES_RESULT>',
-            ].join('\n')
-            yield {
-              type: 'session.idle',
-              properties: { info: { id: 'ses-1' } },
-            }
-          })(),
-        }),
-      },
-    }
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const result = await runOpenCodePrompt({
-      adapter,
-      projectPath: '/tmp/project',
-      parts: [{ type: 'text', content: 'Prompt body' }],
+    const { adapter } = turnAdapter({
+      dropStream: true,
+      replies: [
+        [assistantMessage('msg-final', echo)],
+        [assistantMessage('msg-final', '<FINAL_RESULT>done</FINAL_RESULT>')],
+      ],
     })
+    const events: StreamEvent[] = []
 
-    expect(result.response).toContain('<RELEVANT_FILES_RESULT>')
-    expect(result.response).not.toContain('CRITICAL OUTPUT RULE:')
+    await expect(adapter.promptSession(
+      'ses-1',
+      [{ type: 'text', content: 'Prompt body' }],
+      undefined,
+      { onEvent: event => events.push(event) },
+    )).resolves.toBe('<FINAL_RESULT>done</FINAL_RESULT>')
+    expect(events.some(event => event.type === 'done')).toBe(false)
   })
 
   it('prefers the complete latest assistant message when the immediate response is only a strict prefix', async () => {
@@ -2593,53 +2001,11 @@ describe('runOpenCodePrompt', () => {
     expect(result.response).toBe('immediate provider response')
   })
 
-  it('keeps timeout behavior when done would arrive after the timeout window', async () => {
-    const fakeClient = createFakeSdkClient({
-      prompt: async () => new Promise<never>(() => {}),
-      messages: async () => ({
-        data: [
-          {
-            info: { id: 'msg-1', role: 'assistant', time: { created: Date.now() } },
-            parts: [
-              {
-                id: 'part-1',
-                type: 'text',
-                text: 'late stream response',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                time: { end: Date.now() },
-              },
-            ],
-          },
-        ],
-      }),
-      subscribe: async (...args: unknown[]) => {
-        const requestOptions = (
-          args[1] && typeof args[1] === 'object'
-            ? args[1] as { signal?: AbortSignal }
-            : undefined
-        )
-
-        return {
-          stream: (async function* () {
-          await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(resolve, 80)
-            requestOptions?.signal?.addEventListener('abort', () => {
-              clearTimeout(timer)
-              const abortError = new Error('Aborted')
-              abortError.name = 'AbortError'
-              reject(abortError)
-            }, { once: true })
-          })
-          yield {
-            type: 'session.idle',
-            properties: { info: { id: 'ses-1' } },
-          }
-          })(),
-        }
-      },
+  it('times out a prompt whose turn does not finish within the timeout window', async () => {
+    const { adapter } = turnAdapter({
+      finishAfter: createDeferred<void>().promise,
+      replies: [[assistantMessage('msg-1', 'late stream response')]],
     })
-    const adapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
 
     await expect(runOpenCodePrompt({
       adapter,
@@ -2708,497 +2074,17 @@ describe('runOpenCodePrompt', () => {
     }
   })
 
-  it('subscribeToEvents emits synthetic done after step-finish safety timeout', async () => {
-    // Test the safety timeout directly on the adapter level with a small value
-    let streamSignal: AbortSignal | undefined
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      subscribe: async (options: unknown) => {
-        streamSignal = (options as { signal?: AbortSignal }).signal
-        return {
-          stream: (async function* () {
-            yield {
-              type: 'message.part.updated',
-              properties: {
-                part: {
-                  id: 'part-step-1',
-                  type: 'step-finish',
-                  reason: 'stop',
-                  sessionID: 'ses-1',
-                  messageID: 'msg-1',
-                },
-              },
-            }
-            // Hang indefinitely — simulating missing session.idle
-            await new Promise<void>(() => {})
-          })(),
-        }
+  it('subscribeToEvents does not synthesize completion when a stream closes before a terminal event', async () => {
+    const { adapter } = turnAdapter({
+      overrides: {
+        subscribeToEvents: vi.fn(async () => ({ events: (async function* () { yield { cursor: 1 } })() })),
       },
     })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
 
     const events: StreamEvent[] = []
-    for await (const event of sdkAdapter.subscribeToEvents('ses-1', undefined, 50)) {
-      events.push(event)
-    }
+    for await (const event of adapter.subscribeToEvents('ses-1')) events.push(event)
 
-    // Should have: step-finish event + synthetic done from safety timeout
-    expect(events.some(e => e.type === 'step' && e.step === 'finish')).toBe(true)
-    expect(events[events.length - 1]?.type).toBe('done')
-    expect(streamSignal?.aborted).toBe(true)
-  })
-
-  it('subscribeToEvents does not synthesize completion when a stream closes before a terminal session event', async () => {
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'workspace.ready',
-            properties: {},
-          }
-        })(),
-      }),
-    })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const events: StreamEvent[] = []
-    for await (const event of sdkAdapter.subscribeToEvents('ses-1', undefined, 50)) {
-      events.push(event)
-    }
-
-    expect(events.some(e => e.type === 'done')).toBe(false)
-  })
-
-  it('subscribeToEvents reads OpenCode global events without using the legacy directory event stream', async () => {
-    let legacyEventSubscribeCalls = 0
-    let globalEventCalls = 0
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      eventSubscribe: async () => {
-        legacyEventSubscribeCalls += 1
-        throw new Error('legacy event stream should not be used')
-      },
-      globalEvent: async () => {
-        globalEventCalls += 1
-        return {
-          stream: (async function* () {
-            yield {
-              directory: '/tmp/project',
-              payload: {
-                type: 'message.updated',
-                properties: {
-                  info: { id: 'msg-1', sessionID: 'ses-1', role: 'assistant' },
-                },
-              },
-            }
-            yield {
-              directory: '/tmp/project',
-              payload: {
-                type: 'message.part.updated',
-                properties: {
-                  part: {
-                    id: 'part-text-1',
-                    type: 'text',
-                    text: 'live answer',
-                    sessionID: 'ses-1',
-                    messageID: 'msg-1',
-                    time: { end: Date.now() },
-                  },
-                },
-              },
-            }
-            yield {
-              directory: '/tmp/other-project',
-              payload: {
-                type: 'file.edited',
-                properties: { file: 'unrelated.ts' },
-              },
-            }
-            yield {
-              directory: '/tmp/project',
-              payload: {
-                type: 'file.edited',
-                properties: { file: 'same-directory-but-global.ts' },
-              },
-            }
-            yield {
-              directory: '/tmp/project',
-              payload: {
-                type: 'session.idle',
-                properties: { sessionID: 'ses-1' },
-              },
-            }
-          })(),
-        }
-      },
-    })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const events: StreamEvent[] = []
-    for await (const event of sdkAdapter.subscribeToEvents('ses-1')) {
-      events.push(event)
-    }
-
-    expect(legacyEventSubscribeCalls).toBe(0)
-    expect(globalEventCalls).toBe(1)
-    expect(events).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        type: 'text',
-        text: 'live answer',
-        complete: true,
-      }),
-      expect.objectContaining({ type: 'done' }),
-    ]))
-    expect(events.some((event) => event.type === 'file_edited' && event.file === 'unrelated.ts')).toBe(false)
-    expect(events.some((event) => event.type === 'file_edited' && event.file === 'same-directory-but-global.ts')).toBe(false)
-  })
-
-  it('subscribeToEvents filters user prompt parts from the OpenCode global event stream', async () => {
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      globalEvent: async () => ({
-        stream: (async function* () {
-          yield {
-            directory: '/tmp/project',
-            payload: {
-              type: 'message.updated',
-              properties: {
-                info: { id: 'msg-user', sessionID: 'ses-1', role: 'user' },
-              },
-            },
-          }
-          yield {
-            directory: '/tmp/project',
-            payload: {
-              type: 'message.part.updated',
-              properties: {
-                part: {
-                  id: 'part-user',
-                  type: 'text',
-                  text: 'Prompt body that should not appear as model output',
-                  sessionID: 'ses-1',
-                  messageID: 'msg-user',
-                  time: { end: Date.now() },
-                },
-              },
-            },
-          }
-          yield {
-            directory: '/tmp/project',
-            payload: {
-              type: 'message.updated',
-              properties: {
-                info: { id: 'msg-assistant', sessionID: 'ses-1', role: 'assistant' },
-              },
-            },
-          }
-          yield {
-            directory: '/tmp/project',
-            payload: {
-              type: 'message.part.updated',
-              properties: {
-                part: {
-                  id: 'part-assistant',
-                  type: 'text',
-                  text: 'Assistant answer',
-                  sessionID: 'ses-1',
-                  messageID: 'msg-assistant',
-                  time: { end: Date.now() },
-                },
-              },
-            },
-          }
-          yield {
-            directory: '/tmp/project',
-            payload: {
-              type: 'session.idle',
-              properties: { sessionID: 'ses-1' },
-            },
-          }
-        })(),
-      }),
-    })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const events: StreamEvent[] = []
-    for await (const event of sdkAdapter.subscribeToEvents('ses-1')) {
-      events.push(event)
-    }
-
-    const textEvents = events.filter((event): event is Extract<StreamEvent, { type: 'text' }> => event.type === 'text')
-    expect(textEvents.map((event) => event.text)).toEqual(['Assistant answer'])
-  })
-
-  it('uses the final snapshot after early stream close without emitting synthetic done for prompt echoes', async () => {
-    let messageReads = 0
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      prompt: async () => ({
-        data: {
-          info: { id: 'msg-echo' },
-          parts: [
-            {
-              type: 'text',
-              text: [
-                'CRITICAL OUTPUT RULE:',
-                'Return strict machine-readable output.',
-                '',
-                'CONTEXT REFRESH:',
-                'Use the latest ticket context.',
-              ].join('\n'),
-            },
-          ],
-        },
-      }),
-      messages: async () => ({
-        data: messageReads++ === 0 ? [] : [
-          {
-            info: { id: 'msg-final', role: 'assistant', time: { created: Date.now() } },
-            parts: [
-              {
-                id: 'part-final',
-                type: 'text',
-                text: '<FINAL_RESULT>done</FINAL_RESULT>',
-                sessionID: 'ses-1',
-                messageID: 'msg-final',
-                time: { end: Date.now() },
-              },
-            ],
-          },
-        ],
-      }),
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'workspace.ready',
-            properties: {},
-          }
-        })(),
-      }),
-    })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-    const events: StreamEvent[] = []
-
-    const response = await sdkAdapter.promptSession(
-      'ses-1',
-      [{ type: 'text', content: 'Prompt body' }],
-      undefined,
-      { onEvent: event => events.push(event) },
-    )
-
-    expect(response).toBe('<FINAL_RESULT>done</FINAL_RESULT>')
-    expect(events.some(event => event.type === 'done')).toBe(false)
-  })
-
-  it('preserves OpenCode tool input, output, and error details in stream events', async () => {
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'part-tool-1',
-                type: 'tool',
-                callID: 'call-1',
-                tool: 'bash',
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-                state: {
-                  status: 'error',
-                  title: 'Run unit tests',
-                  input: {
-                    command: 'npm test',
-                  },
-                  output: 'stdout body',
-                  error: 'stderr body',
-                },
-              },
-            },
-          }
-          yield {
-            type: 'session.idle',
-            properties: { info: { id: 'ses-1' } },
-          }
-        })(),
-      }),
-    })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const events: StreamEvent[] = []
-    for await (const event of sdkAdapter.subscribeToEvents('ses-1')) {
-      events.push(event)
-    }
-
-    expect(events[0]).toMatchObject({
-      type: 'tool',
-      tool: 'bash',
-      status: 'error',
-      title: 'Run unit tests',
-      input: { command: 'npm test' },
-      output: 'stdout body',
-      error: 'stderr body',
-      complete: true,
-    })
-  })
-
-  it('normalizes OpenCode question events from the stream', async () => {
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'question.asked',
-            properties: {
-              id: 'question-1',
-              sessionID: 'ses-1',
-              questions: [{
-                header: 'Deploy?',
-                question: 'Should I deploy now?',
-                options: [{ label: 'Yes', description: 'Deploy now' }],
-                custom: true,
-              }],
-              tool: { messageID: 'msg-1', callID: 'call-1' },
-            },
-          }
-          yield {
-            type: 'question.replied',
-            properties: {
-              sessionID: 'ses-1',
-              requestID: 'question-1',
-              answers: [['Yes']],
-            },
-          }
-          yield {
-            type: 'question.rejected',
-            properties: {
-              sessionID: 'ses-1',
-              requestID: 'question-2',
-            },
-          }
-          yield { type: 'session.idle', properties: { sessionID: 'ses-1' } }
-        })(),
-      }),
-    })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const events: StreamEvent[] = []
-    for await (const event of sdkAdapter.subscribeToEvents('ses-1')) {
-      events.push(event)
-    }
-
-    expect(events.filter((event) => event.type === 'question')).toEqual([
-      {
-        type: 'question',
-        action: 'asked',
-        sessionId: 'ses-1',
-        requestId: 'question-1',
-        questions: [{
-          header: 'Deploy?',
-          question: 'Should I deploy now?',
-          options: [{ label: 'Yes', description: 'Deploy now' }],
-          custom: true,
-        }],
-        tool: { messageID: 'msg-1', callID: 'call-1' },
-      },
-      {
-        type: 'question',
-        action: 'replied',
-        sessionId: 'ses-1',
-        requestId: 'question-1',
-        answers: [['Yes']],
-      },
-      {
-        type: 'question',
-        action: 'rejected',
-        sessionId: 'ses-1',
-        requestId: 'question-2',
-      },
-    ])
-  })
-
-  it('normalizes approved compact part and operational events without large bodies', async () => {
-    const fakeClient = createFakeSdkClient({
-      get: async () => ({ data: { directory: '/tmp/project' } }),
-      subscribe: async () => ({
-        stream: (async function* () {
-          yield {
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'part-patch-1',
-                type: 'patch',
-                hash: 'abcdef1234567890',
-                files: ['src/a.ts', 'src/b.ts'],
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-              },
-            },
-          }
-          yield {
-            type: 'message.part.updated',
-            properties: {
-              part: {
-                id: 'part-retry-1',
-                type: 'retry',
-                attempt: 2,
-                error: { data: { message: 'rate limited' } },
-                sessionID: 'ses-1',
-                messageID: 'msg-1',
-              },
-            },
-          }
-          yield {
-            payload: {
-              type: 'file.edited',
-              properties: { file: 'src/a.ts', sessionID: 'ses-1' },
-            },
-            directory: '/tmp/project',
-          }
-          yield {
-            type: 'command.executed',
-            properties: {
-              sessionID: 'ses-1',
-              name: 'test',
-              arguments: 'npm test',
-              messageID: 'msg-1',
-            },
-          }
-          yield { type: 'session.idle', properties: { sessionID: 'ses-1' } }
-        })(),
-      }),
-    })
-    const sdkAdapter = new OpenCodeSDKAdapter('http://localhost:4096', fakeClient as unknown as OpenCodeSDKClient)
-
-    const events: StreamEvent[] = []
-    for await (const event of sdkAdapter.subscribeToEvents('ses-1')) {
-      events.push(event)
-    }
-
-    expect(events).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        type: 'part_summary',
-        partType: 'patch',
-        summary: expect.stringContaining('2 files'),
-      }),
-      expect.objectContaining({
-        type: 'part_summary',
-        partType: 'retry',
-        severity: 'error',
-        summary: expect.stringContaining('rate limited'),
-      }),
-      expect.objectContaining({
-        type: 'file_edited',
-        file: 'src/a.ts',
-      }),
-      expect.objectContaining({
-        type: 'debug_event',
-        eventName: 'command.executed',
-        summary: expect.stringContaining('npm test'),
-      }),
-    ]))
+    expect(events).toEqual([])
   })
 
   it('reports Timeout as an ERROR event, not as a CancelledError', async () => {

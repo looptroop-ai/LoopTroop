@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { OpenCodeSDKAdapter } from '../adapter'
+import { OpenCodeHttpAdapter } from '../adapter'
 import { getOpenCodeAdapter, resetOpenCodeAdapter, resetOpenCodeAdapterTransport } from '../factory'
 import { configureOpenCodeRuntime, resetOpenCodeRuntimeConfig } from '../runtimeConfig'
 import { invalidateOpenCodeConnection } from '../connection'
@@ -47,9 +47,8 @@ function assistantMessage(id: string, content: string): Message {
   }
 }
 
-function transport(protocol: 'v1' | 'v2', overrides: Partial<OpenCodeTransport> = {}): OpenCodeTransport {
+function transport(overrides: Partial<OpenCodeTransport> = {}): OpenCodeTransport {
   return {
-    protocol,
     createSession: vi.fn(),
     updateSession: vi.fn(async () => undefined),
     getSession: vi.fn(async () => ({ id: 'session-1', directory: '/worktree' })),
@@ -59,13 +58,14 @@ function transport(protocol: 'v1' | 'v2', overrides: Partial<OpenCodeTransport> 
     waitForIdle: vi.fn(async () => undefined),
     readSessionLog: vi.fn(async () => ({ events: [], cursor: 0, coverageComplete: true })),
     listPendingInboxes: vi.fn(async () => []),
-    dispatchPrompt: vi.fn(async () => ({ kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } })),
+    getPendingPermissions: vi.fn(async () => []),
+    dispatchPrompt: vi.fn(async () => ({ inboxID: 'inbox-own' })),
     listPendingQuestions: vi.fn(async () => []),
     replyQuestion: vi.fn(async () => undefined),
     rejectQuestion: vi.fn(async () => undefined),
-    replyPermission: vi.fn(async () => undefined),
+    replyPermission: vi.fn(async () => ({ attempts: 1, confirmedBy: 'response' as const })),
     interruptSession: vi.fn(async () => true),
-    checkHealth: vi.fn(async () => ({ available: true, protocol, models: [] })),
+    checkHealth: vi.fn(async () => ({ available: true })),
     ...overrides,
   } as unknown as OpenCodeTransport
 }
@@ -77,41 +77,20 @@ describe('OpenCode adapter transport refresh', () => {
     vi.restoreAllMocks()
   })
 
-  it.each([
-    { suffix: 'v2', info: { version: '2.1.0', pid: 42 }, expectedProtocol: 'v2' as const },
-    { suffix: 'v1', info: null, expectedProtocol: 'v1' as const },
-  ])('negotiates $expectedProtocol when no transport resolver is supplied', async ({ suffix, info, expectedProtocol }) => {
-    const baseUrl = `http://127.0.0.1:4096/adapter-negotiation-${suffix}`
+  it('verifies the server through /api/info when no transport resolver is supplied', async () => {
+    const baseUrl = 'http://127.0.0.1:4096/adapter-connection'
     const requestedPaths: string[] = []
-    const jsonResponse = (body: unknown) => new Response(JSON.stringify(body), {
-      headers: { 'content-type': 'application/json' },
-    })
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(input instanceof Request ? input.url : String(input))
       requestedPaths.push(url.pathname)
-      if (url.pathname.endsWith('/api/info')) {
-        return info ? jsonResponse(info) : new Response(null, { status: 404 })
-      }
-      if (url.pathname.endsWith('/global/health')) {
-        return jsonResponse({ version: '1.23.0', healthy: true })
-      }
-      if (url.pathname.endsWith('/api/session')) return jsonResponse({ data: [] })
+      if (url.pathname.endsWith('/api/info')) return Response.json({ version: '2.6.7', pid: 42 })
+      if (url.pathname.endsWith('/api/session')) return Response.json({ data: [], cursor: {} })
       throw new Error(`Unexpected ${url.pathname}`)
     })
 
     try {
-      const adapter = new OpenCodeSDKAdapter(baseUrl)
-      if (expectedProtocol === 'v2') {
-        await expect(adapter.listSessions()).resolves.toEqual([])
-        expect(requestedPaths).toContain('/adapter-negotiation-v2/api/session')
-      } else {
-        const resolved = await (adapter as unknown as {
-          getTransport(signal?: AbortSignal): Promise<OpenCodeTransport>
-        }).getTransport()
-        expect(resolved.protocol).toBe('v1')
-        expect(requestedPaths).toContain('/adapter-negotiation-v1/global/health')
-      }
-      expect(requestedPaths).toContain(`/adapter-negotiation-${suffix}/api/info`)
+      await expect(new OpenCodeHttpAdapter(baseUrl).listSessions()).resolves.toEqual([])
+      expect(requestedPaths).toEqual(['/adapter-connection/api/info', '/adapter-connection/api/session'])
     } finally {
       invalidateOpenCodeConnection(baseUrl)
     }
@@ -120,9 +99,9 @@ describe('OpenCode adapter transport refresh', () => {
   it('keeps the selected transport through a prompt, permission reply, and snapshot, then resolves again', async () => {
     const source = makeEventSource()
     let dispatched = false
-    const oldTransport = transport('v2', {
+    const oldTransport = transport({
       getSessionMessages: vi.fn(async () => dispatched ? [assistantMessage('new-answer', 'current answer')] : []),
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => ({
+      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, afterCursor) => ({
         events: source.events(signal),
         cursor: afterCursor,
         coverageComplete: true,
@@ -133,13 +112,13 @@ describe('OpenCode adapter transport refresh', () => {
         coverageComplete: after !== undefined,
       })),
     })
-    const restartedTransport = transport('v1')
+    const restartedTransport = transport()
     let resolutions = 0
     const resolver = vi.fn(async () => {
       resolutions += 1
       return resolutions === 1 ? oldTransport : restartedTransport
     })
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, resolver)
+    const adapter = new OpenCodeHttpAdapter('http://127.0.0.1:4096', resolver)
 
     vi.mocked(oldTransport.dispatchPrompt).mockImplementation(async () => {
       dispatched = true
@@ -151,7 +130,7 @@ describe('OpenCode adapter transport refresh', () => {
         { cursor: 4, event: { type: 'inbox_delivered', sessionId: 'session-1', inboxID: 'inbox-own' } },
         { cursor: 5, event: { type: 'execution_terminal', sessionId: 'session-1', outcome: 'succeeded' } },
       )
-      return { kind: 'accepted', receipt: { inboxID: 'inbox-own' } }
+      return { inboxID: 'inbox-own' }
     })
 
     await expect(adapter.promptSession(
@@ -161,7 +140,7 @@ describe('OpenCode adapter transport refresh', () => {
       { autoApprovePermissions: true },
     )).resolves.toBe('current answer')
 
-    expect(oldTransport.replyPermission).toHaveBeenCalledWith('session-1', 'permission-1', 'once', '/worktree', undefined)
+    expect(oldTransport.replyPermission).toHaveBeenCalledWith('session-1', 'permission-1', 'once', undefined)
     expect(oldTransport.getSessionMessages).toHaveBeenCalledTimes(3)
     expect(restartedTransport.getSessionMessages).not.toHaveBeenCalled()
     expect(resolutions).toBe(1)
@@ -174,12 +153,12 @@ describe('OpenCode adapter transport refresh', () => {
   it('does not let a stale initialization overwrite a transport reset', async () => {
     let resolveOld: ((value: OpenCodeTransport) => void) | undefined
     const oldInitialization = new Promise<OpenCodeTransport>(resolve => { resolveOld = resolve })
-    const oldTransport = transport('v2')
-    const freshTransport = transport('v1')
+    const oldTransport = transport()
+    const freshTransport = transport()
     const resolver = vi.fn()
       .mockImplementationOnce(() => oldInitialization)
       .mockResolvedValueOnce(freshTransport)
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, resolver)
+    const adapter = new OpenCodeHttpAdapter('http://127.0.0.1:4096', resolver)
 
     const oldRequest = adapter.listSessions()
     adapter.resetTransportForFutureOperations()
@@ -196,9 +175,9 @@ describe('OpenCode adapter transport refresh', () => {
   it('isolates shared initialization from each caller cancellation', async () => {
     let resolveInitialization: ((value: OpenCodeTransport) => void) | undefined
     const initialization = new Promise<OpenCodeTransport>(resolve => { resolveInitialization = resolve })
-    const resolvedTransport = transport('v2')
+    const resolvedTransport = transport()
     const resolver = vi.fn(() => initialization)
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, resolver)
+    const adapter = new OpenCodeHttpAdapter('http://127.0.0.1:4096', resolver)
     const cancelled = new AbortController()
 
     const cancelledRequest = adapter.listSessions(cancelled.signal)
@@ -216,7 +195,7 @@ describe('OpenCode adapter transport refresh', () => {
 
   it('refreshes the singleton transport without replacing the adapter instance', () => {
     configureOpenCodeRuntime({ opencodeBaseUrl: 'http://127.0.0.1:4096', opencodeMode: 'live' })
-    const adapter = getOpenCodeAdapter() as OpenCodeSDKAdapter
+    const adapter = getOpenCodeAdapter() as OpenCodeHttpAdapter
     const refresh = vi.spyOn(adapter, 'resetTransportForFutureOperations')
 
     resetOpenCodeAdapterTransport()

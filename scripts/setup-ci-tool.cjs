@@ -6,7 +6,7 @@ const { join } = require('node:path')
 // npm ci verifies the committed integrity hashes and creates the platform shims.
 // Only the native-binary copy normally performed by postinstall is needed here.
 const tool = process.argv[2]
-if (!['bun', 'pnpm', 'yarn', 'opencode-v1', 'opencode-v2'].includes(tool)) {
+if (!['bun', 'pnpm', 'yarn', 'opencode'].includes(tool)) {
   throw new Error(`Unknown CI tool: ${tool}`)
 }
 const root = join(__dirname, 'ci-tools', tool)
@@ -16,7 +16,7 @@ const packageRoot = join(root, 'node_modules', packageName)
 const installed = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
 if (installed.version !== manifest.dependencies[packageName]) throw new Error(`Unexpected ${packageName} version`)
 
-if (tool === 'bun' || tool.startsWith('opencode-')) {
+if (tool === 'bun' || tool === 'opencode') {
   const platform = process.platform === 'win32' ? 'windows' : process.platform
   const arch = tool === 'bun' && process.arch === 'arm64' ? 'aarch64' : process.arch
   // Prefer baseline x64 binaries when available. Bun 1.4 ships one x64 binary.

@@ -31,6 +31,8 @@ const SOURCES = {
    */
   node: 'https://nodejs.org/dist/index.json',
   npm: 'https://registry.npmjs.org/npm/latest',
+  /** OpenCode 2, the only one LoopTroop runs, is published as `@opencode/cli`. */
+  opencode: 'https://registry.npmjs.org/@opencode/cli/latest',
   /** `gh` publishes GitHub releases, so the newest one is the answer. */
   gh: 'https://api.github.com/repos/cli/cli/releases/latest',
   /**
@@ -70,7 +72,6 @@ function highestVersion(names: readonly unknown[], line?: number): string | null
 
 interface ToolCache {
   lastAttemptAt: string
-  opencodeSource?: string | null
   /** The major line `versions.node` describes. */
   nodeLine?: number
   versions?: Partial<LatestToolVersions>
@@ -95,11 +96,8 @@ function readCache(configDir?: string): ToolCache | null {
       const value = candidate.versions?.[name]
       if (typeof value === 'string' && value !== '') versions[name] = value
     }
-    const opencodeSource = typeof candidate.opencodeSource === 'string' || candidate.opencodeSource === null
-      ? candidate.opencodeSource
-      : undefined
     const nodeLine = Number.isSafeInteger(candidate.nodeLine) ? candidate.nodeLine : undefined
-    return { lastAttemptAt: candidate.lastAttemptAt, opencodeSource, nodeLine, versions }
+    return { lastAttemptAt: candidate.lastAttemptAt, nodeLine, versions }
   } catch {
     return null
   }
@@ -157,16 +155,8 @@ export interface LatestToolVersionOptions {
   configDir?: string
   fetchImpl?: typeof globalThis.fetch
   now?: () => number
-  opencodeVersion?: string
   /** The running Node's version, whose major line `node` is reported for. Injected by tests. */
   nodeVersion?: string
-}
-
-function opencodeSourceFor(version?: string): string | null {
-  const major = /^v?(\d+)\./.exec(version?.trim() ?? '')?.[1]
-  if (major === '1') return 'https://registry.npmjs.org/opencode-ai/latest'
-  if (major === '2') return 'https://registry.npmjs.org/@opencode/cli/latest'
-  return null
 }
 
 /** Never rejects, and never takes longer than one request timeout. */
@@ -177,35 +167,26 @@ export async function getLatestToolVersions(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const cached = readCache(options.configDir)
   const known: LatestToolVersions = { ...EMPTY, ...cached?.versions }
-  const opencodeSource = opencodeSourceFor(options.opencodeVersion)
   const nodeLine = Number((options.nodeVersion ?? process.versions.node).replace(/^v/, '').split('.')[0])
-  const cacheMatchesSource = cached?.opencodeSource === opencodeSource
-  if (!cacheMatchesSource) known.opencode = null
   // Another Node major since the last lookup: that answer was for another line.
   const cacheMatchesNodeLine = cached?.nodeLine === nodeLine
   if (!cacheMatchesNodeLine) known.node = null
 
-  const lastAttempt = cached && cacheMatchesSource && cacheMatchesNodeLine ? Date.parse(cached.lastAttemptAt) : Number.NaN
+  const lastAttempt = cached && cacheMatchesNodeLine ? Date.parse(cached.lastAttemptAt) : Number.NaN
   if (Number.isFinite(lastAttempt) && now - lastAttempt <= TOOL_CHECK_INTERVAL_MS) return known
 
-  const names = TOOL_NAMES.filter((name) => name !== 'opencode' || opencodeSource !== null)
   // In parallel: independent endpoints, and one being slow should not add its
   // timeout to the others.
-  const results = await Promise.all(names.map((name) => fetchVersion(
-    name,
-    name === 'opencode' ? opencodeSource! : SOURCES[name],
-    fetchImpl,
-    nodeLine,
-  )))
+  const results = await Promise.all(TOOL_NAMES.map((name) => fetchVersion(name, SOURCES[name], fetchImpl, nodeLine)))
 
   const versions: LatestToolVersions = { ...known }
-  names.forEach((name, index) => {
+  TOOL_NAMES.forEach((name, index) => {
     // A failed lookup keeps whatever was known before rather than blanking it:
     // an offline machine should still show the last answer it had.
     const fetched = results[index]
     if (fetched !== null && fetched !== undefined) versions[name] = fetched
   })
 
-  writeCache({ lastAttemptAt: new Date(now).toISOString(), opencodeSource, nodeLine, versions }, options.configDir)
+  writeCache({ lastAttemptAt: new Date(now).toISOString(), nodeLine, versions }, options.configDir)
   return versions
 }

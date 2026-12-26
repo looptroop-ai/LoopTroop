@@ -4,13 +4,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isProcessAlive, isProcessGroupAlive, killProcessTree } from '../cli/processControl'
 import { planProgramLaunch, resolveTrustedExecutable } from '../lib/executablePath'
 import { createOpenCodeServerEnvironment } from '../lib/childEnvironment'
-import { getOpenCodeServeLogArgs } from '../lib/opencodeServeLogArgs'
 import { findFreePort } from '../lib/portProbe'
 import { matchProcess, readProcessStartToken } from '../lib/processIdentity'
 import { captureProcessGroup, hasCapturedProcessGroupMember, refreshProcessGroup, terminateProcessTree, type ProcessGroupSnapshot } from '../lib/processTree'
 import { getErrorMessage } from '@shared/typeGuards'
-import { hasOpenCodePassword, withOpenCodePasswordAliases } from '../../shared/opencodeAuth'
-import { probeOpenCodeConnection, invalidateOpenCodeConnection, OpenCodeConnectionError } from './connection'
+import { getOpenCodePassword } from '../../shared/opencodeAuth'
+import { probeOpenCodeConnection, invalidateOpenCodeConnection, OpenCodeConnectionError, MINIMUM_OPENCODE_VERSION } from './connection'
 
 /** Attempts after a crash before the daemon stops trying and reports degraded. */
 export const MAX_RESTART_ATTEMPTS = 3
@@ -116,8 +115,8 @@ export class OpenCodeMissingError extends Error {
   constructor(baseUrl: string, refusal?: string) {
     super(refusal === undefined
       ? `OpenCode is not running at ${baseUrl}, and the \`opencode\` command was not found on PATH or in an OpenCode installation directory.\n`
-        + 'Install it from https://opencode.ai, or set LOOPTROOP_OPENCODE_BASE_URL to an OpenCode server that is '
-        + 'already running and OPENCODE_PASSWORD to its password.'
+        + 'Install OpenCode 2 with `npm install -g @opencode/cli` (more options: https://opencode.ai/docs), or set '
+        + 'LOOPTROOP_OPENCODE_BASE_URL to an OpenCode server that is already running and OPENCODE_PASSWORD to its password.'
       : `OpenCode is not running at ${baseUrl}: ${refusal}`)
     this.name = 'OpenCodeMissingError'
   }
@@ -309,7 +308,7 @@ export interface OpenCodeSupervisorOptions {
   /**
    * `baseUrl` is LoopTroop's default rather than an address the user set. A
    * server already answering there that LoopTroop cannot use — it rejects
-   * LoopTroop's password, or it is not OpenCode — is then left alone, and
+   * LoopTroop's password, or it is not a supported OpenCode — is then left alone, and
    * LoopTroop's own server starts on the next free port. OpenCode v2 makes up a
    * password for every `opencode serve` started by hand, and other tools built
    * on OpenCode take 4096 too, so the default port being held is ordinary.
@@ -506,8 +505,8 @@ export class OpenCodeSupervisor {
     const remedy = error.failureKind === 'authentication'
       ? 'Set OPENCODE_PASSWORD to that server\'s password, or remove LOOPTROOP_OPENCODE_BASE_URL '
         + '(or opencodeBaseUrl in config.json) so LoopTroop starts its own OpenCode.'
-      : 'Point LOOPTROOP_OPENCODE_BASE_URL (or opencodeBaseUrl in config.json) at an OpenCode server, '
-        + 'or remove it so LoopTroop starts its own OpenCode.'
+      : `Point LOOPTROOP_OPENCODE_BASE_URL (or opencodeBaseUrl in config.json) at an OpenCode ${MINIMUM_OPENCODE_VERSION} `
+        + 'or newer server, or remove it so LoopTroop starts its own OpenCode.'
     return new OpenCodeConnectionError(
       error.failureKind,
       `OpenCode at ${this.baseUrl} cannot be used: ${error.message} ${remedy}`,
@@ -600,17 +599,14 @@ export class OpenCodeSupervisor {
     // LoopTroop uses. On any other platform, and for a real `.exe`, it is a
     // direct spawn. The test seam answers for cmd.exe as well as for OpenCode.
     const seam = this.options.resolveProgram
-    const planLaunch = (args: string[]) => planProgramLaunch(program, args, seam === undefined ? {} : {
+    const logArgs = this.options.printLogs ? ['--print-logs', '--log-level', 'debug'] : []
+    const argv = ['serve', ...logArgs, '--hostname', bindHost, '--port', port]
+    const launch = planProgramLaunch(program, argv, seam === undefined ? {} : {
       resolveInterpreter: () => {
         const interpreter = seam('cmd.exe')
         return interpreter === null ? { reason: 'cmd.exe was not found.' } : { path: interpreter }
       },
     })
-    const logArgs = this.options.printLogs
-      ? getOpenCodeServeLogArgs('all', planLaunch(['serve', '--help']), childEnvironment)
-      : []
-    const argv = ['serve', ...logArgs, '--hostname', bindHost, '--port', port]
-    const launch = planLaunch(argv)
     if (launch.reason !== undefined) throw new OpenCodeMissingError(this.baseUrl, launch.reason)
     const child = spawnProcess(launch.file, launch.args, {
       stdio: ['ignore', 'inherit', 'inherit'],
@@ -716,12 +712,8 @@ export class OpenCodeSupervisor {
   }
 
   private ensureManagedAuthentication(): void {
-    withOpenCodePasswordAliases(process.env)
-    if (!hasOpenCodePassword(process.env)) {
-      const password = randomBytes(32).toString('base64url')
-      process.env.OPENCODE_PASSWORD = password
-      process.env.OPENCODE_SERVER_PASSWORD = password
-    }
+    // OpenCode reads OPENCODE_PASSWORD first, so this is the one LoopTroop sends too.
+    process.env.OPENCODE_PASSWORD = getOpenCodePassword(process.env) ?? randomBytes(32).toString('base64url')
   }
 
   /**

@@ -21,13 +21,12 @@ const WORKTREE_DIR = join(TEST_DIR, 'worktree')
 const CONFIG_PATH = join(WORKTREE_DIR, OPENCODE_CONFIG_FILENAME)
 const SIDECAR_PATH = join(TICKET_DIR, 'opencode-steps-restore.json')
 
-function apply(steps = 25, protocol: 'v1' | 'v2' = 'v1') {
+function apply(steps = 25) {
   const reported: string[] = []
   const outcome = applyOpencodeStepsConfig({
     ticketDir: TICKET_DIR,
     worktreePath: WORKTREE_DIR,
     steps,
-    protocol,
     report: (message) => { reported.push(message) },
   })
   return { outcome, reported }
@@ -90,11 +89,11 @@ describe('applyOpencodeStepsConfig', () => {
     expect(outcome.handle.created).toBe(true)
     expect(readConfig()).toEqual({
       $schema: 'https://opencode.ai/config.json',
-      agent: { build: { steps: 25 } },
+      agents: { build: { steps: 25 } },
     })
   })
 
-  it('writes v2 agents while preserving native, legacy, and unrelated config fields', () => {
+  it('writes into the agents map while preserving native, legacy, and unrelated config fields', () => {
     const original = {
       provider: { openrouter: { models: { legacy: { options: { keep: true } } } } },
       providers: { openrouter: { models: { native: { options: { keep: true } } } } },
@@ -104,7 +103,7 @@ describe('applyOpencodeStepsConfig', () => {
     const originalRaw = `${JSON.stringify(original)}\n`
     writeFileSync(CONFIG_PATH, originalRaw, 'utf8')
 
-    const { outcome } = apply(40, 'v2')
+    const { outcome } = apply(40)
 
     expect(outcome.applied).toBe(true)
     expect(readConfig()).toEqual({
@@ -117,7 +116,7 @@ describe('applyOpencodeStepsConfig', () => {
     expect(readFileSync(CONFIG_PATH, 'utf8')).toBe(originalRaw)
   })
 
-  it('merges v2 step caps into an existing legacy agent map when no native map exists', () => {
+  it('merges the step cap into an existing legacy agent map when no native map exists', () => {
     const original = {
       agent: {
         review: { model: 'openai/gpt-5.4' },
@@ -128,7 +127,7 @@ describe('applyOpencodeStepsConfig', () => {
     const originalRaw = `${JSON.stringify(original)}\n`
     writeFileSync(CONFIG_PATH, originalRaw, 'utf8')
 
-    const { outcome } = apply(40, 'v2')
+    const { outcome } = apply(40)
 
     expect(outcome.applied).toBe(true)
     expect(readConfig()).toEqual({
@@ -142,8 +141,8 @@ describe('applyOpencodeStepsConfig', () => {
     expect(readFileSync(CONFIG_PATH, 'utf8')).toBe(originalRaw)
   })
 
-  it('uses the v2 agents key for a new config and refuses malformed native agents', () => {
-    const { outcome: created } = apply(12, 'v2')
+  it('uses the agents key for a new config and refuses a malformed agents map', () => {
+    const { outcome: created } = apply(12)
     expect(created.applied).toBe(true)
     expect(readConfig()).toEqual({
       $schema: 'https://opencode.ai/config.json',
@@ -151,11 +150,25 @@ describe('applyOpencodeStepsConfig', () => {
     })
     if (created.applied) restore(created.handle)
 
-    writeFileSync(CONFIG_PATH, JSON.stringify({ agent: { build: { steps: 3 } }, agents: 'invalid' }), 'utf8')
-    const { outcome, reported } = apply(15, 'v2')
+    writeFileSync(CONFIG_PATH, JSON.stringify({ agents: 'invalid' }), 'utf8')
+    const { outcome, reported } = apply(15)
     expect(outcome.applied).toBe(false)
-    expect(readConfig()).toEqual({ agent: { build: { steps: 3 } }, agents: 'invalid' })
+    expect(readConfig()).toEqual({ agents: 'invalid' })
     expect(reported.join(' ')).toMatch(/"agents" section/)
+  })
+
+  it.each([
+    ['agent.build next to an agents map', 'agent', { agent: { build: { model: 'a' } }, agents: { review: {} } }],
+    ['agents.build next to agent.build', 'agents', { agent: { build: { model: 'a' } }, agents: { build: { model: 'b' } } }],
+    ['neither build, with both maps', 'agents', { agent: { plan: {} }, agents: { review: {} } }],
+    ['neither build, with only an agent map', 'agent', { agent: { plan: {} } }],
+  ] as const)('puts the cap under the key that already holds build: %s', (_label, key, original) => {
+    writeFileSync(CONFIG_PATH, JSON.stringify(original), 'utf8')
+
+    expect(apply(40).outcome.applied).toBe(true)
+
+    const section = (original as Record<string, { build?: object }>)[key]
+    expect(readConfig()).toEqual({ ...original, [key]: { ...section, build: { ...section?.build, steps: 40 } } })
   })
 
   /**
@@ -293,7 +306,7 @@ describe('applyOpencodeStepsConfig', () => {
     const { outcome } = apply()
 
     expect(outcome.applied).toBe(true)
-    expect(readConfig()).toEqual({ mcp: {}, agent: { build: { steps: 25 } } })
+    expect(readConfig()).toEqual({ mcp: {}, agents: { build: { steps: 25 } } })
   })
 
   it('clears a temp file an interrupted write left beside the config', () => {
@@ -613,7 +626,7 @@ describe('reapplyOpencodeStepsConfig', () => {
 
     reapplyOpencodeStepsConfig(outcome.handle)
 
-    expect(readConfig()).toEqual({ mcp: {}, agent: { build: { steps: 30 } } })
+    expect(readConfig()).toEqual({ mcp: {}, agents: { build: { steps: 30 } } })
     // Same bytes as the first application, so the record still describes the file.
     expect(restore(outcome.handle).result).toBe('restored')
     expect(readFileSync(CONFIG_PATH, 'utf8')).toBe(original)

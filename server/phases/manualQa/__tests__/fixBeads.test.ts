@@ -146,14 +146,11 @@ describe('Manual QA fix-bead generation contracts', () => {
     ['read', { path: 'src/store.ts' }],
     ['grep', { pattern: 'useStore' }],
     ['glob', { pattern: 'src/**/*.ts' }],
-    ['list', { path: 'src' }],
-    ['codesearch', { query: 'useStore' }],
-    ['lsp', { filePath: 'src/store.ts' }],
   ] as [string, Record<string, unknown>][])('accepts %s', (tool, input) => {
     expect(hasSuccessfulManualQaRepositoryToolCall(message('completed', tool, input))).toBe(true)
   })
 
-  it.each(['todowrite', 'todoread', 'task', 'webfetch', 'bash', 'question'])('rejects %s', (tool) => {
+  it.each(['todowrite', 'subagent', 'webfetch', 'shell', 'question'])('rejects %s', (tool) => {
     // A completed tool call of any kind used to satisfy the mandatory inspection.
     expect(hasSuccessfulManualQaRepositoryToolCall(message('completed', tool))).toBe(false)
   })

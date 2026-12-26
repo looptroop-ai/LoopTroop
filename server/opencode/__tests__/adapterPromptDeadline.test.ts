@@ -1,86 +1,65 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../lib/constants', async importOriginal => ({
   ...await importOriginal<typeof import('../../lib/constants')>(),
-  SDK_OPERATION_TIMEOUT_MS: 25,
+  OPENCODE_OPERATION_TIMEOUT_MS: 25,
 }))
 
-import { OpenCodeSDKAdapter } from '../adapter'
-import type { OpenCodeV1Client } from '../v1Transport'
+import { OpenCodeHttpAdapter } from '../adapter'
+import type { OpenCodeTransport, OpenCodeTransportEvent } from '../transport'
+import type { Message } from '../types'
 import { withProviderCatalogReload } from '../providerCatalogReload'
 
-function createClient(
-  promptDelayMs: number,
-  overrides: {
-    messageReadError?: Error
-    sessionUpdateError?: Error
-    streamEvents?: Array<{ type: string; properties?: Record<string, unknown> }>
-  } = {},
-): OpenCodeV1Client {
-  return {
-    session: {
-      get: vi.fn(async () => ({ data: { id: 'session-1', directory: '/worktree' } })),
-      messages: vi.fn(async () => {
-        if (overrides.messageReadError) throw overrides.messageReadError
-        return { data: [] }
-      }),
-      update: vi.fn(async (input: { permission?: unknown }) => {
-        if (overrides.sessionUpdateError) throw overrides.sessionUpdateError
-        return { data: { id: 'session-1', permission: input.permission } }
-      }),
-      prompt: vi.fn(async (_request, options) => await new Promise((resolve, reject) => {
-        const signal = options?.signal
-        const cleanup = () => signal?.removeEventListener('abort', onAbort)
-        const timer = setTimeout(() => {
-          cleanup()
-          resolve({
-            data: {
-              info: { id: 'assistant-1', sessionID: 'session-1', role: 'assistant' },
-              parts: [{ type: 'text', text: 'completed after the short API timeout' }],
-            },
-          })
-        }, promptDelayMs)
-        const onAbort = () => {
-          clearTimeout(timer)
-          cleanup()
-          reject(signal?.reason ?? new DOMException('The operation was aborted', 'AbortError'))
-        }
-        if (signal?.aborted) onAbort()
-        else signal?.addEventListener('abort', onAbort, { once: true })
-      })),
-    },
-    global: {
-      event: vi.fn(async options => ({
-        stream: (async function* () {
-          if (overrides.streamEvents) {
-            yield* overrides.streamEvents
-            return
-          }
-          const signal = options?.signal
-          if (!signal) return
-          await new Promise<void>(resolve => {
-            if (signal.aborted) resolve()
-            else signal.addEventListener('abort', resolve, { once: true })
-          })
-          yield { type: 'test.noop' }
-        })(),
-      })),
-    },
-  } as unknown as OpenCodeV1Client
+const answer: Message = { id: 'assistant-1', role: 'assistant', content: 'completed after the short API timeout' }
+
+/** A server that accepts the prompt at once and finishes the turn `generationMs` later. */
+function createAdapter(generationMs: number) {
+  let dispatched = false
+  let send!: () => void
+  const sent = new Promise<void>(resolve => { send = resolve })
+  const turn: OpenCodeTransportEvent[] = [
+    { type: 'inbox_enqueued', sessionId: 'session-1', inboxID: 'inbox-own' },
+    { type: 'execution_started', sessionId: 'session-1' },
+    { type: 'inbox_delivered', sessionId: 'session-1', inboxID: 'inbox-own' },
+    { type: 'execution_terminal', sessionId: 'session-1', outcome: 'succeeded' },
+  ]
+  const transport = {
+    getSession: vi.fn(async () => ({ id: 'session-1', directory: '/worktree' })),
+    getSessionMessages: vi.fn(async () => dispatched ? [answer] : []),
+    readSessionLog: vi.fn(async (_id: string, after?: number) => ({ events: [], cursor: after ?? 0, coverageComplete: after === undefined })),
+    subscribeToEvents: vi.fn(async (_id: string, _directory: string, signal: AbortSignal) => ({
+      cursor: 0,
+      coverageComplete: true,
+      events: (async function* () {
+        await sent
+        await delay(generationMs, undefined, { signal })
+        yield* turn.map((event, index) => ({ cursor: index + 1, event }))
+      })(),
+    })),
+    waitForIdle: vi.fn(async () => undefined),
+    listPendingInboxes: vi.fn(async () => []),
+    dispatchPrompt: vi.fn(async () => {
+      dispatched = true
+      send()
+      return { inboxID: 'inbox-own' }
+    }),
+  } as unknown as OpenCodeTransport
+  return { adapter: new OpenCodeHttpAdapter('http://127.0.0.1:4096', async () => transport), transport }
 }
 
 describe('OpenCode prompt deadlines', () => {
-  it('lets v1 generation outlast the short SDK operation timeout', async () => {
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', createClient(80))
+  it('lets generation outlast the short API operation timeout', async () => {
+    const { adapter } = createAdapter(80)
 
     await expect(adapter.promptSession('session-1', [{ type: 'text', content: 'slow generation' }]))
-      .resolves.toBe('completed after the short API timeout')
+      .resolves.toBe(answer.content)
   })
 
   it('still honors the caller-provided workflow deadline', async () => {
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', createClient(80))
+    const { adapter, transport } = createAdapter(5_000)
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 10)
+    const timer = setTimeout(() => controller.abort(), 20)
 
     try {
       await expect(adapter.promptSession(
@@ -88,73 +67,10 @@ describe('OpenCode prompt deadlines', () => {
         [{ type: 'text', content: 'cancel slow generation' }],
         controller.signal,
       )).rejects.toMatchObject({ name: 'AbortError' })
+      expect(transport.dispatchPrompt).toHaveBeenCalledOnce()
     } finally {
       clearTimeout(timer)
     }
-  })
-
-  it('continues a v1 prompt when the optional assistant baseline cannot be read', async () => {
-    const adapter = new OpenCodeSDKAdapter(
-      'http://127.0.0.1:4096',
-      createClient(1, { messageReadError: new Error('baseline read unavailable') }),
-    )
-
-    await expect(adapter.promptSession('session-1', [{ type: 'text', content: 'continue without baseline' }]))
-      .resolves.toBe('completed after the short API timeout')
-  })
-
-  it('drops removed streamed text parts before returning the latest message text', async () => {
-    const partUpdate = (id: string, messageID: string, text: string) => ({
-      type: 'message.part.updated',
-      properties: {
-        part: { id, sessionID: 'session-1', messageID, type: 'text', text },
-      },
-    })
-    const client = createClient(1000, {
-      messageReadError: new Error('snapshot baseline unavailable'),
-      streamEvents: [
-        partUpdate('old-part-a', 'old-message', 'stale '),
-        partUpdate('old-part-b', 'old-message', 'fragment'),
-        { type: 'message.part.removed', properties: { sessionID: 'session-1', partID: 'old-part-a' } },
-        { type: 'message.part.removed', properties: { sessionID: 'session-1', partID: 'old-part-b' } },
-        partUpdate('current-part', 'current-message', 'latest answer'),
-        { type: 'session.idle', properties: { sessionID: 'session-1' } },
-      ],
-    })
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', client)
-
-    await expect(adapter.promptSession('session-1', [{ type: 'text', content: 'get answer' }]))
-      .resolves.toBe('latest answer')
-  })
-
-  it('explains when the v1 server cannot apply session permissions', async () => {
-    const client = createClient(1, { sessionUpdateError: new Error('permission update rejected') })
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', client)
-
-    await expect(adapter.promptSession(
-      'session-1',
-      [{ type: 'text', content: 'apply permissions' }],
-      undefined,
-      { permission: [{ permission: 'bash', pattern: '*', action: 'allow' }] },
-    )).rejects.toThrow(/Failed to apply OpenCode session permissions: permission update rejected.*upgrade OpenCode/is)
-
-    expect(client.session.update).toHaveBeenCalledTimes(1)
-    expect(client.session.prompt).not.toHaveBeenCalled()
-  })
-
-  it('preserves cancellation from the v1 session permission update', async () => {
-    const abort = Object.assign(new Error('permission update aborted'), { name: 'AbortError' })
-    const client = createClient(1, { sessionUpdateError: abort })
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', client)
-
-    await expect(adapter.promptSession(
-      'session-1',
-      [{ type: 'text', content: 'cancel permission update' }],
-      undefined,
-      { permission: [{ permission: 'bash', pattern: '*', action: 'allow' }] },
-    )).rejects.toBe(abort)
-
-    expect(client.session.prompt).not.toHaveBeenCalled()
   })
 
   it('waits for an in-progress catalog reload while holding the same-session prompt lock', async () => {
@@ -168,10 +84,9 @@ describe('OpenCode prompt deadlines', () => {
     }, async () => undefined)
     await reloadStarted
 
-    const client = createClient(80)
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', client)
+    const { adapter, transport } = createAdapter(0)
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 250)
+    const timer = setTimeout(() => controller.abort(), 1_000)
     const prompt = adapter.promptSession(
       'session-1',
       [{ type: 'text', content: 'wait for catalog reload' }],
@@ -181,11 +96,11 @@ describe('OpenCode prompt deadlines', () => {
     try {
       await expect(adapter.promptSession('session-1', [{ type: 'text', content: 'duplicate' }]))
         .rejects.toThrow('already has a prompt in progress')
-      expect(client.session.prompt).not.toHaveBeenCalled()
+      expect(transport.dispatchPrompt).not.toHaveBeenCalled()
       finishReload?.()
       await expect(reload).resolves.toBeUndefined()
-      await expect(prompt).resolves.toBe('completed after the short API timeout')
-      expect(client.session.prompt).toHaveBeenCalledTimes(1)
+      await expect(prompt).resolves.toBe(answer.content)
+      expect(transport.dispatchPrompt).toHaveBeenCalledTimes(1)
     } finally {
       finishReload?.()
       clearTimeout(timer)
@@ -193,8 +108,7 @@ describe('OpenCode prompt deadlines', () => {
   })
 
   it('releases prompt and catalog leases when signal setup fails synchronously', async () => {
-    const client = createClient(1)
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', client)
+    const { adapter } = createAdapter(0)
 
     await expect(adapter.promptSession(
       'session-1',
@@ -206,6 +120,6 @@ describe('OpenCode prompt deadlines', () => {
     await expect(withProviderCatalogReload(async () => {}, async () => 'reloaded'))
       .resolves.toBe('reloaded')
     await expect(adapter.promptSession('session-1', [{ type: 'text', content: 'retry same session' }]))
-      .resolves.toBe('completed after the short API timeout')
+      .resolves.toBe(answer.content)
   })
 })

@@ -26,18 +26,16 @@ describe('resolveOpenCodePermissions', () => {
     const rules = assistantPermissions(directory)
     const rootRelativeEvidence = relative(parse(directory).root, resolve(directory, 'evidence')).replaceAll('\\', '/')
     const rootRelativeFile = `${rootRelativeEvidence}/manifest.json`
-    for (const tool of ['read', 'list']) {
-      expect(isPermissionDeniedByRules(rules, tool, ['evidence/tickets/ticket.json'])).toBe(false)
-      expect(isPermissionDeniedByRules(rules, tool, [`${directory.replaceAll('\\', '/')}/evidence/manifest.json`])).toBe(false)
-      expect(isPermissionDeniedByRules(rules, tool, [rootRelativeFile])).toBe(false)
-      expect(isPermissionDeniedByRules(rules, tool, [resolve('outside/private.txt')])).toBe(true)
-    }
+    expect(isPermissionDeniedByRules(rules, 'read', ['evidence/tickets/ticket.json'])).toBe(false)
+    expect(isPermissionDeniedByRules(rules, 'read', [`${directory.replaceAll('\\', '/')}/evidence/manifest.json`])).toBe(false)
+    expect(isPermissionDeniedByRules(rules, 'read', [rootRelativeFile])).toBe(false)
+    expect(isPermissionDeniedByRules(rules, 'read', [resolve('outside/private.txt')])).toBe(true)
     expect(isPermissionDeniedByRules(rules, 'glob', ['evidence/**/*.md'])).toBe(false)
     expect(isPermissionDeniedByRules(rules, 'glob', ['**/*.md'])).toBe(true)
     expect(isPermissionDeniedByRules(rules, 'glob', [`${rootRelativeEvidence}/**/*.md`])).toBe(false)
     expect(isPermissionDeniedByRules(rules, 'grep', ['frontend'])).toBe(true)
     expect(isPermissionDeniedByRules(rules, 'external_directory', [resolve('outside')])).toBe(true)
-    for (const tool of ['external_directory', 'bash', 'edit', 'task', 'question', 'webfetch']) {
+    for (const tool of ['external_directory', 'shell', 'edit', 'subagent', 'question', 'webfetch']) {
       expect(isPermissionDeniedByRules(rules, tool, ['*'])).toBe(true)
     }
   })
@@ -50,10 +48,8 @@ describe('resolveOpenCodePermissions', () => {
     const evidenceGlob = relative(worktree, resolve(directory, 'evidence/**/*.json')).replaceAll('\\', '/')
     const otherSessionFile = relative(worktree, resolve(worktree, '.config/looptroop/assistant/session-2/evidence/manifest.json')).replaceAll('\\', '/')
 
-    for (const permission of ['read', 'list']) {
-      expect(isPermissionDeniedByRules(rules, permission, [evidenceFile])).toBe(false)
-      expect(isPermissionDeniedByRules(rules, permission, [otherSessionFile])).toBe(true)
-    }
+    expect(isPermissionDeniedByRules(rules, 'read', [evidenceFile])).toBe(false)
+    expect(isPermissionDeniedByRules(rules, 'read', [otherSessionFile])).toBe(true)
     expect(isPermissionDeniedByRules(rules, 'glob', [evidenceGlob])).toBe(false)
     expect(isPermissionDeniedByRules(rules, 'glob', [evidenceGlob.replace('session-1', 'session-2')])).toBe(true)
   })
@@ -107,16 +103,13 @@ describe('resolveOpenCodePermissions', () => {
   })
 
   it('reports a policy override rather than the base table it overrides', () => {
-    // `doom_loop` and `external_directory` are allowed outright by the base
-    // allow-all table and then denied by the stricter policies. Reading the
-    // *first* matching rule returned the base allow, so auto-approval would have
-    // said yes to a tool the policy had turned off — the same hole `question`
-    // had, on the only two permissions where the tables actually collide.
-    for (const permission of ['doom_loop', 'external_directory']) {
-      expect(isPermissionDeniedByRules(SILENT_DISABLED_PERMISSIONS, permission)).toBe(true)
-      expect(isPermissionDeniedByRules(SILENT_READ_ONLY_PERMISSIONS, permission)).toBe(permission === 'doom_loop')
-      expect(isPermissionDeniedByRules(SILENT_DEFAULT_PERMISSIONS, permission)).toBe(false)
-    }
+    // `external_directory` is allowed outright by the base allow-all table and
+    // then denied by the disabled policy. Reading the *first* matching rule
+    // returned the base allow, so auto-approval would have said yes to a tool the
+    // policy had turned off — the same hole `question` had.
+    expect(isPermissionDeniedByRules(SILENT_DISABLED_PERMISSIONS, 'external_directory')).toBe(true)
+    expect(isPermissionDeniedByRules(SILENT_READ_ONLY_PERMISSIONS, 'external_directory')).toBe(false)
+    expect(isPermissionDeniedByRules(SILENT_DEFAULT_PERMISSIONS, 'external_directory')).toBe(false)
   })
 
   it('allows external file access while preserving each step\'s tool policy', () => {
@@ -124,7 +117,7 @@ describe('resolveOpenCodePermissions', () => {
       const rules = resolveOpenCodePermissions(policy)
       expect(isPermissionDeniedByRules(rules, 'external_directory', ['/outside/project'])).toBe(false)
       expect(isPermissionDeniedByRules(rules, 'read', ['/outside/project/settings.json'])).toBe(false)
-      for (const permission of ['edit', 'write', 'bash']) {
+      for (const permission of ['edit', 'shell']) {
         expect(isPermissionDeniedByRules(rules, permission, ['/outside/project/settings.json'])).toBe(policy === 'read_only')
       }
     }
@@ -141,45 +134,45 @@ describe('resolveOpenCodePermissions', () => {
       { permission: '*', pattern: '*', action: 'deny' },
     ]
     expect(isPermissionDeniedByRules(specificAllowLast, 'read')).toBe(false)
-    expect(isPermissionDeniedByRules(specificAllowLast, 'bash')).toBe(true)
+    expect(isPermissionDeniedByRules(specificAllowLast, 'shell')).toBe(true)
     expect(isPermissionDeniedByRules(wildcardDenyLast, 'read')).toBe(true)
-    expect(isPermissionDeniedByRules(undefined, 'bash')).toBe(false)
+    expect(isPermissionDeniedByRules(undefined, 'shell')).toBe(false)
     expect(isPermissionDeniedByRules(specificAllowLast, undefined)).toBe(false)
   })
 
   it('matches policy rules against the requested resources', () => {
     const rules: OpenCodePermissionRule[] = [
       { permission: '*', pattern: '*', action: 'allow' },
-      { permission: 'bash', pattern: 'git push *', action: 'deny' },
-      { permission: 'write', pattern: 'src/**', action: 'deny' },
+      { permission: 'shell', pattern: 'git push *', action: 'deny' },
+      { permission: 'edit', pattern: 'src/**', action: 'deny' },
     ]
-    expect(isPermissionDeniedByRules(rules, 'bash', ['git push origin main'])).toBe(true)
-    expect(isPermissionDeniedByRules(rules, 'bash', ['git push origin\nmain'])).toBe(true)
-    expect(isPermissionDeniedByRules(rules, 'bash', ['git status --short'])).toBe(false)
-    expect(isPermissionDeniedByRules(rules, 'write', ['/worktree/src/app.ts'], '/worktree')).toBe(true)
-    expect(isPermissionDeniedByRules(rules, 'write', ['/worktree/docs/app.ts'], '/worktree')).toBe(false)
+    expect(isPermissionDeniedByRules(rules, 'shell', ['git push origin main'])).toBe(true)
+    expect(isPermissionDeniedByRules(rules, 'shell', ['git push origin\nmain'])).toBe(true)
+    expect(isPermissionDeniedByRules(rules, 'shell', ['git status --short'])).toBe(false)
+    expect(isPermissionDeniedByRules(rules, 'edit', ['/worktree/src/app.ts'], '/worktree')).toBe(true)
+    expect(isPermissionDeniedByRules(rules, 'edit', ['/worktree/docs/app.ts'], '/worktree')).toBe(false)
   })
 
   it('treats regex punctuation in permission patterns as literal glob text', () => {
     const rules: OpenCodePermissionRule[] = [
-      { permission: 'bash', pattern: 'tool.+(arg)[x] *', action: 'deny' },
+      { permission: 'shell', pattern: 'tool.+(arg)[x] *', action: 'deny' },
     ]
-    expect(isPermissionDeniedByRules(rules, 'bash', ['tool.+(arg)[x] value'])).toBe(true)
-    expect(isPermissionDeniedByRules(rules, 'bash', ['toolZZargx value'])).toBe(false)
+    expect(isPermissionDeniedByRules(rules, 'shell', ['tool.+(arg)[x] value'])).toBe(true)
+    expect(isPermissionDeniedByRules(rules, 'shell', ['toolZZargx value'])).toBe(false)
   })
 
   it('asks for shell and edits only on guarded permissive workflows', () => {
     for (const policy of ['default', 'execution_setup_online'] as const) {
       const rules = resolveOpenCodePermissions(policy, false, true) as OpenCodePermissionRule[]
-      for (const permission of ['bash', 'edit', 'write', 'apply_patch']) {
+      for (const permission of ['shell', 'edit']) {
         expect(rules.findLast((rule) => rule.permission === permission)?.action).toBe('ask')
       }
     }
     for (const policy of ['disabled', 'read_only'] as const) {
       const rules = resolveOpenCodePermissions(policy, false, true) as OpenCodePermissionRule[]
-      expect(rules.some((rule) => rule.permission === 'bash' && rule.action === 'ask')).toBe(false)
-      expect(rules.some((rule) => ['edit', 'write', 'apply_patch'].includes(rule.permission) && rule.action === 'ask')).toBe(false)
-      for (const permission of ['bash', 'edit', 'write', 'apply_patch']) {
+      expect(rules.some((rule) => rule.permission === 'shell' && rule.action === 'ask')).toBe(false)
+      expect(rules.some((rule) => rule.permission === 'edit' && rule.action === 'ask')).toBe(false)
+      for (const permission of ['shell', 'edit']) {
         expect(isPermissionDeniedByRules(rules, permission, ['/worktree/file.ts'], '/worktree')).toBe(true)
       }
     }

@@ -123,10 +123,7 @@ function analyzeSingleAssistantMessage(
   }
 }
 
-export function analyzeAssistantMessages(
-  messages: Message[],
-  preferredMessageId?: string,
-): AssistantMessageAnalysis {
+export function analyzeAssistantMessages(messages: Message[]): AssistantMessageAnalysis {
   const assistantMessages = messages.filter((message) => message.role === 'assistant')
   if (assistantMessages.length === 0) {
     return {
@@ -137,13 +134,6 @@ export function analyzeAssistantMessages(
         latestAssistantHasError: false,
         latestAssistantWasStale: false,
       },
-    }
-  }
-
-  if (preferredMessageId) {
-    const preferredMessage = assistantMessages.find((message) => message.id === preferredMessageId)
-    if (preferredMessage) {
-      return analyzeSingleAssistantMessage(preferredMessage)
     }
   }
 

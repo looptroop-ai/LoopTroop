@@ -99,7 +99,7 @@ describe('OpenCode runtime configuration', () => {
   it('replaces an adapter that was already built against the environment', () => {
     process.env.LOOPTROOP_OPENCODE_MODE = 'live'
     const stale = getOpenCodeAdapter()
-    expect(stale.constructor.name).toBe('OpenCodeSDKAdapter')
+    expect(stale.constructor.name).toBe('OpenCodeHttpAdapter')
 
     configureOpenCodeRuntime(resolveSettings({ env: {}, file: { opencodeMode: 'mock' } }))
     resetOpenCodeAdapter()

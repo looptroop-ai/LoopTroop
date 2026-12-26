@@ -6,14 +6,11 @@ import { eq } from 'drizzle-orm'
 import { validateConfiguredModel, validateModelSelection } from '../opencode/modelValidation'
 import { parseCouncilMembers } from '../council/members'
 import {
-  needsOpenRouterRoutingConfig,
   openRouterRoutingModelsWouldChangeConfig,
   registerOpenRouterRoutingModels,
 } from '../opencode/openRouterRoutingConfig'
 import { withProviderCatalogReload } from '../opencode/providerCatalog'
 import { ProviderCatalogBusyError } from '../opencode/providerCatalogReload'
-import { getOpenCodeConnection } from '../opencode/connection'
-import { getOpenCodeBaseUrl } from '../opencode/runtimeConfig'
 import { aiQuestionWindowSchema, gitHookPolicySchema, ignoreModeSchema } from '../lib/settingSchemas'
 
 const profileRouter = new Hono()
@@ -68,12 +65,9 @@ function normalizeModelSelection(
 }
 
 async function registerSelectedRoutingModels(modelIds: readonly string[]): Promise<void> {
-  if (!needsOpenRouterRoutingConfig(modelIds)) return
-  const connection = await getOpenCodeConnection(getOpenCodeBaseUrl())
-  if (!openRouterRoutingModelsWouldChangeConfig(modelIds, connection.protocol)) return
-  await withProviderCatalogReload(async (connection, refresh) => {
-    if (!openRouterRoutingModelsWouldChangeConfig(modelIds, connection.protocol)) return
-    if (registerOpenRouterRoutingModels(modelIds, connection.protocol)) await refresh()
+  if (!openRouterRoutingModelsWouldChangeConfig(modelIds)) return
+  await withProviderCatalogReload(async (refresh) => {
+    if (registerOpenRouterRoutingModels(modelIds)) await refresh()
   })
 }
 

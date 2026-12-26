@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import * as yaml from 'js-yaml'
 import { describe, expect, it } from 'vitest'
 import { launchTool } from '../scripts/tool-path.ts'
+import { isSupportedOpenCodeVersion } from '../server/opencode/connection'
 import { makeTempDir, removeTempDir } from '../server/test/tempDir'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
@@ -44,8 +45,7 @@ const expectedNativeBinPath = (tool: string, packageRoot: string, directory: str
 
 const nativeToolFixtures: Record<string, { command: string; targets: Record<string, string> }> = {
   bun: { command: 'bun', targets: { bun: 'bin/bun.exe', bunx: 'bin/bunx.exe' } },
-  'opencode-v1': { command: 'opencode', targets: { opencode: 'bin/opencode.exe', opencode2: 'bin/opencode.exe' } },
-  'opencode-v2': { command: 'opencode', targets: { opencode: 'bin/opencode.exe', opencode2: 'bin/opencode.exe' } },
+  opencode: { command: 'opencode', targets: { opencode: 'bin/opencode.exe', opencode2: 'bin/opencode.exe' } },
 }
 
 describe('dependency install script policy', () => {
@@ -106,7 +106,14 @@ describe('dependency install script policy', () => {
     expect(installs).toBeGreaterThan(0)
   })
 
-  it.each(['bun', 'pnpm', 'yarn', 'opencode-v1', 'opencode-v2'])('locks %s to registry integrity hashes', (tool) => {
+  it('pins a supported OpenCode release in the CI lane', () => {
+    const { dependencies } = JSON.parse(readFileSync(join(repo, 'scripts/ci-tools/opencode/package.json'), 'utf8')) as {
+      dependencies: Record<string, string>
+    }
+    expect(isSupportedOpenCodeVersion(dependencies['@opencode/cli'] ?? '')).toBe(true)
+  })
+
+  it.each(['bun', 'pnpm', 'yarn', 'opencode'])('locks %s to registry integrity hashes', (tool) => {
     const directory = join(repo, 'scripts/ci-tools', tool)
     const toolManifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as {
       dependencies: Record<string, string>; scripts?: Record<string, string>
@@ -146,8 +153,7 @@ describe('dependency install script policy', () => {
     ['ci.yml', 'smoke-install', 'Install pnpm', 'scripts', 'pnpm'],
     ['ci.yml', 'smoke-install', 'Install yarn', 'scripts', 'yarn'],
     ['published-smoke.yml', 'smoke', 'Install the node manager', '.ci-tools-source/scripts', '"${CHANNEL}"'],
-    ['published-smoke.yml', 'smoke', 'Install OpenCode v2', '.ci-tools-source/scripts', 'opencode-v2'],
-    ['published-smoke.yml', 'smoke', 'Install OpenCode v1 on Windows', '.ci-tools-source/scripts', 'opencode-v1'],
+    ['published-smoke.yml', 'smoke', 'Install OpenCode', '.ci-tools-source/scripts', 'opencode'],
   ])('installs then prepares the locked tool in %s / %s / %s', (file, job, name, scripts, tool) => {
     const step = workflows.find((workflow) => workflow.file === file)?.document.jobs[job]?.steps
       ?.find((step) => step.name === name)

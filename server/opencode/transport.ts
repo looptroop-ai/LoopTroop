@@ -13,21 +13,19 @@ import type {
 
 export interface OpenCodePromptRequest {
   sessionId: string;
-  directory?: string;
   parts: PromptPart[];
   model?: ModelSelection;
   agent?: string;
   variant?: string;
   system?: string;
   noReply?: boolean;
-  tools?: Record<string, boolean>;
 }
 
 const PROMPT_NOT_SENT = Symbol("opencode.promptNotSent");
 
 /**
  * Marks a dispatch failure that happened before the prompt itself was sent
- * (v2 model, agent or instruction setup), so the adapter can repeat it.
+ * (model, agent or instruction setup), so the adapter can repeat it.
  */
 export function markPromptNotSent(error: unknown): unknown {
   if (error instanceof Object && Object.isExtensible(error)) {
@@ -83,16 +81,12 @@ export class OpenCodePromptReceiptUnavailableError extends Error {
   }
 }
 
-/** How a v2 permission reply was confirmed, for the Debug log. */
+/** How a permission reply was confirmed, for the Debug log. */
 export interface PermissionReplyReceipt {
   attempts: number;
   /** response: OpenCode answered; pending_check / not_found_on_retry: an earlier timed-out attempt had landed. */
   confirmedBy: "response" | "pending_check" | "not_found_on_retry";
 }
-
-export type PromptDispatch =
-  | { kind: "completed"; message: Message }
-  | { kind: "accepted"; receipt: PromptReceipt };
 
 export type OpenCodeTransportEvent =
   | StreamEvent
@@ -158,101 +152,77 @@ export interface OpenCodeSessionUpdateOptions {
   permission?: ReadonlyArray<OpenCodePermissionRule>;
 }
 
-/** Protocol-specific wire operations normalized to LoopTroop-owned types. */
+/** OpenCode's HTTP API, normalized to LoopTroop-owned types. */
 export interface OpenCodeTransport {
-  readonly protocol: "v1" | "v2";
-
   createSession(
     projectPath: string,
     options?: OpenCodeSessionCreateOptions,
     signal?: AbortSignal,
   ): Promise<Session>;
-  deleteSession(
-    sessionId: string,
-    directory?: string,
-    signal?: AbortSignal,
-  ): Promise<void>;
+  deleteSession(sessionId: string, signal?: AbortSignal): Promise<void>;
   updateSession(
     sessionId: string,
-    directory: string | undefined,
     options: OpenCodeSessionUpdateOptions,
     signal?: AbortSignal,
   ): Promise<void>;
   getSession(sessionId: string, signal?: AbortSignal): Promise<Session | null>;
   listSessions(signal?: AbortSignal): Promise<Session[]>;
   /**
-   * Every session id the server has, in every project, or null when this
-   * transport cannot prove the listing complete (cut short, malformed, or a
-   * protocol that lists one project only).
+   * Every session id the server has, in every project, or null when the server
+   * does not prove the listing complete (cut short or malformed).
    */
-  listAllSessionIds?(signal?: AbortSignal): Promise<ReadonlySet<string> | null>;
-  getSessionMessages(
-    sessionId: string,
-    directory?: string,
-    signal?: AbortSignal,
-  ): Promise<Message[]>;
+  listAllSessionIds(signal?: AbortSignal): Promise<ReadonlySet<string> | null>;
+  getSessionMessages(sessionId: string, signal?: AbortSignal): Promise<Message[]>;
   subscribeToEvents(
     sessionId: string,
     directory: string | undefined,
     signal?: AbortSignal,
-    stepFinishSafetyMs?: number,
     afterCursor?: number,
   ): Promise<OpenCodeEventSubscription>;
-  waitForIdle(
-    sessionId: string,
-    directory?: string,
-    signal?: AbortSignal,
-  ): Promise<void>;
+  waitForIdle(sessionId: string, signal?: AbortSignal): Promise<void>;
   readSessionLog(
     sessionId: string,
     after?: number,
     signal?: AbortSignal,
   ): Promise<OpenCodeSessionLog>;
-  listPendingInboxes?(
+  listPendingInboxes(
     sessionId: string,
-    directory?: string,
     signal?: AbortSignal,
   ): Promise<readonly OpenCodePendingInbox[]>;
-  getPendingPermissions?(
+  getPendingPermissions(
     sessionId: string,
     directory?: string,
     signal?: AbortSignal,
   ): Promise<OpenCodeTransportEventEnvelope[]>;
-  retireSession?(
-    sessionId: string,
-    directory?: string,
-  ): Promise<boolean>;
+  /** Denies, interrupts and stops the shells of a session tree rooted in `directory`. */
+  retireSession(sessionId: string, directory: string): Promise<boolean>;
   dispatchPrompt(
     request: OpenCodePromptRequest,
     signal?: AbortSignal,
-  ): Promise<PromptDispatch>;
+  ): Promise<PromptReceipt>;
   listPendingQuestions(
     projectPath?: string,
     sessionId?: string,
-    directory?: string,
     signal?: AbortSignal,
   ): Promise<OpenCodeQuestionRequest[]>;
   replyQuestion(
     sessionId: string,
     requestId: string,
     answers: OpenCodeQuestionAnswer[],
-    directory: string,
     signal?: AbortSignal,
   ): Promise<void>;
   rejectQuestion(
     sessionId: string,
     requestId: string,
-    directory: string,
     signal?: AbortSignal,
   ): Promise<void>;
   replyPermission(
     sessionId: string,
     permissionId: string,
     reply: "once" | "always" | "reject",
-    directory?: string,
     signal?: AbortSignal,
     message?: string,
-  ): Promise<PermissionReplyReceipt | void>;
-  interruptSession(sessionId: string, directory?: string): Promise<boolean>;
+  ): Promise<PermissionReplyReceipt>;
+  interruptSession(sessionId: string, signal?: AbortSignal): Promise<boolean>;
   checkHealth(signal?: AbortSignal): Promise<HealthStatus>;
 }

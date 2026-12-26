@@ -30,7 +30,6 @@ import { broadcaster } from '../../sse/broadcaster'
 const {
   abortTicketSessionsMock,
   clearTicketWindowsMock,
-  getOpenCodeConnectionMock,
   getTicketStateMock,
   getSessionMock,
   initializeTicketMock,
@@ -42,7 +41,6 @@ const {
 } = vi.hoisted(() => ({
   abortTicketSessionsMock: vi.fn(),
   clearTicketWindowsMock: vi.fn(),
-  getOpenCodeConnectionMock: vi.fn(),
   getTicketStateMock: vi.fn(),
   getSessionMock: vi.fn(),
   initializeTicketMock: vi.fn(),
@@ -61,11 +59,6 @@ vi.mock('../../opencode/sessionManager', async (importOriginal) => ({
 vi.mock('../../opencode/factory', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../opencode/factory')>(),
   getOpenCodeAdapter: vi.fn(() => ({ getSession: getSessionMock })),
-}))
-
-vi.mock('../../opencode/connection', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../opencode/connection')>(),
-  getOpenCodeConnection: getOpenCodeConnectionMock,
 }))
 
 vi.mock('../../opencode/modelValidation', () => ({ validateModelSelection: validateModelSelectionMock }))
@@ -99,7 +92,6 @@ vi.mock('../../workflow/runner', async (importOriginal) => ({
 }))
 
 import { abortTicketSessions } from '../../opencode/sessionManager'
-import { getOpenCodeConnection } from '../../opencode/connection'
 import { initializeTicket } from '../../ticket/initialize'
 import { sendTicketEvent, stopActor } from '../../machines/persistence'
 import { ticketRouter } from '../tickets'
@@ -155,7 +147,6 @@ describe('ticket lifecycle recovery guards', () => {
     clearAllPendingSessionContinuationsForTests()
     abortTicketSessionsMock.mockReset().mockResolvedValue(true)
     getSessionMock.mockReset().mockResolvedValue({ id: 'session-setup', projectPath: '/workspace' })
-    getOpenCodeConnectionMock.mockReset().mockResolvedValue({ protocol: 'v1', version: '1.0.0', headers: {} })
     getTicketStateMock.mockReset().mockReturnValue(null)
     validateModelSelectionMock.mockReset().mockResolvedValue({
       mainImplementer: 'openrouter/deepseek/deepseek-v4-flash:floor',
@@ -221,22 +212,43 @@ describe('ticket lifecycle recovery guards', () => {
     const { app, ticket } = setupRetryApp()
     const refreshCatalog = vi.fn().mockResolvedValue({})
     withProviderCatalogReloadMock.mockImplementationOnce(async (operation) =>
-      operation({ protocol: 'v1', version: '1.0.0', headers: {} }, refreshCatalog))
+      operation(refreshCatalog))
 
     const response = await app.request(`/api/tickets/${ticket.id}/start`, { method: 'POST' })
 
     expect(response.status).toBe(200)
-    expect(getOpenCodeConnection).toHaveBeenCalledOnce()
     expect(withProviderCatalogReloadMock).toHaveBeenCalledOnce()
     expect(refreshCatalog).toHaveBeenCalledOnce()
     expect(initializeTicket).toHaveBeenCalledOnce()
     expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
-      provider: {
+      providers: {
         openrouter: {
           models: { 'deepseek/deepseek-v4-flash:floor': {} },
         },
       },
     })
+  })
+
+  it('skips the reload when another request added the route while this one waited', async () => {
+    const configDir = makeTempDir('ticket-lifecycle-routing-race-')
+    tempDirs.push(configDir)
+    const configPath = join(configDir, 'opencode.json')
+    writeFileSync(configPath, '{}\n')
+    vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
+    const { app, ticket } = setupRetryApp()
+    const refreshCatalog = vi.fn().mockResolvedValue({})
+    withProviderCatalogReloadMock.mockImplementationOnce(async (operation) => {
+      writeFileSync(configPath, JSON.stringify({
+        providers: { openrouter: { models: { 'deepseek/deepseek-v4-flash:floor': {} } } },
+      }))
+      return operation(refreshCatalog)
+    })
+
+    const response = await app.request(`/api/tickets/${ticket.id}/start`, { method: 'POST' })
+
+    expect(response.status).toBe(200)
+    expect(refreshCatalog).not.toHaveBeenCalled()
+    expect(initializeTicket).toHaveBeenCalledOnce()
   })
 
   it('clears provisional model locks when START dispatch fails so a draft can be retried', async () => {

@@ -11,7 +11,6 @@ afterEach(() => {
 
 describe('resolveOpenCodeBaseUrl', () => {
   it('authenticates a local provider directly but never follows its redirect', async () => {
-    vi.stubEnv('OPENCODE_SERVER_USERNAME', 'opencode')
     vi.stubEnv('OPENCODE_SERVER_PASSWORD', 'local-test-password')
     vi.stubEnv('OPENCODE_PASSWORD', 'local-test-password')
     const authorization = `Basic ${Buffer.from('opencode:local-test-password').toString('base64')}`
@@ -24,7 +23,7 @@ describe('resolveOpenCodeBaseUrl', () => {
       } else if (redirect && req.url === '/api/info') {
         res.writeHead(302, { Location: '/redirect-target' }).end()
       } else {
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '2.0.15', pid: 812 }))
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '2.6.7', pid: 812 }))
       }
     })
     server.listen(0, '127.0.0.1')
@@ -82,7 +81,7 @@ describe('resolveOpenCodeBaseUrl', () => {
     ['http://[::1]:4096', 'http://[::1]:4096/api/info'],
     ['http://[::ffff:127.0.0.2]:4096', 'http://[::ffff:7f00:2]:4096/api/info'],
   ])('reuses %s through a valid bracketed API URL', async (requestedBaseUrl, apiUrl) => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ version: '2.0.15', pid: 812 }), {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ version: '2.6.7', pid: 812 }), {
       headers: { 'content-type': 'application/json' },
     }))
     vi.stubGlobal('fetch', fetchMock)
@@ -204,7 +203,7 @@ describe('resolveOpenCodeBaseUrl', () => {
       maxPortScanAttempts: 1,
       deps: {
         isOpenCodeResponding: async () => {
-          throw new OpenCodeConnectionError('network', 'OpenCode v2 info probe failed (HTTP 503).', 503)
+          throw new OpenCodeConnectionError('network', 'OpenCode info probe failed (HTTP 503).', 503)
         },
         canConnect: async () => false,
         canListen,
@@ -224,11 +223,11 @@ describe('resolveOpenCodeBaseUrl', () => {
       hasExplicitBaseUrl: true,
       deps: {
         isOpenCodeResponding: async () => {
-          throw new OpenCodeConnectionError('network', 'OpenCode v2 info probe failed (HTTP 503).', 503)
+          throw new OpenCodeConnectionError('network', 'OpenCode info probe failed (HTTP 503).', 503)
         },
         canListen,
       },
-    })).rejects.toThrow('OpenCode v2 info probe failed (HTTP 503).')
+    })).rejects.toThrow('OpenCode info probe failed (HTTP 503).')
     expect(canListen).not.toHaveBeenCalled()
   })
 
@@ -244,7 +243,7 @@ describe('resolveOpenCodeBaseUrl', () => {
         canListen,
       },
     })).rejects.toThrow(
-      'Configured OpenCode URL http://127.0.0.1:5001 requires valid credentials. Set OPENCODE_PASSWORD for v2 or OPENCODE_SERVER_PASSWORD for v1.',
+      'Configured OpenCode URL http://127.0.0.1:5001 requires valid credentials. Set OPENCODE_PASSWORD to that server\'s password.',
     )
     expect(canListen).not.toHaveBeenCalled()
   })

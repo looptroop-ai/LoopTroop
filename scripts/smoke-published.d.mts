@@ -253,7 +253,7 @@ export function planMatrix(options?: {
 
 /** Credentials shared by the adopted OpenCode process and the readiness probe. */
 export function createOpenCodeAdoptCredentials(password: string): {
-  env: { OPENCODE_PASSWORD: string, OPENCODE_SERVER_PASSWORD: string }
+  env: { OPENCODE_PASSWORD: string }
   headers: { Authorization: string }
 }
 

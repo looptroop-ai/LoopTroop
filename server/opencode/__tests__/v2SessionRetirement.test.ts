@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { OpenCodeSDKAdapter } from '../adapter'
+import { OpenCodeHttpAdapter } from '../adapter'
 import { V2OpenCodeTransport } from '../v2Transport'
 
-type Node = { id: string; directory: string; parent?: string; shellID?: string; tool?: string }
+type Node = { id: string; directory: string; parent?: string; shellID?: string }
 type Shell = { id: string; owner: string; directory: string; status: string }
 
 function fixture(options: {
@@ -13,7 +13,7 @@ function fixture(options: {
 } = {}) {
   const nodes = options.nodes ?? [
     { id: 'root', directory: '/worktree', shellID: 'root-shell' },
-    { id: 'child', parent: 'root', directory: '/child-worktree', shellID: 'child-shell', tool: 'bash' },
+    { id: 'child', parent: 'root', directory: '/child-worktree', shellID: 'child-shell' },
   ]
   const shells = options.shells ?? nodes.flatMap(node => node.shellID
     ? [{ id: node.shellID, owner: node.id, directory: node.directory, status: 'running' }]
@@ -49,7 +49,7 @@ function fixture(options: {
       if (!node) throw new Error(`Unexpected ${method} ${url}`)
       if (url.pathname.endsWith('/message')) return json({
         data: [{ id: `assistant-${node.id}`, type: 'assistant', sessionID: node.id, content: node.shellID ? [{
-          type: 'tool', id: `call-${node.id}`, name: node.tool ?? 'shell',
+          type: 'tool', id: `call-${node.id}`, name: 'shell',
           state: { status: 'completed', metadata: { shellID: node.shellID } },
         }] : [] }], cursor: {},
       })
@@ -86,7 +86,7 @@ describe('OpenCode v2 session retirement', () => {
 
   it('freezes and stops the task and its children before removing their running commands, retaining transcripts', async () => {
     const { transport, requests, permissions, shells } = fixture()
-    const adapter = new OpenCodeSDKAdapter('http://opencode.test', undefined, async () => transport)
+    const adapter = new OpenCodeHttpAdapter('http://opencode.test', async () => transport)
     await expect(adapter.abortSession('root', { retire: true })).resolves.toBe(true)
     expect(permissions.get('root')).toEqual([{ action: '*', resource: '*', effect: 'deny' }])
     expect(permissions.get('child')).toEqual(permissions.get('root'))
@@ -168,21 +168,21 @@ describe('OpenCode v2 session retirement', () => {
         : undefined,
       shells: [{ id: 'root-shell', owner: 'root', directory: '/worktree', status: 'running' }],
     })
-    const adapter = new OpenCodeSDKAdapter('http://opencode.test', undefined, async () => transport)
+    const adapter = new OpenCodeHttpAdapter('http://opencode.test', async () => transport)
     await expect(adapter.abortSession('root', { retire: true })).resolves.toBe(true)
     expect(shells[0]?.status).toBe('killed')
   })
 
   it('preserves the native failure for retirement diagnostics while ordinary interruption keeps its boolean contract', async () => {
     const { transport } = fixture({ fail: () => new Response('server unavailable', { status: 503 }) })
-    const adapter = new OpenCodeSDKAdapter('http://opencode.test', undefined, async () => transport)
+    const adapter = new OpenCodeHttpAdapter('http://opencode.test', async () => transport)
     await expect(adapter.abortSession('root', { retire: true })).rejects.toMatchObject({ status: 503 })
     await expect(adapter.abortSession('root')).resolves.toBe(false)
   })
 
   it('keeps an ordinary interruption suitable for Continue without freezing or removing commands', async () => {
     const { transport, requests, permissions, shells } = fixture()
-    const adapter = new OpenCodeSDKAdapter('http://opencode.test', undefined, async () => transport)
+    const adapter = new OpenCodeHttpAdapter('http://opencode.test', async () => transport)
     await expect(adapter.abortSession('root')).resolves.toBe(true)
     expect(permissions.size).toBe(0)
     expect(shells.every(shell => shell.status === 'running')).toBe(true)

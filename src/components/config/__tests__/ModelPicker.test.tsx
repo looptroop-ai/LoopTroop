@@ -1,15 +1,13 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModelPicker } from '../ModelPicker'
-import { OpenCodeModelsError, useAllOpenCodeModels, useOpenCodeModelCatalog, useOpenCodeModels, type OpenCodeModel } from '@/hooks/useOpenCodeModels'
+import { OpenCodeModelsError, useOpenCodeModels, type OpenCodeModel } from '@/hooks/useOpenCodeModels'
 
 vi.mock('@/hooks/useOpenCodeModels', async () => {
   const actual = await vi.importActual<typeof import('@/hooks/useOpenCodeModels')>('@/hooks/useOpenCodeModels')
   return {
     ...actual,
-    useOpenCodeModelCatalog: vi.fn(),
     useOpenCodeModels: vi.fn(),
-    useAllOpenCodeModels: vi.fn(),
   }
 })
 
@@ -145,21 +143,14 @@ const models: OpenCodeModel[] = [
   },
 ]
 
-function mockModelsQuery(data: OpenCodeModel[] = models, allData = data) {
-  const connectedResult = {
+function mockModelsQuery(data: OpenCodeModel[] = models) {
+  vi.mocked(useOpenCodeModels).mockReturnValue({
     data,
     isLoading: false,
     isError: false,
     error: null,
     isFetching: false,
-  }
-  const allResult = { ...connectedResult, data: allData }
-
-  vi.mocked(useOpenCodeModels).mockReturnValue(connectedResult as ReturnType<typeof useOpenCodeModels>)
-  vi.mocked(useOpenCodeModelCatalog).mockReturnValue({
-    data: { models: data, connectedProviders: ['openai', 'anthropic', 'local'], defaultModels: {}, catalogScope: 'connected' },
-  } as ReturnType<typeof useOpenCodeModelCatalog>)
-  vi.mocked(useAllOpenCodeModels).mockReturnValue(allResult as ReturnType<typeof useAllOpenCodeModels>)
+  } as ReturnType<typeof useOpenCodeModels>)
 }
 
 describe('ModelPicker', () => {
@@ -205,16 +196,11 @@ describe('ModelPicker', () => {
   })
 
   it('shows the loaded model count in the picker and search field', () => {
-    mockModelsQuery(models, [...models, { ...models[0]!, fullId: 'openai/extra-model' }])
     render(<ModelPicker value="" onChange={vi.fn()} />)
 
     expect(screen.getByRole('button', { name: 'Pick a model 8 models found. Search models…' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
     expect(screen.getByLabelText('Search models')).toHaveAttribute('placeholder', '8 models found. Search by name, provider, family…')
-
-    fireEvent.click(screen.getByRole('checkbox', { name: /Show all providers/i }))
-    expect(screen.getByRole('button', { name: 'Pick a model 9 models found. Search models…' })).toBeInTheDocument()
-    expect(screen.getByLabelText('Search models')).toHaveAttribute('placeholder', '9 models found. Search by name, provider, family…')
   })
 
   it('tells an OpenRouter catalog model whose own id has a suffix from its plain sibling', () => {
@@ -287,49 +273,6 @@ describe('ModelPicker', () => {
     expect(screen.getByRole('option', { name: /GPT Alpha/ })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('loads the full catalog only after Show all providers is selected', () => {
-    render(<ModelPicker value="" onChange={vi.fn()} />)
-
-    expect(useAllOpenCodeModels).toHaveBeenLastCalledWith(false)
-
-    fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
-    fireEvent.click(screen.getByRole('checkbox', { name: /Show all providers/i }))
-
-    expect(useAllOpenCodeModels).toHaveBeenLastCalledWith(true)
-  })
-
-  it('selects a model found only in the all-provider catalog', () => {
-    const allProviderModel: OpenCodeModel = {
-      ...models[0]!,
-      id: 'gemini-all-only',
-      name: 'Gemini All Only',
-      fullId: 'google/gemini-all-only',
-      providerID: 'google',
-      providerName: 'Google',
-    }
-    mockModelsQuery(models, [...models, allProviderModel])
-    const onChange = vi.fn()
-    render(<ModelPicker value="" onChange={onChange} />)
-
-    fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
-    fireEvent.click(screen.getByRole('checkbox', { name: /Show all providers/i }))
-    fireEvent.click(screen.getByRole('option', { name: /Gemini All Only/ }))
-
-    expect(onChange).toHaveBeenCalledExactlyOnceWith(allProviderModel.fullId)
-  })
-
-  it('hides the all-provider control when v2 only reports available models', () => {
-    vi.mocked(useOpenCodeModelCatalog).mockReturnValue({
-      data: { models, connectedProviders: ['openai'], defaultModels: {}, catalogScope: 'available' },
-    } as ReturnType<typeof useOpenCodeModelCatalog>)
-    render(<ModelPicker value="" onChange={vi.fn()} />)
-
-    fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
-
-    expect(screen.queryByRole('checkbox', { name: /Show all providers/i })).not.toBeInTheDocument()
-    expect(useAllOpenCodeModels).toHaveBeenLastCalledWith(false)
-  })
-
   it('hides unknown cost and capability metadata and excludes unknown cost from the free filter', () => {
     render(<ModelPicker value="" onChange={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
@@ -369,13 +312,6 @@ describe('ModelPicker', () => {
       error: null,
       isFetching: true,
     } as ReturnType<typeof useOpenCodeModels>)
-    vi.mocked(useAllOpenCodeModels).mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      isError: false,
-      error: null,
-      isFetching: false,
-    } as ReturnType<typeof useAllOpenCodeModels>)
     render(<ModelPicker value="" onChange={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
     expect(screen.getByRole('status')).toHaveTextContent('Loading models from OpenCode…')
@@ -397,8 +333,8 @@ describe('ModelPicker', () => {
     expect(screen.getByRole('alert')).not.toHaveTextContent('npm run dev')
   })
 
-  it('shows the credential names to check after OpenCode rejects authentication', () => {
-    const error = new Error('OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD.')
+  it('says what to check after OpenCode rejects authentication', () => {
+    const error = new Error('OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD, then run `looptroop restart`.')
     vi.mocked(useOpenCodeModels).mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -406,20 +342,11 @@ describe('ModelPicker', () => {
       error,
       isFetching: false,
     } as ReturnType<typeof useOpenCodeModels>)
-    vi.mocked(useAllOpenCodeModels).mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      isError: false,
-      error: null,
-      isFetching: false,
-    } as ReturnType<typeof useAllOpenCodeModels>)
     render(<ModelPicker value="" onChange={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
 
-    expect(screen.getByRole('alert')).toHaveTextContent('OPENCODE_PASSWORD')
-    expect(screen.getByRole('alert')).toHaveTextContent('OPENCODE_SERVER_PASSWORD')
     // Restarting OpenCode by hand is what made a password nobody knows.
-    expect(screen.getByRole('alert')).toHaveTextContent('then run looptroop restart')
+    expect(screen.getByRole('alert').textContent).toBe('Check OPENCODE_PASSWORD, then run looptroop restart.')
   })
 
   it.each([
@@ -502,13 +429,6 @@ describe('ModelPicker', () => {
       error,
       isFetching: false,
     } as ReturnType<typeof useOpenCodeModels>)
-    vi.mocked(useAllOpenCodeModels).mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      isError: false,
-      error: null,
-      isFetching: false,
-    } as ReturnType<typeof useAllOpenCodeModels>)
     render(<ModelPicker value="" onChange={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /^Pick a model/ }))
 

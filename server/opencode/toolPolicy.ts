@@ -18,7 +18,7 @@ export function assistantPermissions(directory: string): ReadonlyArray<OpenCodeP
   const scopedPaths = [...new Set(paths.flatMap(path => [path, path.replaceAll('/', '\\')]))]
   return Object.freeze([
     { permission: '*', pattern: '*', action: 'deny' },
-    ...(['read', 'list', 'glob'] as const).flatMap(permission => scopedPaths.map(pattern => ({ permission, pattern, action: 'allow' as const }))),
+    ...(['read', 'glob'] as const).flatMap(permission => scopedPaths.map(pattern => ({ permission, pattern, action: 'allow' as const }))),
     // grep checks its expression rather than its path, so the wildcard deny keeps it unavailable.
     { permission: 'external_directory', pattern: '*', action: 'deny' },
   ])
@@ -31,46 +31,34 @@ const OPENCODE_DEFAULT_OVERRIDES: Readonly<Record<string, boolean>> = Object.fre
 
 const OPENCODE_DISABLED_OVERRIDES: Readonly<Record<string, boolean>> = Object.freeze({
   '*': false,
-  bash: false,
-  codesearch: false,
-  doom_loop: false,
+  shell: false,
   edit: false,
   external_directory: false,
   glob: false,
   grep: false,
-  list: false,
-  lsp: false,
   question: false,
   read: false,
   skill: false,
-  task: false,
-  todoread: false,
+  subagent: false,
   todowrite: false,
   webfetch: false,
   websearch: false,
-  write: false,
 })
 
 const OPENCODE_READ_ONLY_OVERRIDES: Readonly<Record<string, boolean>> = Object.freeze({
   '*': false,
-  bash: false,
-  codesearch: true,
-  doom_loop: false,
+  shell: false,
   edit: false,
   external_directory: true,
   glob: true,
   grep: true,
-  list: true,
-  lsp: true,
   question: false,
   read: true,
   skill: false,
-  task: false,
-  todoread: false,
+  subagent: false,
   todowrite: false,
   webfetch: false,
   websearch: false,
-  write: false,
 })
 
 const OPENCODE_EXECUTION_SETUP_ONLINE_OVERRIDES: Readonly<Record<string, boolean>> = Object.freeze({
@@ -165,7 +153,7 @@ export function resolveOpenCodePermissions(
   const guardedRules = workflowGuardApplies && (toolPolicy === 'default' || toolPolicy === 'execution_setup_online')
     ? [
         ...base,
-        ...['bash', 'edit', 'write', 'apply_patch'].map((permission) => ({
+        ...['shell', 'edit'].map((permission) => ({
           permission,
           pattern: '*',
           action: 'ask' as const,
@@ -188,9 +176,9 @@ export function resolveOpenCodePermissions(
  *
  * Read from the end, because that is how the array is built: the base allow-all
  * table first, then the policy's overrides. Taking the *first* match meant
- * `doom_loop` and `external_directory` — the two the base table names outright —
- * always reported the base allow, so a policy that denies them read as allowing
- * them. That is the same hole auto-approval had for `question`.
+ * `external_directory` — the one the base table names outright — always reported
+ * the base allow, so a policy that denies it read as allowing it. That is the
+ * same hole auto-approval had for `question`.
  */
 export function isPermissionDeniedByRules(
   rules: ReadonlyArray<OpenCodePermissionRule> | undefined,

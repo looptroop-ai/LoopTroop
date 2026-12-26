@@ -487,7 +487,7 @@ describe('ticketRouter POST /tickets/:id/start', () => {
     const directory = makeTempDir('looptroop-ticket-start-busy-')
     const configPath = `${directory}/opencode.json`
     vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
-    mockGetOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
+    mockGetOpenCodeConnection.mockResolvedValue({ version: '2.6.7', headers: {} })
     vi.mocked(validateModelSelection).mockResolvedValue({
       mainImplementer: 'openrouter/deepseek/deepseek-v4-flash:floor',
       councilMembers: ['openrouter/deepseek/deepseek-v4-flash:floor'],
@@ -524,7 +524,6 @@ describe('ticketRouter POST /tickets/:id/start', () => {
     }
     writeFileSync(configPath, JSON.stringify(originalConfig))
     vi.stubEnv(LOOPTROOP_OPENCODE_ROUTING_CONFIG, configPath)
-    mockGetOpenCodeConnection.mockResolvedValue({ protocol: 'v2', version: '2.0.16', headers: {} })
     vi.mocked(validateModelSelection).mockResolvedValue({
       mainImplementer: 'openrouter/deepseek/deepseek-v4-flash:floor',
       councilMembers: ['openrouter/deepseek/deepseek-v4-flash:floor'],

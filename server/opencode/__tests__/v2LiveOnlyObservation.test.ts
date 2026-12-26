@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { OpenCodeSDKAdapter } from "../adapter";
+import { OpenCodeHttpAdapter } from "../adapter";
 import { V2OpenCodeTransport } from "../v2Transport";
 
 const encoder = new TextEncoder();
@@ -376,9 +376,8 @@ function createLiveOnlyServer(options: LiveOnlyServerOptions = {}) {
   const transport = new V2OpenCodeTransport("http://127.0.0.1:4096", {
     fetch: fetcher,
   });
-  const adapter = new OpenCodeSDKAdapter(
+  const adapter = new OpenCodeHttpAdapter(
     "http://127.0.0.1:4096",
-    undefined,
     async () => transport,
   );
   return {
@@ -623,7 +622,6 @@ describe("OpenCode v2 live-only event coverage", () => {
       "session-1",
       "/workspace",
       controller.signal,
-      undefined,
       startCursor,
     );
     await server.transport.dispatchPrompt(
@@ -673,7 +671,6 @@ describe("OpenCode v2 live-only event coverage", () => {
       "session-1",
       "/workspace",
       controller.signal,
-      undefined,
       startCursor,
     );
     try {

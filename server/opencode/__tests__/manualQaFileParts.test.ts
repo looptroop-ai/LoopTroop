@@ -1,8 +1,8 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { OpenCodeSDKAdapter } from '../adapter'
-import { OpenCodeV1Transport } from '../v1Transport'
+import { OpenCodeHttpAdapter } from '../adapter'
+import { V2OpenCodeTransport } from '../v2Transport'
 import type { PromptPart } from '../types'
 import { getLatestPhaseArtifact, getTicketContext, getTicketPaths, readTicketFile } from '../../storage/tickets'
 import { makeTempDir, removeTempDir } from '../../test/tempDir'
@@ -30,19 +30,8 @@ interface AdapterPartitionProbe {
   loadQaEvidenceFileParts(ticketId: string, beadId: string): Promise<PromptPart[]>
 }
 
-interface PromptPartitionProbe {
-  partitionPromptParts(parts: PromptPart[], fallbackSystem?: string, includeImageFiles?: boolean): {
-    systemText: string
-    promptParts: Array<{ type: string; text?: string; mime?: string; filename?: string; url?: string }>
-  }
-}
-
-function probe(adapter: OpenCodeSDKAdapter): AdapterPartitionProbe {
+function probe(adapter: OpenCodeHttpAdapter): AdapterPartitionProbe {
   return adapter as unknown as AdapterPartitionProbe
-}
-
-function promptPartitionProbe(): PromptPartitionProbe {
-  return new OpenCodeV1Transport('http://127.0.0.1:9', {} as never) as unknown as PromptPartitionProbe
 }
 
 describe('OpenCode Manual QA file parts', () => {
@@ -53,7 +42,7 @@ describe('OpenCode Manual QA file parts', () => {
     vi.mocked(getTicketContext).mockReturnValue({ localTicket: { title: 'Draft' } } as NonNullable<ReturnType<typeof getTicketContext>>)
     vi.mocked(getTicketPaths).mockReturnValue({ ticketDir, beadsPath: join(ticketDir, 'beads.jsonl') } as NonNullable<ReturnType<typeof getTicketPaths>>)
     vi.mocked(readTicketFile).mockReturnValue(null)
-    await probe(new OpenCodeSDKAdapter('http://127.0.0.1:9')).loadTicketState('1:DEMO-1')
+    await probe(new OpenCodeHttpAdapter('http://127.0.0.1:9')).loadTicketState('1:DEMO-1')
     expect(warn).not.toHaveBeenCalled()
   })
 
@@ -126,7 +115,7 @@ describe('OpenCode Manual QA file parts', () => {
     vi.mocked(getTicketPaths).mockReturnValue({ ticketDir, beadsPath } as NonNullable<ReturnType<typeof getTicketPaths>>)
     vi.mocked(readTicketFile).mockReturnValue(null)
 
-    const parts = await new OpenCodeSDKAdapter('http://127.0.0.1:9').assembleBeadContext('1:DEMO-1', 'bead-context')
+    const parts = await new OpenCodeHttpAdapter('http://127.0.0.1:9').assembleBeadContext('1:DEMO-1', 'bead-context')
     const beadData = parts.find((part) => part.source === 'bead_data')?.content ?? ''
     const notes = parts.filter((part) => part.source === 'bead_note').map((part) => part.content)
 
@@ -166,7 +155,7 @@ describe('OpenCode Manual QA file parts', () => {
     vi.mocked(getTicketPaths).mockReturnValue({ ticketDir, beadsPath } as NonNullable<ReturnType<typeof getTicketPaths>>)
     vi.mocked(readTicketFile).mockReturnValue(null)
 
-    const parts = await new OpenCodeSDKAdapter('http://127.0.0.1:9').assembleBeadContext('minimal-ticket', 'minimal')
+    const parts = await new OpenCodeHttpAdapter('http://127.0.0.1:9').assembleBeadContext('minimal-ticket', 'minimal')
     const beadData = parts.find((part) => part.source === 'bead_data')?.content ?? ''
 
     expect(beadData).toContain('No additional guidance provided.')
@@ -195,7 +184,7 @@ describe('OpenCode Manual QA file parts', () => {
       ? { content: 'approved execution plan' } as NonNullable<ReturnType<typeof getLatestPhaseArtifact>>
       : undefined)
 
-    const parts = await new OpenCodeSDKAdapter('http://127.0.0.1:9')
+    const parts = await new OpenCodeHttpAdapter('http://127.0.0.1:9')
       .assembleCouncilContext('1:COUNCIL-1', 'execution_setup_plan_regenerate')
 
     expect(parts).toEqual(expect.arrayContaining([
@@ -210,7 +199,7 @@ describe('OpenCode Manual QA file parts', () => {
     vi.mocked(getTicketContext).mockReturnValue(undefined)
     vi.mocked(getTicketPaths).mockReturnValue(undefined)
 
-    await expect(new OpenCodeSDKAdapter('http://127.0.0.1:9').assembleBeadContext('missing-ticket', 'missing-bead'))
+    await expect(new OpenCodeHttpAdapter('http://127.0.0.1:9').assembleBeadContext('missing-ticket', 'missing-bead'))
       .resolves.toEqual([])
   })
 
@@ -223,7 +212,7 @@ describe('OpenCode Manual QA file parts', () => {
     vi.mocked(getTicketPaths).mockReturnValue({ ticketDir, beadsPath } as NonNullable<ReturnType<typeof getTicketPaths>>)
     vi.mocked(readTicketFile).mockImplementation((_ticketId, relativePath) => readManualQaText(ticketDir, join(ticketDir, relativePath)))
     symlinkSync(outside, join(ticketDir, file), process.platform === 'win32' ? 'junction' : 'dir')
-    await expect(probe(new OpenCodeSDKAdapter('http://127.0.0.1:9')).loadTicketState('1:DEMO-1'))
+    await expect(probe(new OpenCodeHttpAdapter('http://127.0.0.1:9')).loadTicketState('1:DEMO-1'))
       .rejects.toThrow('escapes root')
   })
 
@@ -234,7 +223,7 @@ describe('OpenCode Manual QA file parts', () => {
     symlinkSync(join(ticketDir, 'accepted-interview.yaml'), join(ticketDir, 'interview.yaml'))
     vi.mocked(getTicketPaths).mockReturnValue({ ticketDir, beadsPath: join(ticketDir, 'beads.jsonl') } as NonNullable<ReturnType<typeof getTicketPaths>>)
     vi.mocked(readTicketFile).mockImplementation((_ticketId, relativePath) => readManualQaText(ticketDir, join(ticketDir, relativePath)))
-    expect(await probe(new OpenCodeSDKAdapter('http://127.0.0.1:9')).loadTicketState('1:DEMO-1'))
+    expect(await probe(new OpenCodeHttpAdapter('http://127.0.0.1:9')).loadTicketState('1:DEMO-1'))
       .toMatchObject({ interview: 'accepted interview' })
   })
 
@@ -257,7 +246,7 @@ describe('OpenCode Manual QA file parts', () => {
       },
     }) + '\n')
     vi.mocked(getTicketPaths).mockReturnValue({ ticketDir, beadsPath } as NonNullable<ReturnType<typeof getTicketPaths>>)
-    const adapter = probe(new OpenCodeSDKAdapter('http://127.0.0.1:9'))
+    const adapter = probe(new OpenCodeHttpAdapter('http://127.0.0.1:9'))
     expect(await adapter.loadQaEvidenceFileParts('1:DEMO-1', 'qa-fix')).toHaveLength(1)
     const target = kind === 'outside' ? outside : join(ticketDir, 'other-evidence')
     mkdirSync(target, { recursive: true })
@@ -267,7 +256,7 @@ describe('OpenCode Manual QA file parts', () => {
     await expect(adapter.loadQaEvidenceFileParts('1:DEMO-1', 'qa-fix')).rejects.toThrow('missing or unsafe')
   })
 
-  it('forwards every snapshotted image file part without an additional count cap', () => {
+  it('sends every snapshotted image file part without an additional count cap', async () => {
     const images: PromptPart[] = Array.from({ length: 40 }, (_, index) => ({
       type: 'file',
       content: '',
@@ -276,23 +265,59 @@ describe('OpenCode Manual QA file parts', () => {
       filename: `image-${index}.png`,
       url: `file:///contained/image-${index}.png`,
     }))
-    const result = promptPartitionProbe().partitionPromptParts([
-      { type: 'system', content: 'system' },
-      { type: 'text', content: 'Manual QA evidence references' },
-      ...images,
-      { type: 'file', content: '', mime: 'application/pdf', filename: 'report.pdf', url: 'file:///contained/report.pdf' },
-    ], undefined, true)
+    const bodies: unknown[] = []
+    const transport = new V2OpenCodeTransport('http://127.0.0.1:9', {
+      fetch: async (input, init) => {
+        if (init?.body) bodies.push(JSON.parse(String(init.body)))
+        return new URL(String(input)).pathname.endsWith('/prompt')
+          ? Response.json({ data: { id: 'inbox-1' } })
+          : new Response(null, { status: 204 })
+      },
+    })
 
-    expect(result.systemText).toBe('system')
-    expect(result.promptParts.filter((part) => part.type === 'file')).toHaveLength(40)
-    expect(result.promptParts.some((part) => part.filename === 'report.pdf')).toBe(false)
+    await transport.dispatchPrompt({
+      sessionId: 'session-1',
+      parts: [{ type: 'system', content: 'system' }, { type: 'text', content: 'Manual QA evidence references' }, ...images],
+    })
+
+    expect(bodies).toEqual([
+      { value: 'system' },
+      {
+        text: 'Manual QA evidence references',
+        files: images.map((image) => ({ uri: image.url, name: image.filename })),
+        resume: true,
+      },
+    ])
   })
 
-  it('keeps references-only prompts text-only', () => {
-    const result = promptPartitionProbe().partitionPromptParts([
-      { type: 'text', content: 'Evidence: screen.png (references only)' },
-      { type: 'file', content: '', mime: 'image/png', filename: 'screen.png', url: 'file:///contained/screen.png' },
-    ], undefined, false)
-    expect(result.promptParts).toEqual([{ type: 'text', text: 'Evidence: screen.png (references only)' }])
+  it.each([
+    { delivery: 'attached', attached: ['screen.png'] },
+    { delivery: 'references_only', attached: [] },
+  ])('attaches only image evidence as files when image delivery is $delivery', async ({ delivery, attached }) => {
+    const ticketDir = makeTempDir('manual-qa-image-delivery-')
+    roots.push(ticketDir)
+    const itemDir = join(ticketDir, 'manual-qa', 'v1', 'evidence', 'item-one')
+    mkdirSync(itemDir, { recursive: true })
+    const evidence = [['screen.png', 'image/png'], ['report.pdf', 'application/pdf']].map(([name, mediaType]) => {
+      writeFileSync(join(itemDir, name!), 'evidence')
+      return { id: name, originalName: name, mediaType, size: 8, sha256: '0'.repeat(64), relativePath: `manual-qa/v1/evidence/item-one/${name}` }
+    })
+    const beadsPath = join(ticketDir, 'beads.jsonl')
+    writeFileSync(beadsPath, JSON.stringify({
+      id: 'qa-fix', status: 'pending', title: 'Fix the blank page', description: 'Render the page.',
+      acceptanceCriteria: [], tests: [], testCommands: [], targetFiles: [],
+      qaOrigin: {
+        version: 1, imageDelivery: delivery,
+        sourceItems: [{ itemId: 'one', lineageId: 'lineage-one', behavior: 'Open the page', observation: 'The page is blank.', expectedResult: 'The page renders.', links: [], evidence }],
+      },
+    }) + '\n')
+    vi.mocked(getTicketContext).mockReturnValue(undefined)
+    vi.mocked(getTicketPaths).mockReturnValue({ ticketDir, beadsPath } as NonNullable<ReturnType<typeof getTicketPaths>>)
+    vi.mocked(readTicketFile).mockReturnValue(null)
+
+    const parts = await new OpenCodeHttpAdapter('http://127.0.0.1:9').assembleBeadContext('1:DEMO-1', 'qa-fix')
+
+    expect(parts.filter((part) => part.type === 'file').map((part) => part.filename)).toEqual(attached)
+    expect(parts.find((part) => part.source === 'bead_data')?.content).toContain('Evidence: report.pdf (application/pdf')
   })
 })

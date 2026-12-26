@@ -65,12 +65,6 @@ export interface OpenCodeQuestionRequest {
 
 export type OpenCodeQuestionAnswer = string[]
 
-export interface OpenCodeTodo {
-  content: string
-  status: string
-  priority: string
-}
-
 export interface PromptSessionOptions {
   signal?: AbortSignal
   model?: ModelSelection
@@ -84,7 +78,6 @@ export interface PromptSessionOptions {
   permissionGuard?: PermissionGuardContext | true
   autoApprovePermissions?: boolean
   onEvent?: (event: StreamEvent) => void
-  stepFinishSafetyMs?: number
 }
 
 interface MessagePartBase {
@@ -309,35 +302,12 @@ export interface QuestionStreamEvent extends StreamEventBase {
   tool?: OpenCodeQuestionTool
 }
 
-export interface TodoStreamEvent extends StreamEventBase {
-  type: 'todo'
-  todos: OpenCodeTodo[]
-}
-
-export interface PartSummaryStreamEvent extends StreamEventBase {
-  type: 'part_summary'
-  partType: 'file' | 'patch' | 'snapshot' | 'agent' | 'subtask' | 'retry' | 'compaction'
-  summary: string
-  details?: Record<string, unknown>
-  severity?: 'info' | 'error'
-  complete: boolean
-}
-
-export interface FileEditedStreamEvent extends StreamEventBase {
-  type: 'file_edited'
-  file: string
-}
-
 export interface DebugStreamEvent extends StreamEventBase {
   type: 'debug_event'
   eventName: string
   summary: string
   details?: Record<string, unknown>
   severity?: 'debug' | 'error'
-}
-
-export interface PartRemovedStreamEvent extends StreamEventBase {
-  type: 'part_removed'
 }
 
 export interface DoneStreamEvent extends StreamEventBase {
@@ -353,16 +323,11 @@ export type StreamEvent =
   | SessionErrorStreamEvent
   | PermissionStreamEvent
   | QuestionStreamEvent
-  | TodoStreamEvent
-  | PartSummaryStreamEvent
-  | FileEditedStreamEvent
   | DebugStreamEvent
-  | PartRemovedStreamEvent
   | DoneStreamEvent
 
 export interface HealthStatus {
   available: boolean
-  protocol?: 'v1' | 'v2'
   version?: string
   models?: string[]
   failureKind?: 'authentication' | 'unsupported_protocol' | 'network' | 'model_discovery'

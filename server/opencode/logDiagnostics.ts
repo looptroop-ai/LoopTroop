@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto'
 import { sanitizeDiagnosticText } from '../../shared/errorDiagnostics'
 import {
   extractModelErrorInfo,
-  hasRichModelErrorInfo,
   summarizeModelErrorForLog,
   type ModelErrorInfo,
 } from './errorDetails'
@@ -30,16 +29,6 @@ export interface OpenCodeErrorEnrichment {
   message: string
   details: ModelErrorInfo
   source: 'opencode_log' | 'troubleshooting_hint'
-}
-
-function getRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined
-}
-
-function cleanString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
 }
 
 function normalizeGenericMessage(value: string | undefined): string {
@@ -123,45 +112,16 @@ function readField(line: string, key: string): string | undefined {
   return undefined
 }
 
-function extractBalancedJsonAfter(line: string, marker: string): string | undefined {
-  const markerIndex = line.indexOf(marker)
-  if (markerIndex < 0) return undefined
-  const start = line.indexOf('{', markerIndex + marker.length)
-  if (start < 0) return undefined
-
-  let depth = 0
-  let inString = false
-  let escaped = false
-  for (let index = start; index < line.length; index += 1) {
-    const char = line[index]
-    if (inString) {
-      if (escaped) {
-        escaped = false
-      } else if (char === '\\') {
-        escaped = true
-      } else if (char === '"') {
-        inString = false
-      }
-      continue
-    }
-
-    if (char === '"') {
-      inString = true
-    } else if (char === '{') {
-      depth += 1
-    } else if (char === '}') {
-      depth -= 1
-      if (depth === 0) return line.slice(start, index + 1)
-    }
-  }
-
-  return undefined
+/** OpenCode writes `session.id` inside its session runner and `sessionID` elsewhere. */
+function readSessionId(line: string): string | undefined {
+  return readField(line, 'session.id') ?? readField(line, 'sessionID')
 }
 
-/** OpenCode 2.x logs a failed turn as an inspected Error in `cause`, with no service field. */
-function parseV2LogLineError(line: string, sessionId: string): ModelErrorInfo | undefined {
-  if (!line.includes(' cause="AI.Error') || readField(line, 'sessionID') !== sessionId) return undefined
-  if (readField(line, 'level') !== 'ERROR') return undefined
+/** OpenCode logs a failed turn as an inspected Error in `cause`. */
+function parseLogLineError(line: string, sessionId: string): ModelErrorInfo | undefined {
+  // Literal checks first: readField's regex scan is too slow to run on every line of a large log.
+  if (!line.includes(sessionId) || !line.includes(' cause="AI.Error')) return undefined
+  if (readSessionId(line) !== sessionId || readField(line, 'level') !== 'ERROR') return undefined
 
   let cause: unknown
   try {
@@ -173,40 +133,6 @@ function parseV2LogLineError(line: string, sessionId: string): ModelErrorInfo | 
   const message = /^AI\.Error(?:\.\w+)?: ([\s\S]*?)(?:\n\s+(?:at |\{)|$)/.exec(cause)?.[1]?.trim()
   if (!message || isGenericProviderErrorMessage(message)) return undefined
   return extractModelErrorInfo({ name: /\bAI\.Error\.\w+(?=: )/.exec(cause)?.[0], message })
-}
-
-function parseLogLineError(line: string, sessionId: string): ModelErrorInfo | undefined {
-  if (!line.includes(sessionId)) return undefined
-  // readField can only match these literals; skipping its regex scan keeps large logs cheap.
-  if (!line.includes('service=llm')) return parseV2LogLineError(line, sessionId)
-  if (readField(line, 'service') !== 'llm' || readField(line, 'session.id') !== sessionId) return undefined
-
-  const errorJson = extractBalancedJsonAfter(line, ' error=')
-  if (!errorJson) return undefined
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(errorJson)
-  } catch {
-    return undefined
-  }
-
-  const root = getRecord(parsed)
-  const error = root?.error ?? parsed
-  const info = extractModelErrorInfo(error)
-  if (!info) return undefined
-  if (
-    (isGenericProviderErrorMessage(info.message) || isGenericProviderErrorMessage(info.responseErrorMessage))
-    && !hasRichModelErrorInfo(info)
-  ) {
-    return undefined
-  }
-
-  return {
-    ...info,
-    providerId: info.providerId ?? cleanString(readField(line, 'providerID')),
-    providerModelId: info.providerModelId ?? cleanString(readField(line, 'modelID')),
-  }
 }
 
 function readLogfmtValue(line: string, key: string): string | undefined {
@@ -322,20 +248,17 @@ function parseNativeLogLine(
 ): { record: OpenCodeNativeLogEntry; timestampUnreadable: boolean } | null {
   // readField can only match these literals; most lines lack them, and its regex scan is the expensive part.
   if (!line.includes('session.id=') && !line.includes('sessionID=')) return null
-  // OpenCode 1.x writes `session.id`, 2.x `sessionID`.
-  const rawSessionId = readField(line, 'session.id') ?? readField(line, 'sessionID')
+  const rawSessionId = readSessionId(line)
   if (!rawSessionId || !sessionIdSet.has(rawSessionId)) return null
 
   // Read like every other field: a quoted timestamp read raw came back with its
   // quotes and threw on `new Date(...).toISOString()`.
-  const time = readLogfmtValue(line, 'time') ?? readLogfmtValue(line, 'timestamp')
+  const time = readLogfmtValue(line, 'timestamp')
   const level = readLogfmtValue(line, 'level') ?? 'INFO'
-  const service = readField(line, 'service')
-  const msg = readLogfmtValue(line, 'msg') ?? readLogfmtValue(line, 'message') ?? line.trim()
+  const msg = readLogfmtValue(line, 'message') ?? line.trim()
 
   const timestamp = readIsoTimestamp(time)
-  const serviceTag = service ? `[opencode:${service}]` : '[opencode]'
-  const content = `[DEBUG] [${level}] ${serviceTag} ${msg}`
+  const content = `[DEBUG] [${level}] [opencode] ${msg}`
 
   return {
     timestampUnreadable: Boolean(time) && timestamp === null,
@@ -352,7 +275,7 @@ function parseNativeLogLine(
       message: content,
       content,
       sessionId: rawSessionId,
-      data: { level, service: service ?? null, ocNativeLog: true, rawLine: sanitizeDiagnosticText(line) },
+      data: { level, ocNativeLog: true, rawLine: sanitizeDiagnosticText(line) },
     },
   }
 }

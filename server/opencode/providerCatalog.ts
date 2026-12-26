@@ -4,7 +4,7 @@ import { isMockOpenCodeMode } from './factory'
 import {
   OPENCODE_CATALOG_TIMEOUT_MS,
   OPENCODE_CATALOG_REFRESH_TIMEOUT_MS,
-  SDK_OPERATION_TIMEOUT_MS,
+  OPENCODE_OPERATION_TIMEOUT_MS,
   DEFAULT_CONTEXT_WINDOW_LIMIT,
 } from '../lib/constants'
 import { getOpenCodeConnection, type OpenCodeConnection } from './connection'
@@ -15,7 +15,6 @@ type OpenCodeCatalogProvider = OpenCodeCatalogResponse['all'][number]
 
 function buildMockCatalog(): OpenCodeCatalogResponse {
   return {
-    supportsAllModels: true,
     connected: ['openai', 'anthropic', 'google'],
     default: {
       chat: 'openai/codex-mini-latest',
@@ -24,14 +23,12 @@ function buildMockCatalog(): OpenCodeCatalogResponse {
       {
         id: 'openai',
         name: 'OpenAI',
-        env: [],
-        npm: [],
         models: {
           'codex-mini-latest': {
             id: 'codex-mini-latest',
             name: 'Codex Mini Latest',
             status: 'active',
-            capabilities: { reasoning: true, toolcall: true, input: { image: false } },
+            capabilities: { reasoning: true, tools: true, input: { image: false } },
             limit: { context: DEFAULT_CONTEXT_WINDOW_LIMIT },
             cost: { input: 0, output: 0 },
             variants: { low: { reasoningEffort: 'low' }, medium: { reasoningEffort: 'medium' }, high: { reasoningEffort: 'high' } },
@@ -40,7 +37,7 @@ function buildMockCatalog(): OpenCodeCatalogResponse {
             id: 'gpt-5.3-codex',
             name: 'GPT-5.3 Codex',
             status: 'active',
-            capabilities: { reasoning: true, toolcall: true, input: { image: false } },
+            capabilities: { reasoning: true, tools: true, input: { image: false } },
             limit: { context: DEFAULT_CONTEXT_WINDOW_LIMIT },
             cost: { input: 0, output: 0 },
             variants: { low: { reasoningEffort: 'low' }, medium: { reasoningEffort: 'medium' }, high: { reasoningEffort: 'high' }, xhigh: { reasoningEffort: 'xhigh' } },
@@ -50,14 +47,12 @@ function buildMockCatalog(): OpenCodeCatalogResponse {
       {
         id: 'anthropic',
         name: 'Anthropic',
-        env: [],
-        npm: [],
         models: {
           'claude-sonnet-4': {
             id: 'claude-sonnet-4',
             name: 'Claude Sonnet 4',
             status: 'active',
-            capabilities: { reasoning: true, toolcall: true, input: { image: false } },
+            capabilities: { reasoning: true, tools: true, input: { image: false } },
             limit: { context: DEFAULT_CONTEXT_WINDOW_LIMIT },
             cost: { input: 0, output: 0 },
             variants: { high: { thinking: { type: 'enabled', budgetTokens: 16000 } }, max: { thinking: { type: 'enabled', budgetTokens: 31999 } } },
@@ -67,14 +62,12 @@ function buildMockCatalog(): OpenCodeCatalogResponse {
       {
         id: 'google',
         name: 'Google',
-        env: [],
-        npm: [],
         models: {
           'gemini-2.5-pro': {
             id: 'gemini-2.5-pro',
             name: 'Gemini 2.5 Pro',
             status: 'active',
-            capabilities: { reasoning: true, toolcall: true, input: { image: false } },
+            capabilities: { reasoning: true, tools: true, input: { image: false } },
             limit: { context: DEFAULT_CONTEXT_WINDOW_LIMIT },
             cost: { input: 0, output: 0 },
             variants: { high: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'high' } }, max: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'max' } } },
@@ -85,10 +78,7 @@ function buildMockCatalog(): OpenCodeCatalogResponse {
   }
 }
 
-export async function fetchProviderCatalog(
-  signal?: AbortSignal,
-  scope: 'connected' | 'all' = 'connected',
-): Promise<OpenCodeCatalogResponse> {
+export async function fetchProviderCatalog(signal?: AbortSignal): Promise<OpenCodeCatalogResponse> {
   if (isMockOpenCodeMode()) {
     return buildMockCatalog()
   }
@@ -97,7 +87,7 @@ export async function fetchProviderCatalog(
   try {
     const baseUrl = getOpenCodeBaseUrl()
     const connection = await getOpenCodeConnection(baseUrl, signal)
-    return await fetchProviderCatalogWithConnection(baseUrl, connection, signal, scope)
+    return await fetchProviderCatalogWithConnection(baseUrl, connection, signal)
   } catch (error) {
     signal.throwIfAborted()
     throw error
@@ -119,7 +109,6 @@ export function flattenCatalogModels(
     const providerId = provider.id
     const entries = provider.models ? Object.values(provider.models) : []
     for (const model of entries) {
-      if (model.enabled !== true && (model.status ?? 'active') !== 'active') continue
       const inputModalities = model.modalities?.input
       const outputModalities = model.modalities?.output
       models.push({
@@ -135,8 +124,8 @@ export function flattenCatalogModels(
         ...(model.cost?.tiers ? { costTiers: model.cost.tiers } : {}),
         contextWindow: model.limit?.context ?? 0,
         canReason: booleanOrNull(model.capabilities?.reasoning),
-        canUseTools: booleanOrNull(model.capabilities?.toolcall ?? model.capabilities?.tools),
-        canSeeImages: imageCapability(model.capabilities?.input?.image, inputModalities),
+        canUseTools: booleanOrNull(model.capabilities?.tools),
+        canSeeImages: booleanOrNull(model.capabilities?.input?.image),
         ...(inputModalities ? { inputModalities } : {}),
         ...(outputModalities ? { outputModalities } : {}),
         status: model.status ?? 'active',
@@ -164,12 +153,11 @@ export async function refreshProviderCatalog(
     return buildMockCatalog()
   }
 
-  return withProviderCatalogReload((_connection, refresh) => refresh(onReloadState), signal)
+  return withProviderCatalogReload((refresh) => refresh(onReloadState), signal)
 }
 
 export async function withProviderCatalogReload<T>(
   operation: (
-    connection: OpenCodeConnection,
     refresh: (onReloadState?: (state: OpenCodeCatalogReloadState) => void) => Promise<OpenCodeCatalogResponse>,
   ) => Promise<T>,
   signal?: AbortSignal,
@@ -183,7 +171,7 @@ export async function withProviderCatalogReload<T>(
       () => assertProviderCatalogCanReload(baseUrl, connection, reloadSignal),
       () => {
         reloadSignal.throwIfAborted()
-        return operation(connection, (onReloadState) => reloadProviderCatalog(baseUrl, connection, reloadSignal, onReloadState))
+        return operation((onReloadState) => reloadProviderCatalog(baseUrl, connection, reloadSignal, onReloadState))
       },
     )
   } catch (error) {
@@ -214,12 +202,11 @@ function fetchCatalogEndpoint(
   })
 }
 
-async function fetchV2ProviderCatalog(
+async function fetchProviderCatalogWithConnection(
   baseUrl: string,
-  headers: Record<string, string>,
+  connection: OpenCodeConnection,
   signal: AbortSignal,
 ): Promise<OpenCodeCatalogResponse> {
-  const connection: OpenCodeConnection = { protocol: 'v2', version: '', headers }
   const controller = new AbortController()
   signal = AbortSignal.any([signal, controller.signal])
   try {
@@ -250,38 +237,13 @@ async function reloadProviderCatalog(
 ): Promise<OpenCodeCatalogResponse> {
   signal.throwIfAborted()
   onReloadState?.('unknown')
-  if (connection.protocol === 'v2') {
-    const response = await fetchCatalogEndpoint(baseUrl, connection, '/api/location/reload', { method: 'POST' }, signal)
-    if (response.status !== 204) {
-      throw new Error(`OpenCode provider catalog refresh failed with ${response.status}`)
-    }
-  } else {
-    const response = await fetchCatalogEndpoint(baseUrl, connection, '/instance/dispose', { method: 'POST' }, signal)
-    if (!response.ok) {
-      throw new Error(`OpenCode provider catalog refresh failed with ${response.status}`)
-    }
+  const response = await fetchCatalogEndpoint(baseUrl, connection, '/api/location/reload', { method: 'POST' }, signal)
+  if (response.status !== 204) {
+    throw new Error(`OpenCode provider catalog refresh failed with ${response.status}`)
   }
 
   onReloadState?.('completed')
   return fetchProviderCatalogWithConnection(baseUrl, connection, signal)
-}
-
-async function fetchProviderCatalogWithConnection(
-  baseUrl: string,
-  connection: OpenCodeConnection,
-  signal: AbortSignal,
-  scope: 'connected' | 'all' = 'connected',
-) {
-  if (connection.protocol === 'v2') {
-    return fetchV2ProviderCatalog(baseUrl, connection.headers, signal)
-  }
-  const path = scope === 'all' ? '/provider' : '/config/providers'
-  let response = await fetchCatalogEndpoint(baseUrl, connection, path, {}, signal)
-  if (scope === 'all' && response.status === 404) {
-    response = await fetchCatalogEndpoint(baseUrl, connection, '/config/providers', {}, signal)
-  }
-  if (!response.ok) throw new Error(`OpenCode provider catalog request failed with ${response.status}`)
-  return normalizeProviderCatalog(await response.json())
 }
 
 async function assertProviderCatalogCanReload(
@@ -289,9 +251,7 @@ async function assertProviderCatalogCanReload(
   connection: OpenCodeConnection,
   signal: AbortSignal,
 ): Promise<void> {
-  if (connection.protocol !== 'v2') return
-
-  const activeResponse = await fetchCatalogEndpoint(baseUrl, connection, '/api/session/active', {}, signal, SDK_OPERATION_TIMEOUT_MS)
+  const activeResponse = await fetchCatalogEndpoint(baseUrl, connection, '/api/session/active', {}, signal, OPENCODE_OPERATION_TIMEOUT_MS)
   const activeValue: unknown = await readJsonResponse(activeResponse, 'OpenCode active session list')
   if (!isRecord(activeValue) || !isRecord(activeValue.data)) {
     throw new Error('OpenCode active session list returned an unexpected response')
@@ -325,7 +285,7 @@ async function listSessionRequests(
   path: string,
   signal: AbortSignal,
 ): Promise<unknown[]> {
-  const response = await fetchCatalogEndpoint(baseUrl, connection, path, {}, signal, SDK_OPERATION_TIMEOUT_MS)
+  const response = await fetchCatalogEndpoint(baseUrl, connection, path, {}, signal, OPENCODE_OPERATION_TIMEOUT_MS)
   if (response.status === 404) {
     await response.body?.cancel().catch(() => undefined)
     return []
@@ -343,27 +303,6 @@ async function readJsonResponse(response: Response, description: string): Promis
   } catch (cause) {
     if (!(cause instanceof SyntaxError)) throw cause
     throw new Error(`${description} returned invalid JSON`, { cause })
-  }
-}
-
-function normalizeProviderCatalog(data: unknown): OpenCodeCatalogResponse {
-  const record = data && typeof data === 'object' ? data as Record<string, unknown> : {}
-  const all = coerceProviders(record.all)
-  if (all.length > 0 || Array.isArray(record.all)) {
-    return {
-      all,
-      connected: Array.isArray(record.connected) ? record.connected.filter((item): item is string => typeof item === 'string') : [],
-      default: coerceDefaultModels(record.default),
-      supportsAllModels: true,
-    }
-  }
-
-  const providers = coerceProviders(record.providers)
-  return {
-    all: providers,
-    connected: providers.map((provider) => provider.id),
-    default: coerceDefaultModels(record.default),
-    supportsAllModels: true,
   }
 }
 
@@ -414,7 +353,6 @@ function normalizeV2ProviderCatalog(providersValue: unknown, modelsValue: unknow
       .filter((provider) => provider.activation !== 'disabled')
       .map((provider) => provider.id as string),
     default: defaultModel,
-    supportsAllModels: false,
   }
 }
 
@@ -462,7 +400,6 @@ function normalizeV2Model(value: Record<string, unknown>): OpenCodeCatalogProvid
     name: value.name as string,
     ...(typeof value.family === 'string' ? { family: value.family } : {}),
     status: typeof value.status === 'string' ? value.status : 'active',
-    enabled: value.enabled === true,
     cost: {
       input: inputPrices.size === 1 ? costTiers[0]?.input ?? null : null,
       output: outputPrices.size === 1 ? costTiers[0]?.output ?? null : null,
@@ -481,39 +418,6 @@ function normalizeV2Model(value: Record<string, unknown>): OpenCodeCatalogProvid
   }
 }
 
-function coerceProviders(value: unknown): OpenCodeCatalogProvider[] {
-  if (!Array.isArray(value)) return []
-
-  return value
-    .map((provider): OpenCodeCatalogProvider | null => {
-      if (!provider || typeof provider !== 'object') return null
-      const record = provider as Record<string, unknown>
-      if (typeof record.id !== 'string' || typeof record.name !== 'string') return null
-      const models = record.models && typeof record.models === 'object' && !Array.isArray(record.models)
-        ? record.models as OpenCodeCatalogProvider['models']
-        : {}
-      return {
-        id: record.id,
-        name: record.name,
-        ...(Array.isArray(record.env)
-          ? { env: record.env.filter((item): item is string => typeof item === 'string') }
-          : {}),
-        ...(Array.isArray(record.npm)
-          ? { npm: record.npm.filter((item): item is string => typeof item === 'string') }
-          : {}),
-        models,
-      }
-    })
-    .filter((provider): provider is OpenCodeCatalogProvider => provider !== null)
-}
-
-function coerceDefaultModels(value: unknown): Record<string, string> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-  return Object.fromEntries(
-    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-  )
-}
-
 function finiteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
@@ -528,9 +432,4 @@ function stringArray(value: unknown): string[] {
 
 function isImageModality(value: string): boolean {
   return value === 'image' || value === '*/*' || /^image\//i.test(value)
-}
-
-function imageCapability(image: unknown, modalities?: readonly string[]): boolean | null {
-  if (typeof image === 'boolean') return image
-  return modalities ? modalities.some(isImageModality) : null
 }

@@ -1,73 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import {
-  getOpenCodeBasicAuthConfig,
-  getOpenCodeBasicAuthHeader,
-  getOpenCodeV2BasicAuthHeader,
-  hasOpenCodePassword,
-  withOpenCodePasswordAliases,
-} from '../opencodeAuth'
+import { getOpenCodeBasicAuthHeader, getOpenCodePassword, hasOpenCodePassword } from '../opencodeAuth'
+
+const header = (password: string) => `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`
 
 describe('opencode auth helpers', () => {
-  it('returns nullish auth values when no password is configured', () => {
-    expect(getOpenCodeBasicAuthConfig({})).toBeNull()
+  it('returns nothing when no password is configured', () => {
+    expect(getOpenCodePassword({})).toBeUndefined()
     expect(getOpenCodeBasicAuthHeader({})).toBeUndefined()
+    expect(hasOpenCodePassword({})).toBe(false)
   })
 
-  it('builds a basic auth header with the default username', () => {
-    expect(getOpenCodeBasicAuthConfig({ OPENCODE_SERVER_PASSWORD: 'secret' })).toEqual({
-      username: 'opencode',
-      password: 'secret',
-    })
-    expect(getOpenCodeBasicAuthHeader({ OPENCODE_SERVER_PASSWORD: 'secret' })).toBe('Basic b3BlbmNvZGU6c2VjcmV0')
+  it('uses OPENCODE_PASSWORD first, under the fixed username', () => {
+    const env = { OPENCODE_PASSWORD: 'new', OPENCODE_SERVER_PASSWORD: 'fallback', OPENCODE_SERVER_USERNAME: 'ignored' }
+    expect(getOpenCodePassword(env)).toBe('new')
+    expect(getOpenCodeBasicAuthHeader(env)).toBe(header('new'))
   })
 
-  it('uses an explicit username when provided', () => {
-    expect(getOpenCodeBasicAuthHeader({
-      OPENCODE_SERVER_USERNAME: 'looptroop',
-      OPENCODE_SERVER_PASSWORD: 'secret',
-    })).toBe('Basic bG9vcHRyb29wOnNlY3JldA==')
+  it('falls back to OPENCODE_SERVER_PASSWORD when OPENCODE_PASSWORD is blank', () => {
+    const env = { OPENCODE_PASSWORD: ' ', OPENCODE_SERVER_PASSWORD: ' legacy with spaces ' }
+    expect(getOpenCodeBasicAuthHeader(env)).toBe(header(' legacy with spaces '))
+    expect(hasOpenCodePassword(env)).toBe(true)
   })
 
-  it('uses v2 password precedence and its fixed username', () => {
-    expect(getOpenCodeV2BasicAuthHeader({
-      OPENCODE_SERVER_USERNAME: 'custom-v1-user',
-      OPENCODE_PASSWORD: 'v2-secret',
-      OPENCODE_SERVER_PASSWORD: 'v1-secret',
-    })).toBe(`Basic ${Buffer.from('opencode:v2-secret').toString('base64')}`)
-    expect(getOpenCodeV2BasicAuthHeader({ OPENCODE_PASSWORD: ' leading and trailing ' }))
-      .toBe(`Basic ${Buffer.from('opencode: leading and trailing ').toString('base64')}`)
-    expect(getOpenCodeV2BasicAuthHeader({
-      OPENCODE_PASSWORD: ' ',
-      OPENCODE_SERVER_PASSWORD: ' legacy with spaces ',
-    })).toBe(`Basic ${Buffer.from('opencode: legacy with spaces ').toString('base64')}`)
-    expect(getOpenCodeV2BasicAuthHeader({ OPENCODE_PASSWORD: '  ' })).toBeUndefined()
-  })
-
-  it('fills missing or blank aliases and preserves two configured values', () => {
-    expect(withOpenCodePasswordAliases({ OPENCODE_PASSWORD: 'new' })).toEqual({
-      OPENCODE_PASSWORD: 'new',
-      OPENCODE_SERVER_PASSWORD: 'new',
-    })
-    expect(withOpenCodePasswordAliases({ OPENCODE_SERVER_PASSWORD: 'old' })).toEqual({
-      OPENCODE_PASSWORD: 'old',
-      OPENCODE_SERVER_PASSWORD: 'old',
-    })
-    expect(withOpenCodePasswordAliases({ OPENCODE_PASSWORD: 'new', OPENCODE_SERVER_PASSWORD: 'old' })).toEqual({
-      OPENCODE_PASSWORD: 'new',
-      OPENCODE_SERVER_PASSWORD: 'old',
-    })
-    expect(withOpenCodePasswordAliases({ OPENCODE_PASSWORD: '', OPENCODE_SERVER_PASSWORD: 'old' })).toEqual({
-      OPENCODE_PASSWORD: 'old',
-      OPENCODE_SERVER_PASSWORD: 'old',
-    })
-    expect(withOpenCodePasswordAliases({ OPENCODE_PASSWORD: 'new', OPENCODE_SERVER_PASSWORD: '  ' })).toEqual({
-      OPENCODE_PASSWORD: 'new',
-      OPENCODE_SERVER_PASSWORD: 'new',
-    })
-  })
-
-  it('treats whitespace-only aliases as unset', () => {
+  it('preserves surrounding spaces and treats whitespace-only values as unset', () => {
+    expect(getOpenCodeBasicAuthHeader({ OPENCODE_PASSWORD: ' leading and trailing ' }))
+      .toBe(header(' leading and trailing '))
     expect(hasOpenCodePassword({ OPENCODE_PASSWORD: ' ', OPENCODE_SERVER_PASSWORD: '\t' })).toBe(false)
-    expect(hasOpenCodePassword({ OPENCODE_PASSWORD: 'secret', OPENCODE_SERVER_PASSWORD: '' })).toBe(true)
   })
 })

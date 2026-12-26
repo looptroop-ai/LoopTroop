@@ -262,34 +262,20 @@ describe('aged dependency update selection', () => {
     expect(selection.targetVersion).toBe('3.1.0')
   })
 
-  it('allows OpenCode-scoped updates to bypass the release delay', () => {
-    const selection = chooseAgedDependencyTarget({
-      currentVersion: '1.0.0',
-      latestVersion: '1.1.0',
-      now,
-      bypassAgeGate: true,
-      publishTimes: {
-        '1.1.0': '2026-05-12T11:00:00.000Z',
-      },
-    })
-
-    expect(selection.targetVersion).toBe('1.1.0')
-  })
-
   it('chooses only a published stable target from the installed OpenCode major', () => {
-    expect(chooseSameMajorOpenCodeTarget('1.18.21', {
-      '1.18.21': '2026-05-01T00:00:00.000Z',
-      '1.18.32': '2026-05-10T00:00:00.000Z',
-      '1.19.0-beta.1': '2026-05-11T00:00:00.000Z',
-      '2.0.16': '2026-05-12T00:00:00.000Z',
-      '1.18.33': 'not a timestamp',
-    }, ['1.18.21', '1.18.32', '2.0.16'])).toBe('1.18.32')
-    expect(chooseSameMajorOpenCodeTarget('2.0.15', {
-      '1.18.32': '2026-05-10T00:00:00.000Z',
-      '2.0.15': '2026-05-11T00:00:00.000Z',
-      '2.0.16': '2026-05-12T00:00:00.000Z',
-      '2.0.17': '2026-05-13T00:00:00.000Z',
-    }, ['1.18.32', '2.0.15', '2.0.16'])).toBe('2.0.16')
+    expect(chooseSameMajorOpenCodeTarget('2.6.4', {
+      '2.6.4': '2026-05-01T00:00:00.000Z',
+      '2.6.7': '2026-05-10T00:00:00.000Z',
+      '2.7.0-beta.1': '2026-05-11T00:00:00.000Z',
+      '3.0.0': '2026-05-12T00:00:00.000Z',
+      '2.6.8': 'not a timestamp',
+    }, ['2.6.4', '2.6.7', '3.0.0'])).toBe('2.6.7')
+    expect(chooseSameMajorOpenCodeTarget('2.6.5', {
+      '2.2.6': '2026-05-10T00:00:00.000Z',
+      '2.6.5': '2026-05-11T00:00:00.000Z',
+      '2.6.7': '2026-05-12T00:00:00.000Z',
+      '2.6.8': '2026-05-13T00:00:00.000Z',
+    }, ['2.2.6', '2.6.5', '2.6.7'])).toBe('2.6.7')
   })
 })
 
@@ -314,20 +300,20 @@ describe('npm publish-time metadata parsing', () => {
 
   it('reads npm v12 package versions alongside publish times', () => {
     expect(parseNpmViewPackageMetadata(JSON.stringify([{
-      versions: ['2.0.15', '2.0.16'],
+      versions: ['2.6.4', '2.6.7'],
       time: {
         created: '2026-05-01T00:00:00.000Z',
-        '2.0.15': '2026-05-02T00:00:00.000Z',
-        '2.0.16': '2026-05-03T00:00:00.000Z',
-        '2.0.17': '2026-05-04T00:00:00.000Z',
+        '2.6.4': '2026-05-02T00:00:00.000Z',
+        '2.6.7': '2026-05-03T00:00:00.000Z',
+        '2.6.8': '2026-05-04T00:00:00.000Z',
       },
     }]))).toEqual({
-      versions: ['2.0.15', '2.0.16'],
+      versions: ['2.6.4', '2.6.7'],
       times: {
         created: '2026-05-01T00:00:00.000Z',
-        '2.0.15': '2026-05-02T00:00:00.000Z',
-        '2.0.16': '2026-05-03T00:00:00.000Z',
-        '2.0.17': '2026-05-04T00:00:00.000Z',
+        '2.6.4': '2026-05-02T00:00:00.000Z',
+        '2.6.7': '2026-05-03T00:00:00.000Z',
+        '2.6.8': '2026-05-04T00:00:00.000Z',
       },
     })
   })
@@ -335,14 +321,14 @@ describe('npm publish-time metadata parsing', () => {
 
 describe('pinned OpenCode maintenance', () => {
   it.each([
-    ['1.18.21', 'opencode-ai', '1.18.32', 'npm', '12.0.2'],
-    ['1.18.21', 'opencode-ai', '1.18.32', 'bun', '12.0.2'],
-    ['1.18.21', 'opencode-ai', '1.18.32', 'curl', '12.0.2'],
-    ['2.0.15', '@opencode/cli', '2.0.16', 'npm', '12.0.2'],
-    ['2.0.15', '@opencode/cli', '2.0.16', 'bun', '12.0.2'],
-    ['2.0.15', '@opencode/cli', '2.0.16', 'curl', '12.0.2'],
-    ['2.0.15', '@opencode/cli', '2.0.16', 'npm', '11.19.1'],
-  ])('updates v%s of %s to %s through %s with npm %s', (current, packageName, target, method, npmVersion) => {
+    ['2.6.4', '2.6.7', 'npm', '12.0.2'],
+    ['2.6.4', '2.6.7', 'bun', '12.0.2'],
+    ['2.6.4', '2.6.7', 'curl', '12.0.2'],
+    ['2.6.4', '2.6.7', 'npm', '11.19.1'],
+    // Older than LoopTroop runs: still upgraded within OpenCode 2.
+    ['2.2.5', '2.6.7', 'npm', '12.0.2'],
+  ])('updates v%s to %s through %s with npm %s', (current, target, method, npmVersion) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const binDir = makeTempDir('looptroop-opencode-maintenance-bin-')
     const dataDir = makeTempDir('looptroop-opencode-maintenance-data-')
     tempDirs.push(binDir, dataDir)
@@ -367,11 +353,11 @@ describe('pinned OpenCode maintenance', () => {
       "fs.appendFileSync(process.env.OPENCODE_NPM_TRACE, JSON.stringify(args) + '\\n')",
       "if (args[0] === '--version') { process.stdout.write(process.env.OPENCODE_NPM_VERSION + '\\n'); process.exit(0) }",
       "if (args[0] === 'view' && args[2] === 'versions' && args[3] === 'time') {",
-      "  process.stdout.write(JSON.stringify([{ versions: ['1.18.21', '1.18.32', '2.0.15', '2.0.16'], time: { '1.18.21': '2026-09-01T00:00:00.000Z', '1.18.32': '2026-09-10T00:00:00.000Z', '2.0.15': '2026-09-01T00:00:00.000Z', '2.0.16': '2026-09-10T00:00:00.000Z', '2.0.17': '2026-09-11T00:00:00.000Z' } }]))",
+      "  process.stdout.write(JSON.stringify([{ versions: ['2.2.5', '2.6.4', '2.6.7'], time: { '2.2.5': '2026-08-01T00:00:00.000Z', '2.6.4': '2026-09-01T00:00:00.000Z', '2.6.7': '2026-09-10T00:00:00.000Z', '2.6.8': '2026-09-11T00:00:00.000Z' } }]))",
       "  process.exit(0)",
       '}',
       "if (args[0] === 'install' && args.includes('--global')) {",
-      "  if (!args.includes('--allow-scripts=' + process.env.OPENCODE_FIXTURE_PACKAGE + '@' + process.env.OPENCODE_FIXTURE_TARGET) || !args.includes(process.env.OPENCODE_FIXTURE_PACKAGE + '@' + process.env.OPENCODE_FIXTURE_TARGET)) process.exit(1)",
+      "  if (!args.includes('--allow-scripts=@opencode/cli@' + process.env.OPENCODE_FIXTURE_TARGET) || !args.includes('@opencode/cli@' + process.env.OPENCODE_FIXTURE_TARGET)) process.exit(1)",
       "  fs.writeFileSync(process.env.OPENCODE_VERSION_PATH, process.env.OPENCODE_FIXTURE_TARGET)",
       "  process.stdout.write('Upgrade complete\\n')",
       "  process.exit(0)",
@@ -386,7 +372,6 @@ describe('pinned OpenCode maintenance', () => {
     vi.stubEnv('OPENCODE_FIXTURE_VERSION', current)
     vi.stubEnv('OPENCODE_FIXTURE_METHOD', method)
     vi.stubEnv('OPENCODE_NPM_VERSION', npmVersion)
-    vi.stubEnv('OPENCODE_FIXTURE_PACKAGE', packageName)
     vi.stubEnv('OPENCODE_FIXTURE_TARGET', target)
     vi.stubEnv('OPENCODE_VERSION_PATH', versionPath)
     vi.stubEnv('OPENCODE_UPGRADE_TRACE', upgradeTrace)
@@ -413,15 +398,46 @@ describe('pinned OpenCode maintenance', () => {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line) as string[])
-    expect(npmCommands[0]).toEqual(['view', packageName, 'versions', 'time', '--json'])
+    expect(npmCommands[0]).toEqual(['view', '@opencode/cli', 'versions', 'time', '--json'])
     if (method === 'npm') {
       expect(npmCommands).toContainEqual(['--version'])
       if (npmVersion.startsWith('12.')) {
         expect(npmCommands).toContainEqual([
-          'install', '--global', `--allow-scripts=${packageName}@${target}`, `${packageName}@${target}`,
+          'install', '--global', `--allow-scripts=@opencode/cli@${target}`, `@opencode/cli@${target}`,
         ])
       }
     }
+    expect(warn.mock.calls).toEqual(current === '2.2.5'
+      ? [['[dev-preflight] LoopTroop needs OpenCode 2.2.6 or newer and 2.2.5 is installed.']]
+      : [])
+  })
+
+  it('reports an OpenCode 1 install instead of upgrading it', () => {
+    const binDir = makeTempDir('looptroop-opencode-maintenance-bin-')
+    tempDirs.push(binDir)
+    const opencodeSource = [
+      "const args = process.argv.slice(2)",
+      "if (args[0] === '--version') { process.stdout.write('OpenCode 1.19.6\\n'); process.exit(0) }",
+      'process.exit(1)',
+      '',
+    ].join('\n')
+    writeFakeTool(binDir, 'opencode', opencodeSource)
+    // Neither a registry lookup nor an upgrade may run.
+    writeFakeTool(binDir, 'npm', 'process.exit(1)\n')
+    vi.stubEnv('PATH', `${binDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH ?? ''}`)
+    vi.stubEnv('LOOPTROOP_TRUSTED_EXECUTABLE_DIRS', binDir)
+
+    const report = upgradeOpenCodeCli({ logPrefix: '' })
+
+    expect(report).toMatchObject({
+      available: true,
+      checked: false,
+      upgraded: false,
+      deferred: true,
+      deferredReason: 'LoopTroop needs OpenCode 2 (2.2.6 or newer), so OpenCode 1.19.6 was left unchanged. '
+        + 'Run `opencode upgrade --major`, or uninstall it and run `npm install -g @opencode/cli`.',
+      errors: [],
+    })
   })
 
   it('names the actual npm command when an upgrade fails without output', () => {
@@ -429,7 +445,7 @@ describe('pinned OpenCode maintenance', () => {
     tempDirs.push(binDir)
     const opencodeSource = [
       "const args = process.argv.slice(2)",
-      "if (args[0] === '--version') { process.stdout.write('OpenCode 2.0.15\\n'); process.exit(0) }",
+      "if (args[0] === '--version') { process.stdout.write('OpenCode 2.6.4\\n'); process.exit(0) }",
       "if (args[0] === 'upgrade') { process.stdout.write('Using method: npm\\n'); process.exit(0) }",
       'process.exit(1)',
       '',
@@ -437,7 +453,7 @@ describe('pinned OpenCode maintenance', () => {
     const npmSource = [
       'const args = process.argv.slice(2)',
       "if (args[0] === '--version') { process.stdout.write('12.0.2\\n'); process.exit(0) }",
-      "if (args[0] === 'view') { process.stdout.write(JSON.stringify([{ versions: ['2.0.15', '2.0.16'], time: { '2.0.15': '2026-09-01T00:00:00.000Z', '2.0.16': '2026-09-10T00:00:00.000Z' } }])); process.exit(0) }",
+      "if (args[0] === 'view') { process.stdout.write(JSON.stringify([{ versions: ['2.6.4', '2.6.7'], time: { '2.6.4': '2026-09-01T00:00:00.000Z', '2.6.7': '2026-09-10T00:00:00.000Z' } }])); process.exit(0) }",
       "if (args[0] === 'install') process.exit(1)",
       'process.exit(1)',
       '',
@@ -450,7 +466,7 @@ describe('pinned OpenCode maintenance', () => {
     const report = upgradeOpenCodeCli({ logPrefix: '' })
 
     expect(report.errors).toEqual([
-      'npm install --global --allow-scripts=@opencode/cli@2.0.16 @opencode/cli@2.0.16 failed with code 1',
+      'npm install --global --allow-scripts=@opencode/cli@2.6.7 @opencode/cli@2.6.7 failed with code 1',
     ])
   })
 
@@ -462,14 +478,14 @@ describe('pinned OpenCode maintenance', () => {
     const source = [
       "const fs = require('node:fs')",
       'const args = process.argv.slice(2)',
-      "if (args[0] === '--version') { process.stdout.write('OpenCode 1.18.21\\n'); process.exit(0) }",
+      "if (args[0] === '--version') { process.stdout.write('OpenCode 2.6.4\\n'); process.exit(0) }",
       "if (args[0] === 'upgrade') { fs.appendFileSync(process.env.OPENCODE_UPGRADE_TRACE, JSON.stringify(args) + '\\n'); process.stdout.write('Using method: brew\\nOpenCode upgrade skipped: already installed\\n'); process.exit(0) }",
       'process.exit(1)',
       '',
     ].join('\n')
     const npmSource = [
       "const args = process.argv.slice(2)",
-      "if (args[0] === 'view' && args[2] === 'versions' && args[3] === 'time') { process.stdout.write(JSON.stringify([{ versions: ['1.18.21', '1.18.32'], time: { '1.18.21': '2026-09-01T00:00:00.000Z', '1.18.32': '2026-09-10T00:00:00.000Z' } }])); process.exit(0) }",
+      "if (args[0] === 'view' && args[2] === 'versions' && args[3] === 'time') { process.stdout.write(JSON.stringify([{ versions: ['2.6.4', '2.6.7'], time: { '2.6.4': '2026-09-01T00:00:00.000Z', '2.6.7': '2026-09-10T00:00:00.000Z' } }])); process.exit(0) }",
       'process.exit(1)',
       '',
     ].join('\n')
@@ -490,7 +506,7 @@ describe('pinned OpenCode maintenance', () => {
       upgraded: false,
     })
     expect(readFileSync(upgradeTrace, 'utf8').trim().split('\n').map((line) => JSON.parse(line)))
-      .toEqual([['upgrade', '1.18.21']])
+      .toEqual([['upgrade', '2.6.4']])
   })
 })
 
@@ -588,7 +604,7 @@ describe('held dependency detail formatting', () => {
     expect(formatDependencyReleasePolicySummaryLines()).toEqual([
       'Direct npm dependency updates and npm audit fixes wait until a release has been published for 7 days.',
       'Updates are previewed with npm peer resolution; incompatible releases and registry-tarball policy conflicts are held and never forced.',
-      'OpenCode CLI upgrades stay on the installed major; @opencode-ai/sdk updates apply immediately.',
+      'OpenCode CLI upgrades stay on OpenCode 2.',
     ])
   })
 
@@ -601,7 +617,6 @@ describe('held dependency detail formatting', () => {
           name: 'alpha',
           current: '1.0.0',
           target: '1.1.0',
-          bypassedAgeGate: false,
         },
       ],
       updatedDevDependencyDetails: [
@@ -609,7 +624,6 @@ describe('held dependency detail formatting', () => {
           name: 'beta',
           current: '2.0.0',
           target: '2.1.0',
-          bypassedAgeGate: false,
         },
       ],
     })

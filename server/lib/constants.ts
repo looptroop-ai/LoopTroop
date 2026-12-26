@@ -4,11 +4,11 @@ import { SHARED_PROFILE_DEFAULTS } from '@shared/profileDefaults'
 export const COUNCIL_RESPONSE_TIMEOUT_MS = SHARED_PROFILE_DEFAULTS.councilResponseTimeout
 /** Delay before retry after OpenCode adapter error */
 export const ADAPTER_RETRY_DELAY_MS = 2000
-/** Default SDK operation timeout */
-export const SDK_OPERATION_TIMEOUT_MS = 5000
-/** Total provider catalog read budget, including protocol discovery and fallback */
+/** Default timeout for one OpenCode request */
+export const OPENCODE_OPERATION_TIMEOUT_MS = 5000
+/** Total provider catalog read budget, including the server check */
 export const OPENCODE_CATALOG_TIMEOUT_MS = 25_000
-/** Total provider reload budget, including safety checks, disposal, and catalog read */
+/** Total provider reload budget, including safety checks, reload and catalog read */
 export const OPENCODE_CATALOG_REFRESH_TIMEOUT_MS = 55_000
 /** Delays between OpenCode session creation retries */
 export const OPENCODE_SESSION_CREATE_RETRY_DELAYS_MS = [1000, 3000, 7000] as const
@@ -34,8 +34,6 @@ export const SQLITE_BUSY_TIMEOUT_MS = 5000
 export const DEFAULT_CONTEXT_WINDOW_LIMIT = 200_000
 /** Default token budget for OpenCode prompt context assembly */
 export const DEFAULT_OPENCODE_TOKEN_BUDGET = 100_000
-/** Min timeout for OpenCode prompt operations */
-export const PROMPT_MIN_TIMEOUT_MS = 10_000
 /** Max timeout for OpenCode prompt operations */
 export const PROMPT_MAX_TIMEOUT_MS = 30_000
 

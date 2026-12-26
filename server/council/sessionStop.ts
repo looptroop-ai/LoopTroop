@@ -1,6 +1,6 @@
 import type { OpenCodeAdapter } from '../opencode/adapter'
 import { SessionManager } from '../opencode/sessionManager'
-import { SDK_OPERATION_TIMEOUT_MS } from '../lib/constants'
+import { OPENCODE_OPERATION_TIMEOUT_MS } from '../lib/constants'
 
 const COUNCIL_STOP_ATTEMPTS = 2
 
@@ -11,14 +11,14 @@ export type CouncilSessionWaitOutcome = 'session_ready' | 'execution_settled' | 
  *
  * A prompt request may ignore its abort signal forever, but cleanup cannot
  * wait forever for that request to settle before sending the remote stop. If
- * creation has not published an id within the normal SDK operation window,
+ * creation has not published an id within the normal OpenCode operation window,
  * the caller must preserve the unresolved ownership rather than claiming that
  * cleanup succeeded.
  */
 export async function waitForCouncilSession(
   sessionReady: Promise<void>,
   executionSettled: Promise<void>,
-  timeoutMs: number = SDK_OPERATION_TIMEOUT_MS,
+  timeoutMs: number = OPENCODE_OPERATION_TIMEOUT_MS,
 ): Promise<CouncilSessionWaitOutcome> {
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined
   try {

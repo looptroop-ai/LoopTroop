@@ -17,7 +17,6 @@ import type { OpenCodeToolPolicy } from '../opencode/toolPolicy'
 import { parseModelRef } from '../opencode/types'
 import { getSessionPermissionOwnership, getStoredSessionOwnership, SessionManager, type SessionOwnership } from '../opencode/sessionManager'
 import { resolveOpenCodePermissions } from '../opencode/toolPolicy'
-import { PROMPT_MIN_TIMEOUT_MS, PROMPT_MAX_TIMEOUT_MS } from '../lib/constants'
 import { PROM54_CONTINUE_TEXT } from '../prompts/index'
 import {
   attachContinuationDiagnostics,
@@ -391,17 +390,12 @@ function isOpenCodeRetryProgressEvent(event: StreamEvent): boolean {
     case 'text':
     case 'reasoning':
       return Boolean(event.complete || event.delta?.trim() || event.text?.trim())
-    case 'part_summary':
-      return event.partType !== 'retry'
     case 'tool':
     case 'step':
     case 'session_error':
     case 'permission':
     case 'question':
-    case 'todo':
-    case 'file_edited':
     case 'debug_event':
-    case 'part_removed':
     case 'done':
       return true
     default:
@@ -767,21 +761,6 @@ async function runBudgetedSessionPrompt({
     ticketDir: ticketPaths.ticketDir,
   } : true
   const permission = resolveOpenCodePermissions(toolPolicy, questionsPermitted, true)
-  /**
-   * Watchdog for a stream that goes quiet *after the model has finished*.
-   *
-   * Snapshotted once and never disarmed on suspend, which is safe rather than
-   * lucky: the adapter only arms it after a `step=finish` carrying `stop` or
-   * `end_turn` (`subscribeToEvents`). A model blocked on the question tool has
-   * not finished its turn — the step is still open, waiting on a tool result —
-   * so the watchdog is not running during a wait and cannot cut one short. If
-   * that activation condition is ever widened to other finish reasons, this
-   * becomes a static clock ticking through a human wait and has to be re-armed
-   * from the budget like the deadline timer above.
-   */
-  const stepFinishSafetyMs = promptTimeoutMs === undefined || promptTimeoutMs <= 0
-    ? undefined
-    : Math.min(Math.max(promptTimeoutMs / 10, PROMPT_MIN_TIMEOUT_MS), PROMPT_MAX_TIMEOUT_MS)
   const promptOptions: PromptSessionOptions = {
     ...(combinedSignal ? { signal: combinedSignal } : {}),
     ...(parsedModel ? { model: parsedModel } : {}),
@@ -789,7 +768,6 @@ async function runBudgetedSessionPrompt({
     ...(variant ? { variant } : {}),
     ...(permission ? { permission, autoApprovePermissions: true } : {}),
     permissionGuard,
-    ...(stepFinishSafetyMs !== undefined ? { stepFinishSafetyMs } : {}),
   }
   let sessionErrorEvent: SessionErrorStreamEvent | undefined
   let latestStepFinishReason: string | undefined

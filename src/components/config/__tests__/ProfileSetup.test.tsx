@@ -1387,18 +1387,16 @@ describe('ProfileSetup', () => {
   })
 
   it('shows the backend advice for a refusal, which knows whether a password was sent', async () => {
-    // One sentence telling everyone to set OPENCODE_PASSWORD was wrong for a
-    // v1 server, which reads other variables, and for a password that was wrong.
+    // One sentence telling everyone to set OPENCODE_PASSWORD was wrong when the
+    // password sent was simply incorrect.
     mockOpenCodeRefusal({
       credentialsSent: true,
-      advice: 'OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD for v2, or OPENCODE_SERVER_PASSWORD '
-        + 'and OPENCODE_SERVER_USERNAME for v1, then run `looptroop restart`.',
+      advice: 'OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD, then run `looptroop restart`.',
     })
     const { rendered } = await renderProfileSetup()
     expect(await screen.findByText('OpenCode not connected')).toBeInTheDocument()
     expect(rendered.container).toHaveTextContent(
-      'OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD for v2, or OPENCODE_SERVER_PASSWORD '
-        + 'and OPENCODE_SERVER_USERNAME for v1, then run looptroop restart.',
+      'OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD, then run looptroop restart.',
     )
     expect(screen.getByText('looptroop restart').tagName).toBe('CODE')
     expect(rendered.container).not.toHaveTextContent('refused LoopTroop\'s sign-in')
@@ -1407,15 +1405,15 @@ describe('ProfileSetup', () => {
     mockOpenCodeRefusal({
       credentialsSent: false,
       advice: 'OpenCode requires a password, and none is configured. Set OPENCODE_PASSWORD to that server\'s password, '
-        + 'and OPENCODE_SERVER_USERNAME too if a v1 server\'s user is not `opencode`, then run `looptroop restart`.',
+        + 'then run `looptroop restart`.',
     })
     const second = await renderProfileSetup()
     expect(await screen.findByText('OpenCode not connected')).toBeInTheDocument()
     expect(second.rendered.container).toHaveTextContent(
       'OpenCode requires a password, and none is configured. Set OPENCODE_PASSWORD to that server\'s password, '
-        + 'and OPENCODE_SERVER_USERNAME too if a v1 server\'s user is not opencode, then run looptroop restart.',
+        + 'then run looptroop restart.',
     )
-    expect(screen.getByText('opencode').tagName).toBe('CODE')
+    expect(screen.getByText('looptroop restart').tagName).toBe('CODE')
     expect(second.rendered.container).not.toHaveTextContent('`')
   })
 

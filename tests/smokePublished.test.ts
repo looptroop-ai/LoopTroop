@@ -160,7 +160,7 @@ describe('planMatrix', () => {
     // No `installer`: nothing in the workflow provisions it, so a leg set to it
     // would run with no OpenCode at all and fail for a reason that looks like
     // the release's fault.
-    const allowed = new Set(['npm', 'npm-v1', 'adopt', 'mock', 'none'])
+    const allowed = new Set(['npm', 'adopt', 'mock', 'none'])
     for (const leg of planMatrix({ tier: 'weekly' })) {
       expect(allowed.has(leg.opencode), `${leg.name} has opencode=${leg.opencode}`).toBe(true)
     }
@@ -172,25 +172,17 @@ describe('planMatrix', () => {
     // Mock mode cannot see that class of defect, so at least one Windows leg
     // has to install OpenCode from npm and start a real daemon.
     const windowsNpmOpencode = planMatrix({ tier: 'weekly' })
-      .filter((leg) => leg.os.startsWith('windows') && ['npm', 'npm-v1'].includes(leg.opencode))
+      .filter((leg) => leg.os.startsWith('windows') && leg.opencode === 'npm')
     expect(windowsNpmOpencode.length).toBeGreaterThan(0)
   })
 
-  it('keeps the published npm channel name while using v2 on supported platforms and v1 on Windows', () => {
+  it('keeps the published npm channel name on every platform', () => {
     const npmLegs = planMatrix({ tier: 'weekly', only: ['npm'] })
     expect(npmLegs.map(({ name, channel, os, opencode }) => ({ name, channel, os, opencode }))).toEqual([
       { name: 'npm (ubuntu-latest)', channel: 'npm', os: 'ubuntu-latest', opencode: 'npm' },
       { name: 'npm (macos-latest)', channel: 'npm', os: 'macos-latest', opencode: 'npm' },
-      { name: 'npm (windows-latest)', channel: 'npm', os: 'windows-latest', opencode: 'npm-v1' },
+      { name: 'npm (windows-latest)', channel: 'npm', os: 'windows-latest', opencode: 'npm' },
     ])
-
-    for (const leg of planMatrix({ tier: 'weekly' })) {
-      if (leg.os.startsWith('windows')) expect(leg.opencode, leg.name).toBe('npm-v1')
-      if (leg.opencode === 'npm-v1') expect(leg.os.startsWith('windows'), leg.name).toBe(true)
-      if (leg.opencode === 'npm' || leg.opencode === 'adopt') {
-        expect(['ubuntu-latest', 'macos-latest']).toContain(leg.os)
-      }
-    }
   })
 
   it('never leaves a daemon leg on mock OpenCode', () => {
@@ -706,10 +698,7 @@ describe('adopted OpenCode readiness', () => {
   it('shares credentials and requires authenticated v2 info readiness', async () => {
     const password = 'fixture-password'
     const credentials = createOpenCodeAdoptCredentials(password)
-    expect(credentials.env).toEqual({
-      OPENCODE_PASSWORD: password,
-      OPENCODE_SERVER_PASSWORD: password,
-    })
+    expect(credentials.env).toEqual({ OPENCODE_PASSWORD: password })
     expect(credentials.headers.Authorization).toBe(
       `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`,
     )
@@ -722,7 +711,7 @@ describe('adopted OpenCode readiness', () => {
         authorization: headers.get('authorization'),
         connection: headers.get('connection'),
       })
-      return new Response(JSON.stringify({ version: '2.0.16', pid: 321 }), {
+      return new Response(JSON.stringify({ version: '2.6.7', pid: 321 }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
@@ -777,8 +766,8 @@ describe('adopted OpenCode readiness', () => {
   it.each([
     ['v1 info', { version: '1.18.32', pid: 321 }],
     ['config response', { config: {} }],
-    ['missing pid', { version: '2.0.16' }],
-    ['invalid pid', { version: '2.0.16', pid: 0 }],
+    ['missing pid', { version: '2.6.7' }],
+    ['invalid pid', { version: '2.6.7', pid: 0 }],
   ])('rejects %s as unverified v2 readiness', async (_label, payload) => {
     const fetchImpl: typeof fetch = async () => new Response(JSON.stringify(payload), { status: 200 })
     expect(await openCodeAnswers(4096, {}, fetchImpl)).toBe(false)

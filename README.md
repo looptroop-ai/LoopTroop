@@ -231,9 +231,9 @@ uninstalling, download verification, and channel availability.
   coding, because it ends in a pull request. Installed for you via Homebrew, Scoop, Chocolatey, WinGet and the AUR;
   **not** installed if you used npm, bun, pnpm, Yarn or the standalone
   executable, which have no way to declare a dependency.
-- **OpenCode**, with a configured provider and available model. LoopTroop starts
-  the installed CLI when no server is already reachable, and detects v1 or v2
-  automatically. It does not install OpenCode for you.
+- **OpenCode 2.2.6 or newer**, with a configured provider and available model.
+  LoopTroop starts the installed CLI when no server is already reachable. It
+  does not install OpenCode for you.
 
 ## What is LoopTroop?
 

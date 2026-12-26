@@ -169,7 +169,7 @@ describe('the Node floor is stated once', () => {
    * Every version of the floor's or the pin's major is read — they need not be
    * the same major, and the toolchain moving to a new major while the floor
    * stays is the ordinary case. A `v` prefix is how these files name a runtime
-   * rather than a requirement: the standalone builder's `v26.9.0` is not a
+   * rather than a requirement: the standalone builder's `v26.15.1` is not a
    * floor, and would read as a stray one the day the floor reached Node 26.
    * `scripts/sync-node-floor.ts` rewrites exactly the forms this accepts.
    */

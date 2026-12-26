@@ -192,6 +192,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Bead and pull request diffs read the same whatever prefixes the user's Git config sets, and bead diffs show non-ASCII file names.
 - A setup plan regeneration that cannot stop the running sessions, and a plan save on a ticket being canceled, answer with the reason.
 - A refused OpenCode 2.x event stream no longer hangs.
+- A turn that fails with only "Provider returned error" now shows the cause recorded in the OpenCode 2 log.
+- When OpenCode 2 retries a provider request that needs your action, such as a used-up free tier, the ticket log shows the reason, the suggested action and its link.
 - The setup plan view lists the commands of each step instead of `[object Object]`.
 - Diffs count and show changed lines whose own text starts with `--` or `++`, such as SQL comments, and the line numbers after them are right.
 - Approval panes and Manual QA open after 10 seconds when the saved draft cannot be read, instead of staying locked.

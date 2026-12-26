@@ -479,6 +479,44 @@ describe("OpenCode v2 live-only event coverage", () => {
     },
   );
 
+  it("attributes text followed by ephemeral idle events without treating them as durable history", async () => {
+    const step = { sessionID: "session-1", assistantMessageID: "assistant-own" };
+    const textPart = { ...step, ordinal: 0 };
+    const server = createLiveOnlyServer({
+      onPrompt(emit) {
+        inboxLifecycle(startCursor + 1, "inbox-own").forEach(emit);
+        emit({ type: "session.step.started", seq: startCursor + 4, data: step });
+        emit({ type: "session.text.started", seq: startCursor + 5, data: textPart });
+        emit({
+          type: "session.text.ended",
+          seq: startCursor + 6,
+          data: { ...textPart, text: "live answer" },
+        });
+        emit({
+          type: "session.status",
+          data: { sessionID: "session-1", status: { type: "idle" } },
+        });
+        emit({ type: "session.idle", data: { sessionID: "session-1" } });
+        emit({
+          type: "session.step.ended",
+          seq: startCursor + 7,
+          data: { ...step, finish: "stop" },
+        });
+        emit({
+          type: "session.execution.succeeded",
+          seq: startCursor + 8,
+          data: { sessionID: "session-1" },
+        });
+      },
+    });
+
+    await expect(
+      server.adapter.promptSession("session-1", promptParts),
+    ).resolves.toBe("live answer");
+    expect(server.promptPostCount).toBe(1);
+    expect(server.logPayloadCount).toBe(0);
+  });
+
   it("accepts first-token and archive history before unarchiving on dispatch", async () => {
     const data = { sessionID: "session-1" };
     const server = createLiveOnlyServer({

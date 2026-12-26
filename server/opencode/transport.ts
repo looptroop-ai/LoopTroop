@@ -119,10 +119,10 @@ export type OpenCodeTransportEvent =
     };
 
 export interface OpenCodeTransportEventEnvelope {
-  /** Absent when a known durable event only advances the session cursor. */
+  /** Absent when a known durable event or an accounted log watermark only advances the cursor. */
   event?: OpenCodeTransportEvent;
   cursor?: number;
-  /** Previous cursor on an uninterrupted public stream, which omits internal durable events. */
+  /** Previous accounted cursor before a legal public/replay omission or watermark tail. */
   observedAfter?: number;
   /** Missing replay or an unmapped durable event makes this and later events unsafe. */
   coverageGap?: true;
@@ -146,10 +146,15 @@ export interface OpenCodeSessionLog {
   events: OpenCodeTransportEventEnvelope[];
   /** The `log.synced` cursor is a watermark, not proof that earlier payloads were replayed. */
   cursor?: number;
-  /** False when a requested sequence was omitted or an event this client cannot map. */
+  /** Whether the requested range through `cursor` is fully accounted for. */
   coverageComplete?: boolean;
   /** True when replay included a durable event this client could not map. */
   hasUnmappedEvents?: boolean;
+  /**
+   * Retention was proved earlier or anchored by this replay's first contiguous payload.
+   * This evidence lets a completed retained replay account for later legal omissions.
+   */
+  hasRetainedHistory?: true;
 }
 
 export const OPEN_CODE_V2_EVENT_SYNC_TIMEOUT_MS = 30_000;

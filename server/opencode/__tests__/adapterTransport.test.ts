@@ -2495,6 +2495,69 @@ describe('OpenCode adapter transport orchestration', () => {
     expect(transport.dispatchPrompt).toHaveBeenCalledTimes(1)
   })
 
+  it('recovers through retained replay gaps and an accounted watermark tail without resubmitting', async () => {
+    let dispatched = false
+    const { transport, source, markDispatched } = createV2Transport({
+      dispatchPrompt: vi.fn(async () => {
+        dispatched = true
+        markDispatched()
+        source.fail(new Error('SSE disconnected before retained replay'))
+        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+      }),
+      readSessionLog: vi.fn(async (_sessionId, after) => {
+        if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
+        if (!dispatched) return { events: [], cursor: after, coverageComplete: true }
+        return after === 50 ? {
+          events: [
+            inboxEvent('inbox_enqueued', 'inbox-own', 51),
+            { ...executionEvent('execution_started', 53), observedAfter: 51 },
+            inboxEvent('inbox_delivered', 'inbox-own', 54),
+            { ...executionEvent('execution_terminal', 56), observedAfter: 54 },
+            { cursor: 58, observedAfter: 56 },
+          ],
+          cursor: 58,
+          coverageComplete: true,
+          hasRetainedHistory: true as const,
+        } : { events: [], cursor: after, coverageComplete: true, hasRetainedHistory: true as const }
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
+      .resolves.toBe('current answer')
+    expect(transport.readSessionLog).toHaveBeenCalledWith('session-1', 50, undefined)
+    expect(transport.dispatchPrompt).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects the same replay gaps without retained-history evidence', async () => {
+    let dispatched = false
+    const { transport, source } = createV2Transport({
+      dispatchPrompt: vi.fn(async () => {
+        dispatched = true
+        source.fail(new Error('SSE disconnected before unproved replay'))
+        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+      }),
+      readSessionLog: vi.fn(async (_sessionId, after) => {
+        if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
+        if (!dispatched) return { events: [], cursor: after, coverageComplete: true }
+        return {
+          events: [
+            inboxEvent('inbox_enqueued', 'inbox-own', 51),
+            { ...executionEvent('execution_started', 53), observedAfter: 51 },
+            inboxEvent('inbox_delivered', 'inbox-own', 54),
+            { ...executionEvent('execution_terminal', 56), observedAfter: 54 },
+            { cursor: 58, observedAfter: 56 },
+          ],
+          cursor: 58,
+          coverageComplete: true,
+        }
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
+      .rejects.toThrow('OpenCode v2 history is incomplete; durable event sequences cannot certify accepted prompt completion')
+    expect(transport.dispatchPrompt).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects a terminal snapshot if another prompt arrives while that snapshot is loading', async () => {
     let reads = 0
     let markSnapshotStarted: (() => void) | undefined

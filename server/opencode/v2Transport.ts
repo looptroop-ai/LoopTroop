@@ -93,6 +93,10 @@ interface SessionLogScan {
   coverageComplete: boolean;
   hasWatermark: boolean;
   hasUnmappedEvents: boolean;
+  /** Retention was proved before this scan or anchored by its first contiguous payload. */
+  hasRetainedHistory: boolean;
+  hasSequenceOmissions: boolean;
+  replayedEventCount: number;
 }
 
 interface NativeToolCallContext {
@@ -307,6 +311,8 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
   private readonly baseUrl: URL;
   private readonly headers: Headers;
   private readonly fetcher: typeof globalThis.fetch;
+  /** Proof that a session's log retains payloads, rather than emitting watermarks only. */
+  private readonly retainedLogSessions = new Set<string>();
 
   constructor(baseUrl: string, options: FetchOptions = {}) {
     this.baseUrl = new URL(baseUrl);
@@ -618,7 +624,10 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     }
     let cursor = scan.cursor;
     let coverageComplete =
-      scan.coverageComplete && scan.hasWatermark && !scan.hasUnmappedEvents;
+      scan.coverageComplete &&
+      scan.hasWatermark &&
+      !scan.hasUnmappedEvents &&
+      !(scan.hasSequenceOmissions && scan.replayedEventCount === 0);
     if (
       afterCursor !== undefined &&
       !coverageComplete &&
@@ -810,6 +819,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
       ...(scan.hasWatermark ? { cursor: scan.cursor } : {}),
       coverageComplete: scan.coverageComplete && scan.hasWatermark,
       ...(scan.hasUnmappedEvents ? { hasUnmappedEvents: true } : {}),
+      ...(scan.hasRetainedHistory ? { hasRetainedHistory: true as const } : {}),
     };
   }
 
@@ -1481,6 +1491,14 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     }
   }
 
+  private rememberRetainedLogSession(sessionId: string): void {
+    this.retainedLogSessions.delete(sessionId);
+    this.retainedLogSessions.add(sessionId);
+    if (this.retainedLogSessions.size <= SESSION_LIST_LIMIT) return;
+    const oldest = this.retainedLogSessions.values().next().value;
+    if (oldest !== undefined) this.retainedLogSessions.delete(oldest);
+  }
+
   private async scanSessionLog(
     sessionId: string,
     after: number | undefined,
@@ -1499,10 +1517,16 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
       "OpenCode v2 session log did not reach log.synced",
     );
     let connection: SseConnection | undefined;
-    let maxSequence = after ?? -1;
-    let lastCoveredSequence = after ?? -1;
+    const baselineSequence = after ?? -1;
+    let maxSequence = baselineSequence;
+    let lastCoveredSequence = baselineSequence;
     let coverageComplete = true;
     let hasUnmappedEvents = false;
+    const hadRetainedHistory = this.retainedLogSessions.has(sessionId);
+    let hasRetainedHistory = hadRetainedHistory;
+    let recoveryRetentionProven = hadRetainedHistory;
+    let hasSequenceOmissions = false;
+    let replayedEventCount = 0;
     const seen = new Set<number>();
     try {
       connection = await this.openSse(
@@ -1534,31 +1558,73 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
               "OpenCode v2 session log watermark precedes the requested or observed cursor",
             );
           }
-          if (!hasWatermark || lastCoveredSequence !== watermark) {
+          if (watermark !== undefined && watermark > lastCoveredSequence) {
+            hasSequenceOmissions = true;
+          }
+          // OpenCode shares the aggregate sequence space with internal durable buses.
+          // A completed retained-log read accounts for those omissions, including a tail
+          // beyond the last public event. Without any retained payload evidence, an
+          // advancing marker alone cannot prove what a disconnected live stream missed.
+          if (
+            !hasWatermark ||
+            !coverageComplete ||
+            (!hasRetainedHistory && watermark !== baselineSequence)
+          ) {
             coverageComplete = false;
+          }
+          if (
+            coverageComplete &&
+            watermark !== undefined &&
+            watermark > lastCoveredSequence
+          ) {
+            onEvent?.({
+              cursor: watermark,
+              ...(watermark > lastCoveredSequence + 1
+                ? { observedAfter: lastCoveredSequence }
+                : {}),
+            });
+            lastCoveredSequence = watermark;
           }
           return {
             cursor: Math.max(maxSequence, watermark ?? -1),
             coverageComplete,
             hasWatermark,
             hasUnmappedEvents,
+            hasRetainedHistory: recoveryRetentionProven,
+            hasSequenceOmissions,
+            replayedEventCount,
           };
         }
 
         const durable = asRecord(event.durable);
         const aggregateID = stringValue(durable?.aggregateID);
         const sequence = numberValue(durable?.seq);
-        if (aggregateID !== sessionId || sequence === undefined) {
+        if (
+          aggregateID !== sessionId ||
+          sequence === undefined ||
+          !Number.isSafeInteger(sequence) ||
+          sequence < 0
+        ) {
           throw new Error(
             "OpenCode v2 session log returned an event without its session cursor",
           );
         }
         maxSequence = Math.max(maxSequence, sequence);
+        hasRetainedHistory = true;
+        this.rememberRetainedLogSession(sessionId);
         if (after !== undefined && sequence <= after) continue;
         if (seen.has(sequence)) continue;
         seen.add(sequence);
-        if (sequence !== lastCoveredSequence + 1) coverageComplete = false;
-        if (sequence > lastCoveredSequence) lastCoveredSequence = sequence;
+        if (replayedEventCount === 0 && sequence === baselineSequence + 1) {
+          // A contiguous first retained payload anchors this replay. Later holes can
+          // only be server-filtered events; a leading hole needs earlier proof.
+          recoveryRetentionProven = true;
+        }
+        replayedEventCount++;
+        const previousSequence = lastCoveredSequence;
+        if (sequence > previousSequence + 1) hasSequenceOmissions = true;
+        if (sequence <= previousSequence) coverageComplete = false;
+        else lastCoveredSequence = sequence;
         if (relatedSessions) {
           observeSessionCreated(event, relatedSessions);
           const eventSessionId = rawSessionId(event);
@@ -1567,8 +1633,17 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
           }
         }
         const mapped = mapV2Event(event, sessionId, mappingState, true);
-        if (mapped) onEvent?.(relatedSessions ? withPermissionDirectory(mapped, event, relatedSessions) : mapped);
-        else {
+        if (mapped) {
+          const enriched = relatedSessions
+            ? withPermissionDirectory(mapped, event, relatedSessions)
+            : mapped;
+          onEvent?.({
+            ...enriched,
+            ...(sequence > previousSequence + 1
+              ? { observedAfter: previousSequence }
+              : {}),
+          });
+        } else {
           coverageComplete = false;
           hasUnmappedEvents = true;
         }
@@ -1719,7 +1794,11 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
                 replayState,
                 relatedSessions,
               );
-              const replayGap = coverageGap || !replay.coverageComplete;
+              const replayGap =
+                coverageGap ||
+                !replay.coverageComplete ||
+                (replay.hasSequenceOmissions &&
+                  (!replay.hasRetainedHistory || replay.replayedEventCount === 0));
               const pendingPermissions = !replayGap && fetchPendingPermissions
                 ? this.mapPendingPermissionResponses(
                     permissionSessionIds,

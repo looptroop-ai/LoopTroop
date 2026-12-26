@@ -752,6 +752,7 @@ describe("OpenCode v2 fetch transport", () => {
       events: [],
       cursor: 4,
       coverageComplete: true,
+      hasRetainedHistory: true,
     });
   });
 
@@ -905,7 +906,7 @@ describe("OpenCode v2 fetch transport", () => {
     },
   );
 
-  it("detects both a missing history prefix and a missing watermark tail", async () => {
+  it("accepts reserved prefix, internal, and watermark-tail omissions in retained replay", async () => {
     let reads = 0;
     const { transport } = createTransport((request) => {
       if (!request.url.pathname.endsWith("/log"))
@@ -914,30 +915,111 @@ describe("OpenCode v2 fetch transport", () => {
       if (reads === 1) {
         return eventStream([
           {
-            type: "session.execution.succeeded",
-            data: { sessionID: "session-1" },
+            type: "session.instructions.updated",
+            data: { sessionID: "session-1", delta: {} },
             durable: { aggregateID: "session-1", seq: 1 },
           },
           { type: "log.synced", aggregateID: "session-1", seq: 1 },
         ]);
       }
+      if (reads === 2) {
+        expect(request.url.searchParams.get("after")).toBe("4");
+        return eventStream([
+          {
+            type: "session.inbox.enqueued",
+            data: { sessionID: "session-1", inboxID: "inbox-1" },
+            durable: { aggregateID: "session-1", seq: 5 },
+          },
+          {
+            type: "session.execution.succeeded",
+            data: { sessionID: "session-1" },
+            durable: { aggregateID: "session-1", seq: 8 },
+          },
+          { type: "log.synced", aggregateID: "session-1", seq: 9 },
+        ]);
+      }
+      expect(request.url.searchParams.get("after")).toBe("9");
       return eventStream([
-        {
-          type: "session.execution.succeeded",
-          data: { sessionID: "session-1" },
-          durable: { aggregateID: "session-1", seq: 0 },
-        },
-        { type: "log.synced", aggregateID: "session-1", seq: 1 },
+        { type: "log.synced", aggregateID: "session-1", seq: 10 },
       ]);
     });
 
-    await expect(transport.readSessionLog("session-1")).resolves.toMatchObject({
+    const firstReplay = await transport.readSessionLog("session-1");
+    expect(firstReplay).toMatchObject({
+      events: [{ cursor: 1 }],
+      cursor: 1,
+      coverageComplete: true,
+    });
+    expect(firstReplay).not.toHaveProperty("hasRetainedHistory");
+    await expect(transport.readSessionLog("session-1", 4)).resolves.toEqual({
+      events: [
+        {
+          cursor: 5,
+          event: {
+            type: "inbox_enqueued",
+            sessionId: "session-1",
+            inboxID: "inbox-1",
+          },
+        },
+        {
+          cursor: 8,
+          observedAfter: 5,
+          event: {
+            type: "execution_terminal",
+            sessionId: "session-1",
+            outcome: "succeeded",
+          },
+        },
+        { cursor: 9 },
+      ],
+      cursor: 9,
+      coverageComplete: true,
+      hasRetainedHistory: true,
+    });
+    await expect(transport.readSessionLog("session-1", 9)).resolves.toEqual({
+      events: [{ cursor: 10 }],
+      cursor: 10,
+      coverageComplete: true,
+      hasRetainedHistory: true,
+    });
+  });
+
+  it("bounds retained-history proof and fails closed after an old session is evicted", async () => {
+    const { transport } = createTransport((request) => {
+      if (!request.url.pathname.endsWith("/log"))
+        throw new Error(`Unexpected ${request.method} ${request.url}`);
+      const after = request.url.searchParams.get("after");
+      const sessionId = decodeURIComponent(request.url.pathname.split("/").at(-2)!);
+      if (after !== null)
+        return eventStream([
+          { type: "log.synced", aggregateID: sessionId, seq: 1 },
+        ]);
+      return eventStream([
+        {
+          type: "session.instructions.updated",
+          data: { sessionID: sessionId, delta: {} },
+          durable: { aggregateID: sessionId, seq: 0 },
+        },
+        { type: "log.synced", aggregateID: sessionId, seq: 0 },
+      ]);
+    });
+
+    for (let index = 0; index <= SESSION_LIST_LIMIT; index++) {
+      await transport.readSessionLog(`session-${index}`);
+    }
+
+    await expect(transport.readSessionLog("session-0", 0)).resolves.toMatchObject({
+      events: [],
       cursor: 1,
       coverageComplete: false,
     });
-    await expect(transport.readSessionLog("session-1")).resolves.toMatchObject({
+    await expect(
+      transport.readSessionLog(`session-${SESSION_LIST_LIMIT}`, 0),
+    ).resolves.toMatchObject({
+      events: [{ cursor: 1 }],
       cursor: 1,
-      coverageComplete: false,
+      coverageComplete: true,
+      hasRetainedHistory: true,
     });
   });
 
@@ -1178,7 +1260,7 @@ describe("OpenCode v2 fetch transport", () => {
     expect(eventSignals[0]?.aborted).toBe(true);
   });
 
-  it("replays a disconnected accepted turn from its durable cursor without posting the prompt again", async () => {
+  it("replays a disconnected accepted turn across reserved gaps without duplicates or reposting the prompt", async () => {
     let initialLogRead = true;
     const eventSignals: AbortSignal[] = [];
     const { transport, requests } = createTransport((request, init) => {
@@ -1189,15 +1271,18 @@ describe("OpenCode v2 fetch transport", () => {
       if (request.url.pathname.endsWith("/log")) {
         if (initialLogRead) {
           initialLogRead = false;
+          // Bootstrap establishes retained payload proof before the disconnect.
           return initialSessionLog(4);
         }
         expect(request.url.searchParams.get("after")).toBe("4");
+        const enqueued = {
+          type: "session.inbox.enqueued",
+          data: { sessionID: "session-1", inboxID: "inbox-1", item: {} },
+          durable: { aggregateID: "session-1", seq: 5 },
+        };
         return eventStream([
-          {
-            type: "session.inbox.enqueued",
-            data: { sessionID: "session-1", inboxID: "inbox-1", item: {} },
-            durable: { aggregateID: "session-1", seq: 5 },
-          },
+          enqueued,
+          enqueued,
           {
             type: "session.execution.started",
             data: { sessionID: "session-1" },
@@ -1206,14 +1291,14 @@ describe("OpenCode v2 fetch transport", () => {
           {
             type: "session.inbox.delivered",
             data: { sessionID: "session-1", inboxID: "inbox-1" },
-            durable: { aggregateID: "session-1", seq: 7 },
+            durable: { aggregateID: "session-1", seq: 8 },
           },
           {
             type: "session.execution.succeeded",
             data: { sessionID: "session-1" },
-            durable: { aggregateID: "session-1", seq: 8 },
+            durable: { aggregateID: "session-1", seq: 9 },
           },
-          { type: "log.synced", aggregateID: "session-1", seq: 8 },
+          { type: "log.synced", aggregateID: "session-1", seq: 10 },
         ]);
       }
       if (request.url.pathname === "/api/session/session-1/permission")
@@ -1239,22 +1324,48 @@ describe("OpenCode v2 fetch transport", () => {
       receipt: { inboxID: "inbox-1" },
     });
     const iterator = subscription.events[Symbol.asyncIterator]();
-    const received: string[] = [];
+    const received: OpenCodeTransportEventEnvelope[] = [];
     while (true) {
       const next = await iterator.next();
       if (next.done) break;
-      const event = next.value.event;
-      if (!event) continue;
-      received.push(event.type);
-      if (event.type === "execution_terminal") break;
+      if (next.value.cursor === undefined || next.value.cursor <= 4) continue;
+      received.push(next.value);
+      if (next.value.cursor === 10) break;
     }
     await iterator.return?.();
 
     expect(received).toEqual([
-      "inbox_enqueued",
-      "execution_started",
-      "inbox_delivered",
-      "execution_terminal",
+      {
+        cursor: 5,
+        event: {
+          type: "inbox_enqueued",
+          sessionId: "session-1",
+          inboxID: "inbox-1",
+          item: {},
+        },
+      },
+      {
+        cursor: 6,
+        event: { type: "execution_started", sessionId: "session-1" },
+      },
+      {
+        cursor: 8,
+        observedAfter: 6,
+        event: {
+          type: "inbox_delivered",
+          sessionId: "session-1",
+          inboxID: "inbox-1",
+        },
+      },
+      {
+        cursor: 9,
+        event: {
+          type: "execution_terminal",
+          sessionId: "session-1",
+          outcome: "succeeded",
+        },
+      },
+      { cursor: 10 },
     ]);
     expect(
       requests.filter((request) => request.url.pathname.endsWith("/prompt")),
@@ -1731,7 +1842,7 @@ describe("OpenCode v2 fetch transport", () => {
     }
   });
 
-  it("keeps reconnect history gaps sticky on later live events", async () => {
+  it("keeps reconnect history gaps without retained-history proof sticky on later live events", async () => {
     let eventConnections = 0;
     const { transport, requests } = createTransport((request) => {
       if (request.url.pathname === "/api/event") {
@@ -1754,11 +1865,6 @@ describe("OpenCode v2 fetch transport", () => {
             { type: "log.synced", aggregateID: "session-1", seq: 6 },
           ]);
         return eventStream([
-          ...Array.from({ length: 5 }, (_, seq) => ({
-            type: "session.instructions.updated",
-            data: { sessionID: "session-1", delta: {} },
-            durable: { aggregateID: "session-1", seq },
-          })),
           {
             type: "log.synced",
             aggregateID: "session-1",
@@ -2448,6 +2554,15 @@ describe("OpenCode v2 fetch transport", () => {
   });
 
   it.each([
+    ...[-1, 1.5].map((seq) => ({
+      event: {
+        type: "session.inbox.enqueued",
+        data: { sessionID: "session-1", inboxID: "inbox-1" },
+        durable: { aggregateID: "session-1", seq },
+      },
+      watermark: { type: "log.synced", aggregateID: "session-1", seq: 0 },
+      error: "without its session cursor",
+    })),
     {
       event: {
         type: "session.inbox.enqueued",
@@ -2542,7 +2657,7 @@ describe("OpenCode v2 fetch transport", () => {
 
   it.each([
     {
-      cause: "a missing durable sequence",
+      cause: "an out-of-order durable sequence",
       logEvents: [
         {
           type: "session.inbox.enqueued",
@@ -2552,12 +2667,12 @@ describe("OpenCode v2 fetch transport", () => {
         {
           type: "session.inbox.delivered",
           data: { sessionID: "session-1", inboxID: "inbox-own" },
-          durable: { aggregateID: "session-1", seq: 7 },
+          durable: { aggregateID: "session-1", seq: 8 },
         },
         {
           type: "session.execution.succeeded",
           data: { sessionID: "session-1" },
-          durable: { aggregateID: "session-1", seq: 8 },
+          durable: { aggregateID: "session-1", seq: 7 },
         },
       ],
     },

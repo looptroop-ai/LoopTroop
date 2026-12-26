@@ -936,13 +936,18 @@ describe('installer core', () => {
     }
 
     it.runIf(canInstallBinary)('replaces an unrunnable executable when independent daemon checks are clear', async () => {
+      // A just-released port, not a low one: WSL's mirrored networking never answers on port 1 instead of refusing.
+      const released = createServer()
+      await new Promise<void>((done) => released.listen(0, '127.0.0.1', done))
+      const { port } = released.address() as AddressInfo
+      await new Promise((done) => released.close(done))
       const { prefix, installed, installerEnv } = damagedInstallation({
-        instanceId: 'dead-test-daemon', pid: 999_999, port: 1, host: '127.0.0.1', apiToken: 'test-token',
+        instanceId: 'dead-test-daemon', pid: 999_999, port, host: '127.0.0.1', apiToken: 'test-token',
       })
       const result = await runInstaller(['--binary', '--prefix', prefix], installerEnv)
 
       expectExit(result, 0)
-      expect(result.stdout).toContain('no daemon is using port 1')
+      expect(result.stdout).toContain(`no daemon is using port ${port}`)
       expect(spawnSync(installed, ['--version'], { encoding: 'utf8' }).stdout.trim()).toBe('0.5.9')
     })
 

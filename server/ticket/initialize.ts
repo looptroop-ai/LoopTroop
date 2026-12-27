@@ -214,17 +214,17 @@ function isValidTicketWorktree(
 
     // The common dir, because the project folder may itself be a linked worktree. The
     // git dir too: a ticket worktree has one of its own, which a `.git` pointing back
-    // at a checkout does not.
-    const gitDirs = (directory: string, message: string) => runGit(
-      ['rev-parse', '--git-common-dir', '--git-dir'],
+    // at a checkout does not. One flag per call, since a path may contain a line break.
+    const gitDirectory = (directory: string, flag: '--git-common-dir' | '--git-dir') => realpathSync(resolveGitPath(
       directory,
-      'INIT_WORKTREE_INVALID',
-      message,
-    ).split(/\r?\n/).map((path) => realpathSync(resolveGitPath(directory, path)))
-    const [repoCommonDir, repoGitDir] = gitDirs(projectFolder, 'Failed to inspect project repository git dir')
-    const [commonDir, gitDir] = gitDirs(worktreePath, 'Failed to inspect ticket worktree git dir')
+      runGit(['rev-parse', flag], directory, 'INIT_WORKTREE_INVALID', `Failed to inspect git dir of ${directory}`),
+    ))
+    const commonDir = gitDirectory(worktreePath, '--git-common-dir')
+    const gitDir = gitDirectory(worktreePath, '--git-dir')
 
-    return commonDir === repoCommonDir && gitDir !== commonDir && gitDir !== repoGitDir
+    return commonDir === gitDirectory(projectFolder, '--git-common-dir')
+      && gitDir !== commonDir
+      && gitDir !== gitDirectory(projectFolder, '--git-dir')
   } catch {
     return false
   }

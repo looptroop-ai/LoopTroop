@@ -54,7 +54,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Performance
 
-- LoopTroop starts fewer git processes, which matters most on Windows: starting a ticket takes 15 instead of 21, restarting it 13 instead of 19, and commands that only read refs, paths or config values no longer ask git for `core.sshCommand` first.
+- LoopTroop starts fewer git processes, which matters most on Windows: starting or restarting a ticket takes four fewer, and commands that only read refs, paths or config values no longer ask git for `core.sshCommand` first.
 - Each log scope is now filtered and sorted once per update and shared by every panel that reads it, instead of once per panel on every streamed line.
 - Log timestamps are parsed once per distinct value; log sorts used to re-parse the same timestamps on every comparison.
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.

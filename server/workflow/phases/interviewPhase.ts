@@ -1203,7 +1203,7 @@ export function skipAllInterviewQuestionsToApproval(
       externalId,
       'WAITING_INTERVIEW_ANSWERS',
       'info',
-      'User skipped all remaining interview questions. Preserving existing answers and finalizing the normalized interview state.',
+      `${options.skippedBy === 'system' ? 'Unattended mode' : 'User'} skipped all remaining interview questions. Preserving existing answers and finalizing the normalized interview state.`,
     )
     emitPhaseLog(
       ticketId,

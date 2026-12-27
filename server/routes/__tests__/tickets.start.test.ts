@@ -553,6 +553,22 @@ describe('ticketRouter POST /tickets/:id/start', () => {
     }
   })
 
+  it('locks Configuration as it is after model validation, not as it was before', async () => {
+    sqlite.exec(`
+      INSERT INTO profiles (main_implementer, council_members, unattended_enabled)
+      VALUES ('openai/codex-mini-latest', '["openai/codex-mini-latest"]', 1);
+    `)
+    const { app, ticket } = setupStartTicketApp()
+    vi.mocked(validateModelSelection).mockImplementationOnce(async () => {
+      sqlite.exec('UPDATE profiles SET unattended_enabled = 0')
+      return { mainImplementer: 'openai/codex-mini-latest', councilMembers: ['openai/codex-mini-latest'] }
+    })
+
+    expect((await app.request(`/api/tickets/${ticket.id}/start`, { method: 'POST' })).status).toBe(200)
+    expect(getTicketByRef(ticket.id)).toMatchObject({ lockedUnattendedEnabled: false, lockedUnattendedSource: 'profile' })
+    broadcaster.clearTicket(ticket.id)
+  })
+
   it('locks the configured structured retry count at ticket start', async () => {
     sqlite.exec(`
       INSERT INTO profiles (

@@ -148,6 +148,9 @@ describe('TicketForm', () => {
 
     expect(unattended.parentElement).toHaveTextContent('While this is On, Manual QA and AI questions are Off.')
     for (const radio of [...manualQa(), ...questions()]) expect(radio).toBeDisabled()
+    // What is shown is what Start will lock, not the project's inherited choice.
+    expect(screen.getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
+    expect(within(screen.getByRole('radiogroup', { name: 'AI questions setting' })).getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true')
     fireEvent.change(screen.getByPlaceholderText('Brief summary of the work'), { target: { value: 'Overnight' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create Ticket' }))
     expect(mockUseCreateTicket().mutate).toHaveBeenCalledWith(

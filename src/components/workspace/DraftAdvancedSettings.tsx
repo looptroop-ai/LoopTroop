@@ -64,8 +64,8 @@ export const DraftAdvancedSettings = ({ ticket, context, actions, hasWaitError, 
     <div className="w-full" aria-busy={actions.isSaving}>
       <AdvancedSettings isOpen={isOpen} onToggle={() => setIsOpen((open) => !open)} hasWaitError={hasWaitError}>
         <UnattendedSettingRow scope="draft" value={unattended.value} onChange={unattended.onChange} inherited={context.inheritedUnattended} disabled={actions.isStarting || context.isLoading} />
-        <DraftManualQaRow value={manualQa.value} onChange={manualQa.onChange} inheritedEnabled={manualQaEnabled} disabled={actions.isStarting || isUnattended} />
-        <DraftAiQuestionsRow value={questions.value} onChange={questions.onChange} inherited={context.inheritedAiQuestions} disabled={areAiSettingsDisabled} />
+        <DraftManualQaRow value={isUnattended ? false : manualQa.value} onChange={manualQa.onChange} inheritedEnabled={manualQaEnabled} disabled={actions.isStarting || isUnattended} />
+        <DraftAiQuestionsRow value={isUnattended ? false : questions.value} onChange={questions.onChange} inherited={context.inheritedAiQuestions} disabled={areAiSettingsDisabled} />
         <DraftAiQuestionWait value={wait.value} onChange={wait.onChange} inherited={context.inheritedAiQuestionWindow} disabled={isWaitDisabled} questionsEnabled={questionsEnabled} onValidationChange={onWaitValidationChange} />
       </AdvancedSettings>
       <DraftSettingError message={unattendedError} />

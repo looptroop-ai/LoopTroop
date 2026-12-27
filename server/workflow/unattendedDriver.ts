@@ -35,6 +35,7 @@ import {
   getTicketByRef,
   getTicketPaths,
   listUnattendedTicketsAt,
+  upsertLatestPhaseArtifact,
 } from '../storage/tickets'
 import { isTicketCancellationPending } from './phases/state'
 
@@ -54,10 +55,22 @@ const MAX_RETRY_MS = 300_000
 // Both bound a loop that would otherwise spend model calls all night.
 const MAX_SETUP_PLAN_REGENERATIONS = 2
 const MAX_SETUP_PLAN_APPROVALS = 3
+// Kept on the ticket, so a restart cannot hand out the same attempts again. DRAFT
+// is never rewound, so no later edit or regeneration archives the count away.
+const SETUP_PLAN_ATTEMPTS_ARTIFACT = 'unattended_setup_plan_attempts'
 
-export interface SetupPlanAttempts {
+interface SetupPlanAttempts {
   regenerations: number
   approvals: number
+}
+
+function readSetupPlanAttempts(ticketId: string): SetupPlanAttempts {
+  const content = getLatestPhaseArtifact(ticketId, SETUP_PLAN_ATTEMPTS_ARTIFACT, 'DRAFT')?.content
+  return content ? JSON.parse(content) as SetupPlanAttempts : { regenerations: 0, approvals: 0 }
+}
+
+function countSetupPlanAttempt(ticketId: string, attempts: SetupPlanAttempts, kind: keyof SetupPlanAttempts): void {
+  upsertLatestPhaseArtifact(ticketId, SETUP_PLAN_ATTEMPTS_ARTIFACT, 'DRAFT', JSON.stringify({ ...attempts, [kind]: attempts[kind] + 1 }))
 }
 
 const inProcess = new Hono<{ Variables: { actor: 'unattended' } }>()
@@ -89,12 +102,13 @@ function approve(ticketId: string, action: string, content: string | null): Prom
   return post(ticketId, action, { expectedContentSha256: contentSha256(content) })
 }
 
-async function passSetupPlanGate(ticketId: string, attempts: SetupPlanAttempts): Promise<string | null> {
+async function passSetupPlanGate(ticketId: string): Promise<string | null> {
   // Editing the plan during or after runtime setup returns the ticket here with no
   // live generation attempt. A person asked for that, so the approval is theirs.
   if (getActivePhaseAttempt(ticketId, 'GENERATING_EXECUTION_SETUP_PLAN') === null) {
-    return 'Unattended mode stopped here: the execution setup plan was returned for editing. Review it and approve it yourself.'
+    return 'Unattended mode stopped here: the execution setup plan was taken back for editing, so approving it is up to you.'
   }
+  const attempts = readSetupPlanAttempts(ticketId)
 
   // A failed generation lands in the same state as a good one, and the route
   // accepts either: only a person, or this check, tells them apart.
@@ -106,14 +120,14 @@ async function passSetupPlanGate(ticketId: string, attempts: SetupPlanAttempts):
     await post(ticketId, 'regenerate-execution-setup-plan', {
       commentary: `The previous plan did not pass validation. Fix these problems: ${report?.errors.join('; ') || 'validation failed'}`,
     })
-    attempts.regenerations += 1
+    countSetupPlanAttempt(ticketId, attempts, 'regenerations')
     return null
   }
   if (attempts.approvals >= MAX_SETUP_PLAN_APPROVALS) {
     return 'Unattended mode stopped here: the execution setup plan keeps coming back for approval. Review it and approve it yourself.'
   }
   await approve(ticketId, 'approve-execution-setup-plan', readExecutionSetupPlan(ticketId).raw)
-  attempts.approvals += 1
+  countSetupPlanAttempt(ticketId, attempts, 'approvals')
   return null
 }
 
@@ -121,11 +135,7 @@ async function passSetupPlanGate(ticketId: string, attempts: SetupPlanAttempts):
  * Returns why it is holding back, or null when it acted or there is nothing to
  * act on yet. Throws when the step was tried and failed.
  */
-export async function passUnattendedGate(
-  ticketId: string,
-  status: UnattendedGate,
-  setupPlanAttempts: SetupPlanAttempts,
-): Promise<string | null> {
+export async function passUnattendedGate(ticketId: string, status: UnattendedGate): Promise<string | null> {
   const ticket = getTicketByRef(ticketId)
   if (!ticket || ticket.status !== status || isTicketCancellationPending(ticketId)) return null
 
@@ -163,7 +173,7 @@ export async function passUnattendedGate(
         await approve(ticketId, 'approve-beads', readBeads(ticketId))
         return null
       case 'WAITING_EXECUTION_SETUP_APPROVAL':
-        return await passSetupPlanGate(ticketId, setupPlanAttempts)
+        return await passSetupPlanGate(ticketId)
     }
   } finally {
     releasePlanningEdit(ticketId, claim)
@@ -172,8 +182,7 @@ export async function passUnattendedGate(
 
 /** One sweep loop per running daemon; waiting tickets are rediscovered after a restart. */
 export function startUnattendedDriver(): () => Promise<void> {
-  const holds = new Map<string, { message: string; delay: number; retryAt: number }>()
-  const setupPlanAttempts = new Map<string, SetupPlanAttempts>()
+  const holds = new Map<string, { delay: number; retryAt: number; logged?: string }>()
   let stopped = false
   let running: Promise<void> = Promise.resolve()
   let timer: ReturnType<typeof setTimeout>
@@ -190,12 +199,10 @@ export function startUnattendedDriver(): () => Promise<void> {
         const key = `${id}:${status}`
         const hold = holds.get(key)
         if (hold && hold.retryAt > Date.now()) continue
-        const attempts = setupPlanAttempts.get(id) ?? { regenerations: 0, approvals: 0 }
-        setupPlanAttempts.set(id, attempts)
         let message: string | null
         let delay = 0
         try {
-          message = await passUnattendedGate(id, status as UnattendedGate, attempts)
+          message = await passUnattendedGate(id, status as UnattendedGate)
         } catch (error) {
           if (stopped) break
           delay = Math.min((hold?.delay || SWEEP_INTERVAL_MS) * 2, MAX_RETRY_MS)
@@ -205,10 +212,12 @@ export function startUnattendedDriver(): () => Promise<void> {
           holds.delete(key)
           continue
         }
-        holds.set(key, { message, delay, retryAt: Date.now() + delay })
-        if (hold?.message === message) continue
+        const next = { delay, retryAt: Date.now() + delay, logged: hold?.logged }
+        holds.set(key, next)
+        if (next.logged === message) continue
         try {
           emitRoutePhaseLog(id, status as WorkflowPhaseId, 'info', message)
+          next.logged = message
         } catch (logError) {
           console.warn(`[unattended] Could not log for ${logSafe(id)}: ${logSafe(getErrorMessage(logError))}`)
         }

@@ -39,7 +39,7 @@ describe('unattended sweep', () => {
   let stop: (() => Promise<void>) | undefined
 
   beforeEach(() => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     vi.mocked(emitRoutePhaseLog).mockReset()
     vi.useFakeTimers()
     vi.setSystemTime(0)
@@ -77,7 +77,7 @@ describe('unattended sweep', () => {
     await vi.advanceTimersByTimeAsync(1_000_000)
 
     expect(attemptsAt.slice(0, 4)).toEqual([0, 4_000, 12_000, 28_000])
-    expect(attemptsAt.at(-1)! - attemptsAt.at(-2)!).toBe(300_000)
+    expect((attemptsAt.at(-1) ?? 0) - (attemptsAt.at(-2) ?? 0)).toBe(300_000)
     expect(messages()).toEqual([
       'Unattended mode could not pass this step, and will try again: No pull request: try later',
       'Unattended mode could not pass this step, and will try again: Still no pull request',
@@ -118,6 +118,17 @@ describe('unattended sweep', () => {
 
     expect(requestMock).toHaveBeenCalledTimes(1)
     expect(console.warn).toHaveBeenCalledTimes(2)
+  })
+
+  it('writes the reason again when the ticket log could not take it the first time', async () => {
+    vi.mocked(emitRoutePhaseLog).mockImplementationOnce(() => { throw new Error('disk full') })
+    listMock.mockReturnValue([{ id: '1:LOOP-2', status: 'WAITING_BEADS_APPROVAL' }])
+    bandMock.mockReturnValue({ externalId: 'LOOP-1' })
+    stop = startUnattendedDriver()
+
+    await vi.advanceTimersByTimeAsync(6_000)
+
+    expect(messages()).toEqual(['Another ticket is executing.', 'Another ticket is executing.'])
   })
 
   it('stops sweeping once it is stopped', async () => {

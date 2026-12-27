@@ -220,8 +220,8 @@ const TicketWorkflowFields = (props: TicketWorkflowFieldsProps) => {
     <>
       {props.locked && <p className="text-xs text-muted-foreground">Workflow settings are fixed once the ticket starts. Title, description, and priority remain editable.</p>}
       <UnattendedSettingRow scope="ticket" value={props.unattendedOverride} onChange={props.onUnattendedChange} inherited={inheritedUnattended} disabled={props.locked || props.questionsDisabled} />
-      <TicketManualQaField {...props} locked={props.locked || unattended} />
-      <TicketQuestionFields {...props} questionsDisabled={props.questionsDisabled || unattended} />
+      <TicketManualQaField {...props} manualQaOverride={unattended ? false : props.manualQaOverride} locked={props.locked || unattended} />
+      <TicketQuestionFields {...props} aiQuestionsOverride={unattended ? false : props.aiQuestionsOverride} questionsDisabled={props.questionsDisabled || unattended} />
     </>
   )
 }

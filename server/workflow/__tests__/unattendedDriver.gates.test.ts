@@ -40,17 +40,19 @@ import {
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
 import { buildInterviewDocument, buildPrdDocument } from '../../test/factories'
 import { createInitializedTestTicket } from '../../test/integration'
+import { syncWaitingPullRequestTicket } from '../mergeCompletion'
+import { completeCloseUnmerged } from '../phases/pullRequestPhase'
 import { listSkipEvents } from '../skipReceipts'
-import { passUnattendedGate, type SetupPlanAttempts } from '../unattendedDriver'
+import { passUnattendedGate } from '../unattendedDriver'
 
 vi.mock('../../opencode/sessionManager', async importOriginal => ({
   ...await importOriginal<typeof import('../../opencode/sessionManager')>(),
-  abortTicketSessions: vi.fn(async () => true),
+  abortTicketSessions: vi.fn(() => Promise.resolve(true)),
 }))
 
 vi.mock('../phases/pullRequestPhase', async importOriginal => ({
   ...await importOriginal<typeof import('../phases/pullRequestPhase')>(),
-  refreshPullRequestState: vi.fn(async () => ({
+  refreshPullRequestState: vi.fn(() => Promise.resolve({
     number: 7,
     url: 'https://github.test/acme/repo/pull/7',
     state: 'draft',
@@ -89,8 +91,6 @@ const repoManager = createFixtureRepoManager({
   files: { 'README.md': '# Unattended driver test\n' },
 })
 
-const attempts = (): SetupPlanAttempts => ({ regenerations: 0, approvals: 0 })
-
 async function setupTicket(status: string) {
   const setup = await createInitializedTestTicket(repoManager, {
     projectName: 'LoopTroop', shortname: 'LOOP', title: 'Unattended', description: 'Run without questions.',
@@ -102,7 +102,7 @@ async function setupTicket(status: string) {
 const status = (ticketId: string) => getTicketByRef(ticketId)?.status
 
 function receipt(ticketId: string, phase: string): Record<string, unknown> {
-  return JSON.parse(getLatestPhaseArtifact(ticketId, 'approval_receipt', phase)!.content) as Record<string, unknown>
+  return JSON.parse(getLatestPhaseArtifact(ticketId, 'approval_receipt', phase)?.content ?? '{}') as Record<string, unknown>
 }
 
 function writeSetupReport(ticketId: string, ready: boolean) {
@@ -152,7 +152,7 @@ describe('unattended driver gates', () => {
 
   it('lists only running unattended tickets that sit at a gate', async () => {
     const { ticket, project } = await setupTicket('WAITING_PRD_APPROVAL')
-    const attended = createTicket({ projectId: project!.id, title: 'Attended' })
+    const attended = createTicket({ projectId: project.id, title: 'Attended' })
     patchTicket(attended.id, { status: 'WAITING_PRD_APPROVAL' })
 
     expect(listUnattendedTicketsAt(['WAITING_PRD_APPROVAL'])).toEqual([{ id: ticket.id, status: 'WAITING_PRD_APPROVAL' }])
@@ -163,7 +163,7 @@ describe('unattended driver gates', () => {
     const { ticket } = await setupTicket('WAITING_INTERVIEW_ANSWERS')
 
     // Nothing persisted yet: the model is still writing the questions.
-    expect(await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_ANSWERS', attempts())).toBeNull()
+    expect(await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_ANSWERS')).toBeNull()
     expect(status(ticket.id)).toBe('WAITING_INTERVIEW_ANSWERS')
 
     const questions = [{ id: 'Q01', phase: 'Foundation', question: 'What matters most?' }]
@@ -177,7 +177,7 @@ describe('unattended driver gates', () => {
       content: serializeInterviewSessionSnapshot(recordPreparedBatch(base, batch)),
     })
 
-    await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_ANSWERS', attempts())
+    await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_ANSWERS')
 
     expect(status(ticket.id)).toBe('WAITING_INTERVIEW_APPROVAL')
     expect(listSkipEvents(ticket.id).map(event => event.skippedBy)).toEqual(expect.arrayContaining(['system']))
@@ -188,7 +188,7 @@ describe('unattended driver gates', () => {
     const { ticket, paths } = await setupTicket('WAITING_INTERVIEW_APPROVAL')
     safeAtomicWrite(`${paths.ticketDir}/interview.yaml`, buildInterviewDocumentYaml(buildInterviewDocument(ticket.externalId)))
 
-    await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_APPROVAL', attempts())
+    await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_APPROVAL')
     expect(receipt(ticket.id, 'WAITING_INTERVIEW_APPROVAL').approved_by).toBe('unattended')
     expect(readFileSync(`${paths.ticketDir}/interview.yaml`, 'utf8')).toContain('approved_by: unattended')
 
@@ -196,7 +196,7 @@ describe('unattended driver gates', () => {
     const interviewHash = contentSha256(readFileSync(`${paths.ticketDir}/interview.yaml`, 'utf8'))
     safeAtomicWrite(`${paths.ticketDir}/prd.yaml`, buildYamlDocument(buildPrdDocument(ticket.externalId, interviewHash)))
 
-    await passUnattendedGate(ticket.id, 'WAITING_PRD_APPROVAL', attempts())
+    await passUnattendedGate(ticket.id, 'WAITING_PRD_APPROVAL')
     expect(receipt(ticket.id, 'WAITING_PRD_APPROVAL').approved_by).toBe('unattended')
     expect(vi.mocked(sendTicketEvent).mock.calls.map(([, event]) => event.type)).toEqual(['APPROVE', 'APPROVE'])
   })
@@ -204,13 +204,14 @@ describe('unattended driver gates', () => {
   it('leaves an approval alone while a manual edit holds the ticket', async () => {
     const { ticket, paths } = await setupTicket('WAITING_INTERVIEW_APPROVAL')
     safeAtomicWrite(`${paths.ticketDir}/interview.yaml`, buildInterviewDocumentYaml(buildInterviewDocument(ticket.externalId)))
-    const claim = claimPlanningEdit(ticket.id)!
+    const claim = claimPlanningEdit(ticket.id) ?? ''
+    expect(claim).not.toBe('')
 
-    expect(await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_APPROVAL', attempts())).toBeNull()
+    expect(await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_APPROVAL')).toBeNull()
     expect(sendTicketEvent).not.toHaveBeenCalled()
 
     releasePlanningEdit(ticket.id, claim)
-    await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_APPROVAL', attempts())
+    await passUnattendedGate(ticket.id, 'WAITING_INTERVIEW_APPROVAL')
     expect(sendTicketEvent).toHaveBeenCalledTimes(1)
   })
 
@@ -219,7 +220,7 @@ describe('unattended driver gates', () => {
     mkdirSync(dirname(paths.beadsPath), { recursive: true })
     writeFileSync(paths.beadsPath, '')
 
-    await expect(passUnattendedGate(ticket.id, 'WAITING_BEADS_APPROVAL', attempts()))
+    await expect(passUnattendedGate(ticket.id, 'WAITING_BEADS_APPROVAL'))
       .rejects.toThrow('Bead plan cannot be approved as written: Beads artifact is empty')
     expect(status(ticket.id)).toBe('WAITING_BEADS_APPROVAL')
   })
@@ -235,7 +236,7 @@ describe('unattended driver gates', () => {
       dependencies: { blocked_by: [], blocks: [] }, priority: 1, status: 'pending', issueType: 'task', labels: [],
     })}\n`)
 
-    await passUnattendedGate(ticket.id, 'WAITING_BEADS_APPROVAL', attempts())
+    await passUnattendedGate(ticket.id, 'WAITING_BEADS_APPROVAL')
 
     expect(receipt(ticket.id, 'WAITING_BEADS_APPROVAL').approved_by).toBe('unattended')
     expect(sendTicketEvent).toHaveBeenCalledExactlyOnceWith(ticket.id, { type: 'APPROVE' })
@@ -247,7 +248,7 @@ describe('unattended driver gates', () => {
     const database = new Database(getProjectDbPath(repoDir))
     database.pragma('user_version = 99')
     database.close()
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
     expect(listUnattendedTicketsAt(['WAITING_PRD_APPROVAL'])).toEqual([])
     expect(listUnattendedTicketsAt(['WAITING_PRD_APPROVAL'])).toEqual([])
@@ -258,28 +259,27 @@ describe('unattended driver gates', () => {
 
   it('waits for the ticket that holds the execution band before approving beads', async () => {
     const { ticket, project } = await setupTicket('WAITING_BEADS_APPROVAL')
-    const running = createTicket({ projectId: project!.id, title: 'Running' })
+    const running = createTicket({ projectId: project.id, title: 'Running' })
     patchTicket(running.id, { status: 'CODING' })
 
-    expect(await passUnattendedGate(ticket.id, 'WAITING_BEADS_APPROVAL', attempts())).toContain(running.externalId)
+    expect(await passUnattendedGate(ticket.id, 'WAITING_BEADS_APPROVAL')).toContain(running.externalId)
     expect(sendTicketEvent).not.toHaveBeenCalled()
   })
 
   it('regenerates a failed setup plan a bounded number of times, then stops', async () => {
     const { ticket } = await setupTicket('WAITING_EXECUTION_SETUP_APPROVAL')
-    const used = attempts()
     writeSetupReport(ticket.id, false)
 
     for (let round = 0; round < 2; round += 1) {
       patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
       writeSetupReport(ticket.id, false)
-      expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL', used)).toBeNull()
+      expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toBeNull()
       expect(status(ticket.id)).toBe('GENERATING_EXECUTION_SETUP_PLAN')
     }
     patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
     writeSetupReport(ticket.id, false)
 
-    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL', used)).toContain('still fails validation')
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('still fails validation')
     expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
   })
 
@@ -287,17 +287,16 @@ describe('unattended driver gates', () => {
     const { ticket } = await setupTicket('WAITING_EXECUTION_SETUP_APPROVAL')
     saveSetupPlan(ticket.id, ticket.externalId)
     writeSetupReport(ticket.id, true)
-    const used = attempts()
 
     for (let round = 0; round < 3; round += 1) {
       patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
-      expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL', used)).toBeNull()
+      expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toBeNull()
       expect(status(ticket.id)).toBe('PREPARING_EXECUTION_ENV')
     }
     expect(receipt(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL').approved_by).toBe('unattended')
     patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
 
-    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL', used)).toContain('keeps coming back')
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('keeps coming back')
     expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
   })
 
@@ -317,7 +316,7 @@ describe('unattended driver gates', () => {
     expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
     vi.mocked(sendTicketEvent).mockClear()
 
-    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL', attempts())).toContain('returned for editing')
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('taken back for editing')
     expect(sendTicketEvent).not.toHaveBeenCalled()
   })
 
@@ -333,18 +332,48 @@ describe('unattended driver gates', () => {
       }),
     })
 
-    await passUnattendedGate(ticket.id, 'WAITING_PR_REVIEW', attempts())
+    await passUnattendedGate(ticket.id, 'WAITING_PR_REVIEW')
 
     expect(status(ticket.id)).toBe('CLEANING_ENV')
-    const report = JSON.parse(getLatestPhaseArtifact(ticket.id, 'merge_report', 'WAITING_PR_REVIEW')!.content) as Record<string, unknown>
-    expect(report).toMatchObject({ disposition: 'closed_unmerged', prNumber: 7, landedCommitSha: null })
+    const report = JSON.parse(getLatestPhaseArtifact(ticket.id, 'merge_report', 'WAITING_PR_REVIEW')?.content ?? '{}') as Record<string, unknown>
+    expect(report).toMatchObject({ disposition: 'closed_unmerged', prNumber: 7, landedCommitSha: null, closedBy: 'system' })
+    expect(listSkipEvents(ticket.id).map(event => event.skippedBy)).toEqual(['system'])
+  })
+
+  it('records the app, not the user, when a restart finishes a half-done close', async () => {
+    const { ticket } = await setupTicket('WAITING_PR_REVIEW')
+    patchTicket(ticket.id, { branchName: 'LOOP-1' })
+    insertPhaseArtifact(ticket.id, {
+      phase: 'INTEGRATING_CHANGES',
+      artifactType: 'integration_report',
+      content: JSON.stringify({ status: 'passed', candidateCommitSha: 'abc123' }),
+    })
+    const prReport = {
+      status: 'passed' as const, prNumber: 7, prUrl: 'https://github.test/acme/repo/pull/7', prState: 'draft' as const,
+      headBranch: 'LOOP-1', baseBranch: 'main', prHeadSha: 'abc123',
+    }
+    insertPhaseArtifact(ticket.id, { phase: 'CREATING_PULL_REQUEST', artifactType: 'pull_request_report', content: JSON.stringify(prReport) })
+    // The daemon stopped after the decision was saved and before its receipt was.
+    const runtime = getTicketByRef(ticket.id)?.runtime
+    completeCloseUnmerged({
+      ticketId: ticket.id,
+      baseBranch: runtime?.baseBranch ?? '',
+      headBranch: 'LOOP-1',
+      candidateCommitSha: 'abc123',
+      prReport: prReport as never,
+      closedBy: 'system',
+    })
+
+    await syncWaitingPullRequestTicket(ticket.id)
+
+    expect(status(ticket.id)).toBe('CLEANING_ENV')
     expect(listSkipEvents(ticket.id).map(event => event.skippedBy)).toEqual(['system'])
   })
 
   it('does nothing for a ticket that already left the gate', async () => {
     const { ticket } = await setupTicket('CODING')
 
-    expect(await passUnattendedGate(ticket.id, 'WAITING_PRD_APPROVAL', attempts())).toBeNull()
+    expect(await passUnattendedGate(ticket.id, 'WAITING_PRD_APPROVAL')).toBeNull()
     expect(sendTicketEvent).not.toHaveBeenCalled()
   })
 })

@@ -27,7 +27,7 @@ interface ProfileAdvancedSettingsProps {
 
 export const ProfileAdvancedSettings = ({ formData, updateField, isOpen, onToggle, isWaitCustom, onWaitChange, hasWaitError, onValidationChange, isLoading }: ProfileAdvancedSettingsProps) => (
   <AdvancedSettings isOpen={isOpen} onToggle={onToggle} hasWaitError={hasWaitError} contentClassName="space-y-4">
-    <UnattendedSettingRow scope="profile" value={formData.unattendedEnabled} onChange={value => updateField('unattendedEnabled', value === true)} disabled={isLoading} />
+    <UnattendedSettingRow scope="profile" value={formData.unattendedEnabled} onChange={value => { updateField('unattendedEnabled', value === true) }} disabled={isLoading} />
     <AdvancedSettingRow label="Manual QA checkpoint" description="Preselect whether new projects pause tickets for your QA checklist after final tests." help={
       <ConfigurationDocsLink docsPath="/configuration#manual-qa" label="Manual QA checkpoint" description="Set the Manual QA default for newly attached projects. Open the Manual QA documentation." />
     }>

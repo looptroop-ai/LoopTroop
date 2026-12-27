@@ -285,6 +285,9 @@ describe('normalizeTicketPatch', () => {
 
     expect(normalizeTicketPatch({ id: '1:NORM-1', ...fields })).toMatchObject(fields)
     expect(normalizeTicketPatch({ id: '1:NORM-1', effectiveUnattendedSource: 'nobody' })).not.toHaveProperty('effectiveUnattendedSource')
+    // Inherit is stored as null, and dropping it would leave the old On or Off in the cache.
+    const inherited = { manualQaOverride: null, aiQuestionsOverride: null, unattendedOverride: null }
+    expect(normalizeTicketPatch({ id: '1:NORM-1', ...inherited })).toMatchObject(inherited)
   })
 
   it('normalises the fields it does carry', () => {

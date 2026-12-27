@@ -289,22 +289,24 @@ export async function handleStartTicket(c: Context) {
     return c.json({ error: 'Ticket can only be started from DRAFT status' }, 409)
   }
 
+  // Models stay as validated above; every other setting is read again.
+  const currentProfile = getProfileDefaults()
   const lockedInterviewQuestions = currentContext.localProject.interviewQuestions
-    ?? profile?.interviewQuestions
+    ?? currentProfile?.interviewQuestions
     ?? PROFILE_DEFAULTS.interviewQuestions
-  const lockedCoverageFollowUpBudgetPercent = profile?.coverageFollowUpBudgetPercent
+  const lockedCoverageFollowUpBudgetPercent = currentProfile?.coverageFollowUpBudgetPercent
     ?? PROFILE_DEFAULTS.coverageFollowUpBudgetPercent
-  const lockedMaxCoveragePasses = profile?.maxCoveragePasses
+  const lockedMaxCoveragePasses = currentProfile?.maxCoveragePasses
     ?? PROFILE_DEFAULTS.maxCoveragePasses
-  const lockedMaxPrdCoveragePasses = profile?.maxPrdCoveragePasses
+  const lockedMaxPrdCoveragePasses = currentProfile?.maxPrdCoveragePasses
     ?? PROFILE_DEFAULTS.maxPrdCoveragePasses
-  const lockedMaxBeadsCoveragePasses = profile?.maxBeadsCoveragePasses
+  const lockedMaxBeadsCoveragePasses = currentProfile?.maxBeadsCoveragePasses
     ?? PROFILE_DEFAULTS.maxBeadsCoveragePasses
-  const lockedStructuredRetryCount = normalizeStructuredRetryCount(profile?.structuredRetryCount)
+  const lockedStructuredRetryCount = normalizeStructuredRetryCount(currentProfile?.structuredRetryCount)
   const unattendedResolution = resolveUnattendedSetting(
     currentContext.localTicket.unattendedOverride,
     currentContext.localProject.unattendedOverride,
-    profile?.unattendedEnabled,
+    currentProfile?.unattendedEnabled,
   )
   // Both of these stop the run and wait for a person, so unattended mode turns them off.
   const unattendedOff = { enabled: false, source: unattendedResolution.source }
@@ -312,24 +314,24 @@ export async function handleStartTicket(c: Context) {
     ? { enabled: currentContext.localTicket.manualQaOverride, source: 'ticket' as const }
     : currentContext.localProject.manualQaOverride !== null
       ? { enabled: currentContext.localProject.manualQaOverride, source: 'project' as const }
-      : { enabled: profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled, source: 'profile' as const }
+      : { enabled: currentProfile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled, source: 'profile' as const }
   // The two AI question settings cascade separately: a ticket can shorten the window
   // while still inheriting whether questions are allowed at all.
   const aiQuestionsResolution = unattendedResolution.enabled ? unattendedOff : currentContext.localTicket.aiQuestionsOverride !== null
     ? { enabled: currentContext.localTicket.aiQuestionsOverride, source: 'ticket' as const }
     : currentContext.localProject.aiQuestionsOverride !== null
       ? { enabled: currentContext.localProject.aiQuestionsOverride, source: 'project' as const }
-      : { enabled: profile?.aiQuestionsEnabled ?? PROFILE_DEFAULTS.aiQuestionsEnabled, source: 'profile' as const }
+      : { enabled: currentProfile?.aiQuestionsEnabled ?? PROFILE_DEFAULTS.aiQuestionsEnabled, source: 'profile' as const }
   const aiQuestionWindowResolution = currentContext.localTicket.aiQuestionWindowOverride !== null
     ? { windowMs: currentContext.localTicket.aiQuestionWindowOverride, source: 'ticket' as const }
     : currentContext.localProject.aiQuestionWindowOverride !== null
       ? { windowMs: currentContext.localProject.aiQuestionWindowOverride, source: 'project' as const }
-      : { windowMs: profile?.aiQuestionWindow ?? PROFILE_DEFAULTS.aiQuestionWindow, source: 'profile' as const }
+      : { windowMs: currentProfile?.aiQuestionWindow ?? PROFILE_DEFAULTS.aiQuestionWindow, source: 'profile' as const }
   const gitHookPolicyResolution = isGitHookPolicy(currentContext.localProject.gitHookPolicy)
     ? { policy: currentContext.localProject.gitHookPolicy, source: 'project' as const }
     : {
-        policy: isGitHookPolicy(profile?.gitHookPolicy)
-          ? profile.gitHookPolicy
+        policy: isGitHookPolicy(currentProfile?.gitHookPolicy)
+          ? currentProfile.gitHookPolicy
           : PROFILE_DEFAULTS.gitHookPolicy,
         source: 'profile' as const,
       }
@@ -820,6 +822,7 @@ async function handleCloseUnmergedTicketLocked(
       candidateCommitSha: ticket.runtime.candidateCommitSha,
       prReport: buildObservedPullRequestReport(currentPrReport, observed),
       reason: closeReason,
+      closedBy: requestActor(c) === 'unattended' ? 'system' : 'user',
     })
 
     ensureActorForTicket(ticketId)
@@ -832,7 +835,7 @@ async function handleCloseUnmergedTicketLocked(
       ticketId,
       surface: 'close_unmerged',
       itemType: 'ticket',
-      skippedBy: requestActor(c) === 'unattended' ? 'system' : 'user',
+      skippedBy: report.closedBy,
       phase: 'WAITING_PR_REVIEW',
       ticketStatusBefore: statusBeforeClose,
       actionId: deriveSkipActionId('close_unmerged', [ticketId, closeReason]),

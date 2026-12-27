@@ -1557,17 +1557,17 @@ describe('release workflow policy', () => {
 
   /**
    * GitHub's macOS shortage cancels jobs that never got a machine, which turns
-   * a run red for nothing. This re-runs a run's failed jobs, at most twice, when
+   * a run red for nothing. This re-runs a run's failed jobs, at most three times, when
    * every failure is either such a job or a gate repeating one; anything that
    * ran and failed is a finding and is left alone.
    */
-  it('re-runs only jobs that never got a machine, at most twice, holding nothing but actions: write', () => {
+  it('re-runs only jobs that never got a machine, at most three times, holding nothing but actions: write', () => {
     const workflow = workflows.get('rerun-unacquired.yml') as (Workflow & { on?: Record<string, unknown> }) | undefined
     if (!workflow) throw new Error('rerun-unacquired.yml missing')
     expect(workflow.on).toEqual({ workflow_run: { workflows: ['CI'], types: ['completed'] } })
     expect(workflow.permissions).toEqual({})
     const job = workflow.jobs!.rerun!
-    expect(job.if).toBe("github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3")
+    expect(job.if).toBe("github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4")
     expect(job.permissions).toEqual({ actions: 'write' })
     expect((job.steps ?? []).filter((step) => step.uses !== undefined), 'checks nothing out, runs nothing from the run').toEqual([])
     expect(JSON.stringify(job)).not.toContain('secrets.')

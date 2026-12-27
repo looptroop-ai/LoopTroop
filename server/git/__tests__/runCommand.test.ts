@@ -360,12 +360,12 @@ describe('server/git/runCommand', () => {
       const marker = join(root, 'hook-survived')
       writeFileSync(
         join(root, '.git', 'hooks', 'pre-commit'),
-        '#!/bin/sh\n(sleep 0.5; printf survived > "$LOOPTROOP_HOOK_MARKER") &\nsleep 60\n',
+        '#!/bin/sh\n(sleep 3; printf survived > "$LOOPTROOP_HOOK_MARKER") &\nsleep 60\n',
         { mode: 0o755 },
       )
 
       const result = await runGitMutation(root, ['commit', '-m', 'slow hook'], {
-        timeoutMs: 100,
+        timeoutMs: 2_000,
         env: { LOOPTROOP_HOOK_MARKER: marker },
         log: false,
       })
@@ -373,14 +373,16 @@ describe('server/git/runCommand', () => {
       expect(result.ok).toBe(false)
       expect(result.timedOut).toBe(true)
       expect(result.signal).toMatch(/SIGTERM|SIGKILL/)
-      expect(result.errorDetail).toContain('timed out after 0.1s')
+      expect(result.errorDetail).toContain('timed out after 2s')
       expect(existsSync(join(root, '.git', 'index.lock'))).toBe(false)
 
       // The old runner killed only Git, returned after its abandon grace, and
       // let the background hook write this marker afterwards. Wait past the
-      // fixture's short delay so that regression is observable, while keeping
-      // the test bounded and isolated to its temporary repository.
-      await new Promise((resolve) => setTimeout(resolve, 800))
+      // fixture's delay so that regression is observable, while keeping the
+      // test bounded and isolated to its temporary repository. The timeout is
+      // long enough for git to reach its hook on a loaded runner: at 100 ms it
+      // sometimes did not, and left an index.lock behind.
+      await new Promise((resolve) => setTimeout(resolve, 3_200))
       expect(existsSync(marker)).toBe(false)
     } finally {
       removeTempDir(root)

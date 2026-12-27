@@ -281,7 +281,7 @@ request's older run; a run on `main` always finishes.
   id, shown in the job summary; reproduce a failure with
   `npx vitest run --sequence.shuffle --sequence.seed=<seed>`.
 - A job that GitHub never gave a machine to is re-run automatically, at most
-  twice, by `rerun-unacquired.yml`, unless a newer commit already replaced the
+  three times, by `rerun-unacquired.yml`, unless a newer commit already replaced the
   run. Nothing that failed on its own is re-run: a failure is a finding. A gate
   that failed only because such a job never ran is re-run with it, and an
   advisory job's failure (Codecov, the next-Node lane) does not stop that.

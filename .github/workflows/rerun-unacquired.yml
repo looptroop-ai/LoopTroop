@@ -7,7 +7,7 @@ name: Re-run unacquired CI jobs
 # says nothing about the code, and someone has to notice and re-run it — or
 # main stays red, as it did after #358.
 #
-# This re-runs a failed CI run's failed jobs, at most twice, but only when
+# This re-runs a failed CI run's failed jobs, at most three times, but only when
 # every job that failed either never got a machine or is one of the aggregate
 # gates failing on its gate step (a consequence of the first kind, by
 # construction). Any other failure — a test, a lint error, a timeout, a job
@@ -27,7 +27,7 @@ permissions: {}
 jobs:
   rerun:
     name: Re-run jobs no runner picked up
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

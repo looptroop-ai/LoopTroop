@@ -22,6 +22,8 @@ import {
 // Never add tests that hard-code ticket/project-specific fixture ids, refs, shortnames, or worktree names.
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+const isWindows = process.platform === 'win32'
+
 /**
  * How many test workers the machine can actually carry.
  *
@@ -46,8 +48,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
  * was already comfortable.
  */
 const testMaxWorkers = Math.max(2, Math.min(6, availableParallelism() - 1))
-
-const isWindows = process.platform === 'win32'
 
 /**
  * `server-integration` runs alone, and narrower, on Windows.
@@ -129,6 +129,7 @@ const clientNodeTests = [
   'src/lib/__tests__/actionId.test.ts',
   'src/lib/__tests__/apiPaths.test.ts',
   'src/lib/__tests__/beadsDocument.test.ts',
+  'src/lib/__tests__/devApi.noWindow.test.ts',
   'src/lib/__tests__/errorOccurrences.test.ts',
   'src/lib/__tests__/executionSetupPlan.test.ts',
   'src/lib/__tests__/fetchError.test.ts',
@@ -463,9 +464,11 @@ export default defineConfig({
         plugins: [react()],
         test: {
           // jsdom tests need isolation (DOM/localStorage state must not leak between files).
+          // A vm pool keeps it, one fresh context per file, without loading jsdom
+          // again in a new process for each: that was most of this project's time.
           name: 'client-dom',
           environment: 'jsdom',
-          pool: 'forks',
+          pool: 'vmForks',
           fileParallelism: true,
           maxWorkers: testMaxWorkers,
           isolate: true,

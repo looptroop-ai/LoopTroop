@@ -150,9 +150,13 @@ const projectWaitCases = [
 describe('ProjectForm', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
   beforeEach(() => {
+    // The repository check is debounced; let the clock advance itself past it.
+    vi.useFakeTimers()
+    vi.setTimerTickMode('nextTimerAsync')
     mockProjectMutations.create.mutate.mockReset()
     mockProjectMutations.update.mutate.mockReset()
     mockProjectMutations.remove.mutate.mockReset()

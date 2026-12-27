@@ -46,12 +46,16 @@ function uiStatePuts(fetchSpy: { mock: { calls: unknown[][] } }) {
 let queryClient: QueryClient
 
 beforeEach(() => {
+  // Debounces and the tests' waits for them run on a clock that advances itself.
+  vi.useFakeTimers()
+  vi.setTimerTickMode('nextTimerAsync')
   queryClient = createTestQueryClient()
 })
 
 afterEach(() => {
   queryClient.clear()
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('useBatchSubmit draft restore', () => {

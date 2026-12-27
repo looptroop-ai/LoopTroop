@@ -1,6 +1,10 @@
 import { cleanup } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
+import { ReadableStream } from 'node:stream/web'
 import { afterEach, vi } from 'vitest'
+
+// A vm pool's global is the jsdom window, which has no web streams.
+if (!('ReadableStream' in globalThis)) Object.assign(globalThis, { ReadableStream })
 
 // jsdom 31.1+ ships matchMedia reporting a 1024x768 screen, so every
 // `(min-width: 768px)` query matches. Client fixtures exercise the narrow

@@ -269,8 +269,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # No type check here: it emits nothing, and the `build` job below runs it.
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # macOS ships bsdtar as `tar`, which rejects the reproducible flags.
       - name: Install GNU tar

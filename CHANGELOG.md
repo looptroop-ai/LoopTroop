@@ -94,6 +94,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Logs with more than 200 rows no longer draw every row before switching to the virtual list, and the bead log now uses that list too (5,000 rows in a test DOM: 5.9 s to about 0.1-0.2 s for the full and phase logs, 10.7 s to 0.1 s for a bead).
 - Open interview, PRD and beads drafts no longer render again for every streamed log line.
 - The command guard resolves each protected folder once per command (`rm` with 5,000 paths: 4.9 s to 0.8 s), and long runs of backslashes no longer slow it down.
+- CI and release jobs no longer type-check while building: `npm run build:dist` builds the same output without `tsc`, which emits nothing here. Renovate's notices workflow builds only the client bundle and runs only when the manifests change, the release PR installs dependencies once, and the WinGet submission uses a sparse, blobless clone instead of writing and deleting all of winget-pkgs.
 
 ### Changed
 

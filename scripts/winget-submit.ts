@@ -289,16 +289,19 @@ try {
     log('  Continuing: the push needs the sync only when upstream has added workflow files since.')
   }
 
-  // A shallow clone of the fork's default branch. The repository is enormous —
-  // a full history would be gigabytes for a directory of three small files.
-  log(`Cloning ${FORK} (shallow)...`)
+  // A shallow, blobless, sparse clone of the fork's default branch. The
+  // repository is enormous — hundreds of thousands of files for a directory of
+  // three small ones, and a full checkout spent minutes writing and then
+  // deleting them.
+  log(`Cloning ${FORK} (shallow, sparse)...`)
   const repo = join(work, 'winget-pkgs')
-  run('git', ['clone', '--depth', '1', `https://github.com/${FORK}.git`, repo])
+  run('git', ['clone', '--depth', '1', '--filter=blob:none', '--no-checkout', `https://github.com/${FORK}.git`, repo])
+  run('git', ['sparse-checkout', 'set', identifierDir], { cwd: repo })
 
   // Reset onto upstream so the fork being stale cannot carry unrelated changes
   // into the pull request.
   run('git', ['remote', 'add', 'upstream', `https://github.com/${UPSTREAM}.git`], { cwd: repo })
-  run('git', ['fetch', '--depth', '1', 'upstream', 'master'], { cwd: repo })
+  run('git', ['fetch', '--depth', '1', '--filter=blob:none', 'upstream', 'master'], { cwd: repo })
   run('git', ['checkout', '-B', branch, 'upstream/master'], { cwd: repo })
 
   const directory = join(repo, wingetManifestDir(version))

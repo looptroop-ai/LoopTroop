@@ -90,9 +90,6 @@ jobs:
           echo "Token authenticates as ${actor} and can read ${GITHUB_REPOSITORY}."
           echo "Push and PR permissions are proven only by the steps that use them."
 
-      - name: Install dependencies
-        run: npm ci
-
       # Refuse a version that already exists anywhere. Cheaper to stop here than
       # to discover it at `npm publish` with EPUBLISHCONFLICT after a tag exists.
       - name: Refuse an already-released version

@@ -180,7 +180,7 @@ describe('getOpenCodeConnection', () => {
     expect(fetchMock).toHaveBeenCalledWith(`${BASE_URL}/opencode/api/info`, expect.anything())
   })
 
-  it('keys the cache by the exact password bytes', async () => {
+  it('verifies again when the password changes, spaces included', async () => {
     vi.stubEnv('OPENCODE_PASSWORD', 'secret')
     const authHeaders: HeadersInit[] = []
     const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {

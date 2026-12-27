@@ -46,7 +46,7 @@ export function isSupportedOpenCodeVersion(version: string): boolean {
 }
 const connectionCache = new Map<string, { origin: string; value: OpenCodeConnection }>()
 
-function cacheIdentity(baseUrl: string, authorization: string | undefined) {
+function cacheIdentity(baseUrl: string) {
   let parsed: URL
   try {
     parsed = new URL(baseUrl)
@@ -60,9 +60,7 @@ function cacheIdentity(baseUrl: string, authorization: string | undefined) {
   let pathEnd = parsed.pathname.length
   while (pathEnd > 0 && parsed.pathname[pathEnd - 1] === '/') pathEnd -= 1
   const base = `${origin}${parsed.pathname.slice(0, pathEnd)}`
-  // The exact wire credential is part of the key, so a password that differs only in
-  // the spaces OpenCode preserves is a different connection. The key stays in memory.
-  return { origin, base, key: `${base}\u0000${authorization ?? ''}` }
+  return { origin, base }
 }
 
 function requestSignal(signal?: AbortSignal): AbortSignal {
@@ -192,15 +190,19 @@ async function probe(base: string, authorization: string | undefined, signal?: A
   }
 }
 
-/** Verifies the OpenCode server once per origin and credential. */
+/** Verifies the OpenCode server once per address, and again when the credential changes. */
 export async function getOpenCodeConnection(baseUrl: string, signal?: AbortSignal): Promise<OpenCodeConnection> {
   if (signal?.aborted) throw signal.reason
   const authorization = getOpenCodeBasicAuthHeader()
-  const identity = cacheIdentity(baseUrl, authorization)
-  const cached = connectionCache.get(identity.key)
-  if (cached) return { ...cached.value, headers: { ...cached.value.headers } }
-  const value = await probe(identity.base, authorization, signal)
-  connectionCache.set(identity.key, { origin: identity.origin, value })
+  const { origin, base } = cacheIdentity(baseUrl)
+  const cached = connectionCache.get(base)
+  // The cached headers hold the credential that was verified, so the key needs neither
+  // it nor a digest of it. Compared exactly: OpenCode preserves spaces in a password.
+  if (cached && cached.value.headers.Authorization === authorization) {
+    return { ...cached.value, headers: { ...cached.value.headers } }
+  }
+  const value = await probe(base, authorization, signal)
+  connectionCache.set(base, { origin, value })
   return { ...value, headers: { ...value.headers } }
 }
 

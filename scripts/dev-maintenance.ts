@@ -2114,8 +2114,8 @@ export function upgradeOpenCodeCli(
       return {
         skipped: false,
         deferred: true,
-        deferredReason: `LoopTroop needs OpenCode 2 (${MINIMUM_OPENCODE_VERSION} or newer), so OpenCode ${currentVersion} was left unchanged.`
-          + (major === 1 ? ' Run `opencode upgrade --major`, or uninstall it and run `npm install -g @opencode/cli`.' : ''),
+        deferredReason: `LoopTroop needs OpenCode 2 (${MINIMUM_OPENCODE_VERSION} or newer), so OpenCode ${currentVersion} was left unchanged.${
+          major === 1 ? ' Run `opencode upgrade --major`, or uninstall it and run `npm install -g @opencode/cli`.' : ''}`,
         available: true,
         checked: false,
         upgraded: false,

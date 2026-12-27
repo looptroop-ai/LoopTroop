@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
-import { clearProjectDatabaseCache, closeProjectDatabase } from '../../db/project'
+import { clearProjectDatabaseCache } from '../../db/project'
 import { Database } from '../../db/sqliteShim'
 import { getProjectDbPath } from '../../storage/paths'
 import { safeAtomicWrite } from '../../io/atomicWrite'
@@ -244,7 +244,8 @@ describe('unattended driver gates', () => {
 
   it('reports a project it cannot read once, not on every sweep', async () => {
     const { repoDir } = await setupTicket('WAITING_PRD_APPROVAL')
-    closeProjectDatabase(repoDir)
+    // All of them: the cache is keyed by the attached spelling of the path, which Windows may not share.
+    clearProjectDatabaseCache()
     const database = new Database(getProjectDbPath(repoDir))
     database.pragma('user_version = 99')
     database.close()

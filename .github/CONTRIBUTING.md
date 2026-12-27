@@ -252,17 +252,17 @@ conflict runs nothing either, because GitHub makes no merge commit to test:
 its checks wait until the conflict is resolved. A newer commit cancels a pull
 request's older run; a run on `main` always finishes.
 
-- A merge is not tested twice. `main` only takes a pull request that is up to
-  date and whose `Packaging` check passed, so a merge usually holds exactly
-  the code that pull request's last run tested. On a push to `main`, the
-  `Merge check` job asks the GitHub API whether that is so: the merged code
+- A merge is not tested twice. `main` only takes a pull request whose
+  `Packaging` check passed, so when `main` has not moved since, a merge holds
+  exactly the code that pull request's last run tested. On a push to `main`,
+  the `Merge check` job asks the GitHub API whether that is so: the merged code
   matches the pull request's last commit, nothing under `.github` changed, that
   commit's newest run passed every job, and its coverage report has not
   expired. If it is, the run hands that coverage report to Codecov for the
-  merge commit and skips everything else. Any other push, or an API error,
-  gets a full run. A full run on `main` every Monday at 03:37 UTC refreshes the
-  npm cache and the Windows test timings, and runs every test again in a new
-  random order.
+  merge commit and skips everything else. Any other push, or an API error, gets
+  a full run. A full run on `main` every Monday at 03:37 UTC refreshes the npm
+  cache and the Windows test timings, and runs every test again in a new random
+  order.
 - `Packaging` decides whether a pull request can merge. It waits on every job
   except the Codecov upload and the advisory early-warning lane, which tests
   the next Node major and does not run on pull requests. A job added to the workflow is gated once it is in

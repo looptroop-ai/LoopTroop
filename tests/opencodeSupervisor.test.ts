@@ -439,6 +439,8 @@ describe('OpenCode supervision', () => {
         return child as never
       }) as never,
       probe: async () => false,
+      // The stand-in child never exits, so cleanup would wait out both real budgets.
+      exitBudgets: { gracefulMs: 0, forceMs: 0 },
     })
 
     const failure = await supervisor.start().catch((error: unknown) => error)

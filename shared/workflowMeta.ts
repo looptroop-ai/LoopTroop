@@ -342,6 +342,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "AI context available: Ticket Details plus the live interview session state. Read-only repository checks can confirm technical facts, but they do not replace stakeholder decisions.",
       "Specific answers usually lead to better PRDs than broad or heavily skipped ones. A short reason on a skip is the next best thing, because the model that fills the answer in gets to read it.",
       "Each committed skip is recorded with who skipped it, when, and the reason at that moment. The Skips panel in the Full Log shows the whole trail.",
+      "Unattended mode: once the first batch exists, LoopTroop skips every question itself, and the skip receipts record the app, not you, as the one who skipped.",
     ],
   },
   VERIFYING_INTERVIEW_COVERAGE: {
@@ -410,6 +411,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "No AI work runs just because this screen is open.",
       "Skipped questions deserve extra attention because PRD drafting will otherwise fill them with AI-generated answers. A reason on the skip is what the filling model has to work from.",
       "Re-saving a document you did not change records nothing. Only a newly skipped answer or an edited reason counts as a decision.",
+      "Unattended mode: LoopTroop approves the interview itself, with the same checks as a manual approval, and records `unattended` as the approver. If the approval is refused, the ticket stays here, the reason goes to the ticket log, and LoopTroop tries again with a growing pause of up to five minutes.",
     ],
     equivalents: [
       "This is the approval gate for the Interview phase. The same pattern repeats later for the PRD and beads approval screens.",
@@ -597,6 +599,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "The Full Answers view is reference context, not a second editable artifact.",
       "The gap reason is about the gaps in front of you now. It is not carried over from a previous coverage run.",
       "Editing the PRD after downstream planning has started intentionally archives that later planning and restarts it from the edited PRD.",
+      "Unattended mode: LoopTroop approves the PRD itself, with the same checks as a manual approval, and records `unattended` as the approver. If the approval is refused, the ticket stays here, the reason goes to the ticket log, and LoopTroop tries again with a growing pause of up to five minutes.",
     ],
     equivalents: [
       "This is the approval gate for the PRD phase. Interview and beads use the same pattern on either side of it.",
@@ -805,6 +808,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "Dependency mistakes are expensive here because they affect the order the coding loop will follow.",
       "Clear acceptance criteria matter because the coding loop uses them to decide whether a bead is done.",
       "Approving with gaps here is the last chance to say why in writing. Nothing downstream asks again.",
+      "Unattended mode: LoopTroop approves the bead plan itself, with the same checks as a manual approval, and records `unattended` as the approver. It waits while another ticket of the project is executing. If the approval is refused, the ticket stays here, the reason goes to the ticket log, and LoopTroop tries again with a growing pause of up to five minutes.",
     ],
     equivalents: [
       "This is the approval gate for the beads phase. Interview and PRD use the same pattern earlier in the workflow.",
@@ -900,6 +904,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "If setup-plan generation fails, the rejected `modelOutput` is diagnostic-only. The structured view shows the failure state and errors, and the full malformed output stays in Raw diagnostics. The ticket is not globally blocked.",
       "The approved setup plan is not the same thing as the final execution setup profile. The profile is created only in the next phase after readiness is verified and any approved temporary setup is run inside LoopTroop-owned runtime paths, preferably under `.ticket/runtime/execution-setup/**`.",
       "Setup-plan generation and its OpenCode session belong to Drafting Workspace Setup Plan. This approval gate does not run AI work merely because it is open.",
+      "Unattended mode: LoopTroop approves a plan that passed validation and records `unattended` as the approver. A plan that failed is regenerated at most twice and then waits for you, as does one that comes back after three approvals. It also waits while another ticket of the project is executing.",
     ],
   },
   PREPARING_EXECUTION_ENV: {
@@ -1209,6 +1214,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "Finishing without merge is a decision worth explaining. Nothing later in the ticket asks why the branch stopped.",
       "Internal merge, fetch, push, and cleanup commands appear in `SYS > CMD` as final summaries so the review gate stays auditable without noisy progress chatter.",
       "The command guard is not a process sandbox. Scripts, custom executables, network clients, and OpenCode helper sessions with independent permissions may fall outside its checks.",
+      "Unattended mode: LoopTroop takes the Finish Without Merge path itself and never merges. The pull request stays a draft on GitHub, and the merge report and the skip trail record that the app made the choice.",
     ],
   },
   CLEANING_ENV: {
@@ -1470,7 +1476,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_INTERVIEW_ANSWERS",
     label: "Interviewing",
     description:
-      `Answer the interview questions that will shape the PRD, or skip them with an optional reason the answering model gets to read. If ordinary parsing fails, safe field-tag repairs preserve model text in complete, explicitly wrapped batches. Accepted repair notices name the rule and affected fields, with excerpts retained in structured log data; successful structured retries are also recorded. Rejected field-tag repairs identify the structural problem in validation errors. Every submission has a positive batch identity; stale or unknown batches are rejected before mutation, and a durable claim keeps only its owner active through completion or failure handling. Draft answers autosave with visible state and last-save time. Failed or timed-out AI batches retain submitted answers for Retry or Continue, including while the interview remains cached. If a remote stop is false, thrown, or unverified, ownership stays retryable instead of being cleaned up. Non-final submissions can load another batch, and coverage may send the ticket back here with focused follow-up questions. ${AI_RECOVERY_SUMMARY}`,
+      `Answer the interview questions that will shape the PRD, or skip them with an optional reason the answering model gets to read. If ordinary parsing fails, safe field-tag repairs preserve model text in complete, explicitly wrapped batches. Accepted repair notices name the rule and affected fields, with excerpts retained in structured log data; successful structured retries are also recorded. Rejected field-tag repairs identify the structural problem in validation errors. Every submission has a positive batch identity; stale or unknown batches are rejected before mutation, and a durable claim keeps only its owner active through completion or failure handling. Draft answers autosave with visible state and last-save time. Failed or timed-out AI batches retain submitted answers for Retry or Continue, including while the interview remains cached. If a remote stop is false, thrown, or unverified, ownership stays retryable instead of being cleaned up. Non-final submissions can load another batch, and coverage may send the ticket back here with focused follow-up questions. In Unattended mode LoopTroop skips the whole interview once the first questions exist. ${AI_RECOVERY_SUMMARY}`,
     details: WORKFLOW_PHASE_DETAILS.WAITING_INTERVIEW_ANSWERS,
     kanbanPhase: "needs_input",
     groupId: "interview",
@@ -1497,7 +1503,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_INTERVIEW_APPROVAL",
     label: "Approving Interview",
     description:
-      "Review and approve the final interview before PRD drafting starts, including any answers you want to skip and why. The loaded content hash guards structured and raw saves: missing or stale baselines fail closed, failed saves keep the draft, and reload or queued flushes cannot rebase dirty edits or certify an unacknowledged save. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact. Approval then locks this interview as the source of truth for PRD drafting.",
+      "Review and approve the final interview before PRD drafting starts, including any answers you want to skip and why. The loaded content hash guards structured and raw saves: missing or stale baselines fail closed, failed saves keep the draft, and reload or queued flushes cannot rebase dirty edits or certify an unacknowledged save. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact. Approval then locks this interview as the source of truth for PRD drafting. In Unattended mode LoopTroop approves it on its own.",
     details: WORKFLOW_PHASE_DETAILS.WAITING_INTERVIEW_APPROVAL,
     kanbanPhase: "needs_input",
     groupId: "interview",
@@ -1569,7 +1575,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_PRD_APPROVAL",
     label: "Approving Specs",
     description:
-      "Review and approve the PRD before implementation planning starts. The loaded content hash guards structured and raw saves: missing or stale baselines fail closed, failed saves keep the draft, and reload or queued flushes cannot rebase dirty edits or certify an unacknowledged save. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact. Coverage warnings and the read-only Full Answers context stay available while you decide, and approving with known gaps takes an optional reason. Requested AI gap fixes use a separate manual coverage fix number in the log. Extra-fix revisions and audits use fresh sessions; manual check counts have no automatic limit.",
+      "Review and approve the PRD before implementation planning starts. The loaded content hash guards structured and raw saves: missing or stale baselines fail closed, failed saves keep the draft, and reload or queued flushes cannot rebase dirty edits or certify an unacknowledged save. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact. Coverage warnings and the read-only Full Answers context stay available while you decide, and approving with known gaps takes an optional reason. Requested AI gap fixes use a separate manual coverage fix number in the log. Extra-fix revisions and audits use fresh sessions; manual check counts have no automatic limit. In Unattended mode LoopTroop approves it on its own.",
     details: WORKFLOW_PHASE_DETAILS.WAITING_PRD_APPROVAL,
     kanbanPhase: "needs_input",
     groupId: "prd",
@@ -1652,7 +1658,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_BEADS_APPROVAL",
     label: "Approving Blueprint",
     description:
-      "Review and approve the execution-ready bead plan before coding starts. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact and its JSONL diagnostics. Approving with known coverage gaps takes an optional reason, and this is the last planning checkpoint before automated code changes begin. Requested AI gap fixes use a separate manual coverage fix number in the log, with revision and audit response attempts. Manual check counts show no automatic limit. Each bead with external targets shows an External files warning and its paths, including server-resolved symbolic-link escapes; approval includes those targets.",
+      "Review and approve the execution-ready bead plan before coding starts. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact and its JSONL diagnostics. Approving with known coverage gaps takes an optional reason, and this is the last planning checkpoint before automated code changes begin. Requested AI gap fixes use a separate manual coverage fix number in the log, with revision and audit response attempts. Manual check counts show no automatic limit. Each bead with external targets shows an External files warning and its paths, including server-resolved symbolic-link escapes; approval includes those targets. In Unattended mode LoopTroop approves it on its own.",
     details: WORKFLOW_PHASE_DETAILS.WAITING_BEADS_APPROVAL,
     kanbanPhase: "needs_input",
     groupId: "beads",
@@ -1702,7 +1708,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_EXECUTION_SETUP_APPROVAL",
     label: "Approving Workspace Setup",
     description:
-      "Review the host-aware setup plan before any runtime setup commands run. Draft edits autosave with visible state and last-save time, but explicit Save requires the loaded plan hash and a durable planning claim before it updates the authoritative artifact. Runtime rewinds recheck that hash after stopping work and before changing attempts or status. You can adjust commands, probes, workspace inputs, and hook-validation commands; the project Git-hook policy is read-only.",
+      "Review the host-aware setup plan before any runtime setup commands run. Draft edits autosave with visible state and last-save time, but explicit Save requires the loaded plan hash and a durable planning claim before it updates the authoritative artifact. Runtime rewinds recheck that hash after stopping work and before changing attempts or status. You can adjust commands, probes, workspace inputs, and hook-validation commands; the project Git-hook policy is read-only. In Unattended mode LoopTroop approves a plan that passed validation.",
     details: WORKFLOW_PHASE_DETAILS.WAITING_EXECUTION_SETUP_APPROVAL,
     kanbanPhase: "needs_input",
     groupId: "pre_implementation",
@@ -1829,7 +1835,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_PR_REVIEW",
     label: "Reviewing Pull Request",
     description:
-      "Review the draft pull request, final diff, ignored-file audit, and test results before you merge or finish without merging. Finishing without merging asks for confirmation and takes an optional reason, then leaves the remote PR and branch untouched. The daemon detects GitHub merges, including squash and rebase merges, without an open UI and verifies the landed commit. When the PR head and candidate differ, matching trees or an already-landed delta complete from verified merge history; a remaining candidate delta returns to final tests; missing proof or conflicts preserve the work for manual recovery. Retry Verify adopts a clean manual resolution committed once on the recorded recovery base and reruns final validation. Merge and finish-without-merge decisions resume after a restart and cannot be replaced. A clean correction may reset the managed ticket worktree while preserving the original candidate by Git ref; your original project checkout stays untouched. The command guard does not sandbox scripts, custom executables, network clients, or helpers with independent permissions.",
+      "Review the draft pull request, final diff, ignored-file audit, and test results before you merge or finish without merging. Finishing without merging asks for confirmation and takes an optional reason, then leaves the remote PR and branch untouched. The daemon detects GitHub merges, including squash and rebase merges, without an open UI and verifies the landed commit. When the PR head and candidate differ, matching trees or an already-landed delta complete from verified merge history; a remaining candidate delta returns to final tests; missing proof or conflicts preserve the work for manual recovery. Retry Verify adopts a clean manual resolution committed once on the recorded recovery base and reruns final validation. Merge and finish-without-merge decisions resume after a restart and cannot be replaced. A clean correction may reset the managed ticket worktree while preserving the original candidate by Git ref; your original project checkout stays untouched. The command guard does not sandbox scripts, custom executables, network clients, or helpers with independent permissions. In Unattended mode LoopTroop finishes without merging and leaves the draft pull request for you.",
     details: WORKFLOW_PHASE_DETAILS.WAITING_PR_REVIEW,
     kanbanPhase: "needs_input",
     groupId: "post_implementation",

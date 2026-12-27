@@ -71,6 +71,7 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
   const [manualQaOverride, setManualQaOverride] = useState<ManualQaOverride>(null)
   const [aiQuestionsOverride, setAiQuestionsOverride] = useState<AiQuestionsOverride>(null)
   const [aiQuestionWindowOverride, setAiQuestionWindowOverride] = useState<AiQuestionWindowOverride>(null)
+  const [unattendedOverride, setUnattendedOverride] = useState<boolean | null>(null)
   const [hasAiQuestionWaitError, setHasAiQuestionWaitError] = useState(false)
   const [createdTicket, setCreatedTicket] = useState<Ticket | null>(null)
   const [isCreatingAndStarting, setIsCreatingAndStarting] = useState(false)
@@ -93,6 +94,7 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
     manualQaOverride,
     aiQuestionsOverride,
     aiQuestionWindowOverride,
+    unattendedOverride,
   })
   if (ticketBaselineRef.current === null) ticketBaselineRef.current = draftSnapshot
   const draftSnapshotRef = useRef(draftSnapshot)
@@ -126,6 +128,7 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
     manualQaOverride,
     aiQuestionsOverride,
     aiQuestionWindowOverride,
+    unattendedOverride,
   })
 
   const recordSubmittedSnapshot = (submittedSnapshot: string) => {
@@ -148,7 +151,7 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
       title,
       description,
       priority,
-      ...(ticket.status === 'DRAFT' ? { manualQaOverride, aiQuestionsOverride, aiQuestionWindowOverride } : {}),
+      ...(ticket.status === 'DRAFT' ? { manualQaOverride, aiQuestionsOverride, aiQuestionWindowOverride, unattendedOverride } : {}),
     }
     updateTicket(updateInput, {
       onSuccess: (updated: Ticket) => {
@@ -239,6 +242,8 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
             onAiQuestionsChange={setAiQuestionsOverride}
             aiQuestionWindowOverride={aiQuestionWindowOverride}
             onAiQuestionWindowChange={setAiQuestionWindowOverride}
+            unattendedOverride={unattendedOverride}
+            onUnattendedChange={setUnattendedOverride}
             hasWaitError={hasAiQuestionWaitError}
             onValidationChange={setHasAiQuestionWaitError}
           />

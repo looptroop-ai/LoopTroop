@@ -15,6 +15,7 @@ export const SHARED_PROFILE_DEFAULTS = {
   manualQaEnabled: true,
   aiQuestionsEnabled: true,
   aiQuestionWindow: AI_QUESTION_WINDOW_DEFAULT_MS,
+  unattendedEnabled: false,
   minCouncilQuorum: 2,
   // Three separate settings that happen to start at twenty minutes, and they
   // stay three literals on purpose. Each is independently editable per

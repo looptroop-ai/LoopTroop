@@ -18,6 +18,7 @@ import { clearContextCache } from '../../opencode/contextBuilder'
 import { getOpenCodeAdapter } from '../../opencode/factory'
 import { normalizeStructuredRetryCount } from '../../lib/structuredRetryPolicy'
 import { isGitHookPolicy } from '../../git/hookPolicy'
+import { resolveUnattendedSetting } from '@shared/unattended'
 import {
   cancelTicket,
   clearTicketCancellationPending,
@@ -90,6 +91,7 @@ import {
   logTicketOperationError,
   readJsonBody,
   rejectDisplayOnlyMockTicket,
+  requestActor,
   respondWithState,
 } from './routeUtils'
 import { cancelTicketSchema, closeUnmergedSchema, retryTicketSchema } from './schemas'
@@ -299,14 +301,21 @@ export async function handleStartTicket(c: Context) {
   const lockedMaxBeadsCoveragePasses = profile?.maxBeadsCoveragePasses
     ?? PROFILE_DEFAULTS.maxBeadsCoveragePasses
   const lockedStructuredRetryCount = normalizeStructuredRetryCount(profile?.structuredRetryCount)
-  const manualQaResolution = currentContext.localTicket.manualQaOverride !== null
+  const unattendedResolution = resolveUnattendedSetting(
+    currentContext.localTicket.unattendedOverride,
+    currentContext.localProject.unattendedOverride,
+    profile?.unattendedEnabled,
+  )
+  // Both of these stop the run and wait for a person, so unattended mode turns them off.
+  const unattendedOff = { enabled: false, source: unattendedResolution.source }
+  const manualQaResolution = unattendedResolution.enabled ? unattendedOff : currentContext.localTicket.manualQaOverride !== null
     ? { enabled: currentContext.localTicket.manualQaOverride, source: 'ticket' as const }
     : currentContext.localProject.manualQaOverride !== null
       ? { enabled: currentContext.localProject.manualQaOverride, source: 'project' as const }
       : { enabled: profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled, source: 'profile' as const }
   // The two AI question settings cascade separately: a ticket can shorten the window
   // while still inheriting whether questions are allowed at all.
-  const aiQuestionsResolution = currentContext.localTicket.aiQuestionsOverride !== null
+  const aiQuestionsResolution = unattendedResolution.enabled ? unattendedOff : currentContext.localTicket.aiQuestionsOverride !== null
     ? { enabled: currentContext.localTicket.aiQuestionsOverride, source: 'ticket' as const }
     : currentContext.localProject.aiQuestionsOverride !== null
       ? { enabled: currentContext.localProject.aiQuestionsOverride, source: 'project' as const }
@@ -365,6 +374,8 @@ export async function handleStartTicket(c: Context) {
       lockedAiQuestionsSource: aiQuestionsResolution.source,
       lockedAiQuestionWindow: clampAiQuestionWindowMs(aiQuestionWindowResolution.windowMs),
       lockedAiQuestionWindowSource: aiQuestionWindowResolution.source,
+      lockedUnattendedEnabled: unattendedResolution.enabled,
+      lockedUnattendedSource: unattendedResolution.source,
       lockedGitHookPolicy: gitHookPolicyResolution.policy,
       lockedGitHookPolicySource: gitHookPolicyResolution.source,
     })
@@ -382,6 +393,8 @@ export async function handleStartTicket(c: Context) {
       aiQuestionsSource: aiQuestionsResolution.source,
       aiQuestionWindow: clampAiQuestionWindowMs(aiQuestionWindowResolution.windowMs),
       aiQuestionWindowSource: aiQuestionWindowResolution.source,
+      unattendedEnabled: unattendedResolution.enabled,
+      unattendedSource: unattendedResolution.source,
       gitHookPolicy: gitHookPolicyResolution.policy,
       gitHookPolicySource: gitHookPolicyResolution.source,
     })
@@ -819,6 +832,7 @@ async function handleCloseUnmergedTicketLocked(
       ticketId,
       surface: 'close_unmerged',
       itemType: 'ticket',
+      skippedBy: requestActor(c) === 'unattended' ? 'system' : 'user',
       phase: 'WAITING_PR_REVIEW',
       ticketStatusBefore: statusBeforeClose,
       actionId: deriveSkipActionId('close_unmerged', [ticketId, closeReason]),

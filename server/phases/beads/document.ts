@@ -55,7 +55,7 @@ export function upsertBeadsApprovalSnapshot(ticketId: string, rawContent?: strin
   )
 }
 
-export function approveBeadsDocument(ticketId: string, expectedContentSha256: string): {
+export function approveBeadsDocument(ticketId: string, expectedContentSha256: string, approvedBy = 'user'): {
   beadCount: number
   approvedAt: string
   contentSha256: string
@@ -194,7 +194,7 @@ export function approveBeadsDocument(ticketId: string, expectedContentSha256: st
 
   upsertBeadsApprovalSnapshot(ticketId, updatedContent)
   const approvalReceipt = JSON.stringify({
-    approved_by: 'user',
+    approved_by: approvedBy,
     approved_at: approvedAt,
     artifact_type: 'beads',
     phase: 'WAITING_BEADS_APPROVAL',

@@ -1,0 +1,227 @@
+/**
+ * Unattended mode: passes the human gates of tickets that locked it at start.
+ *
+ * Every gate is passed through the route the interface itself calls, in process,
+ * so each guard (content hash, execution band, claims, validation) applies to it
+ * exactly as to a click. BLOCKED_ERROR is a failure rather than a gate, and is
+ * left for a person.
+ *
+ * A sweep rather than a hook on state entry: it also covers a restart, an edit
+ * that sends a ticket back to an approval, and a ticket waiting for another one
+ * to release the execution band.
+ */
+
+import { Hono } from 'hono'
+import type { WorkflowPhaseId } from '@shared/workflowMeta'
+import { getErrorMessage } from '@shared/typeGuards'
+import { readFileNoFollowSync } from '../io/readFile'
+import { contentSha256 } from '../lib/contentHash'
+import { logSafe } from '../lib/logSafe'
+import { readExecutionSetupPlan, readGeneratedExecutionSetupPlanReport } from '../phases/executionSetupPlan/document'
+import { readInterviewDocument } from '../phases/interview/finalDocument'
+import { INTERVIEW_SESSION_ARTIFACT, parseInterviewSessionSnapshot } from '../phases/interview/sessionState'
+import { readPrdDocument } from '../phases/prd/document'
+import {
+  buildExecutionBandConflictMessage,
+  claimPlanningEdit,
+  emitRoutePhaseLog,
+  releasePlanningEdit,
+} from '../routes/ticketHandlers/routeUtils'
+import { ticketRouter } from '../routes/tickets'
+import {
+  findProjectExecutionBandConflict,
+  getLatestPhaseArtifact,
+  getTicketByRef,
+  getTicketPaths,
+  listUnattendedTicketsAt,
+} from '../storage/tickets'
+import { isTicketCancellationPending } from './phases/state'
+
+const UNATTENDED_GATES = [
+  'WAITING_INTERVIEW_ANSWERS',
+  'WAITING_INTERVIEW_APPROVAL',
+  'WAITING_PRD_APPROVAL',
+  'WAITING_BEADS_APPROVAL',
+  'WAITING_EXECUTION_SETUP_APPROVAL',
+  'WAITING_PR_REVIEW',
+] as const
+
+type UnattendedGate = (typeof UNATTENDED_GATES)[number]
+
+const SWEEP_INTERVAL_MS = 2_000
+const MAX_RETRY_MS = 300_000
+// Both bound a loop that would otherwise spend model calls all night.
+const MAX_SETUP_PLAN_REGENERATIONS = 2
+const MAX_SETUP_PLAN_APPROVALS = 3
+
+export interface SetupPlanAttempts {
+  regenerations: number
+  approvals: number
+}
+
+const inProcess = new Hono<{ Variables: { actor: 'unattended' } }>()
+inProcess.use('*', async (c, next) => {
+  c.set('actor', 'unattended')
+  await next()
+})
+inProcess.route('/', ticketRouter)
+
+async function post(ticketId: string, action: string, body: unknown): Promise<void> {
+  const response = await inProcess.request(`/tickets/${encodeURIComponent(ticketId)}/${action}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (response.ok) return
+  const failure = await response.json().catch(() => null) as { error?: unknown; details?: unknown } | null
+  const parts = [failure?.error, failure?.details].filter((part): part is string => typeof part === 'string')
+  throw new Error(parts.join(': ') || `${action} returned HTTP ${response.status}`)
+}
+
+function readBeads(ticketId: string): string | null {
+  const beadsPath = getTicketPaths(ticketId)?.beadsPath
+  return beadsPath ? readFileNoFollowSync(beadsPath) : null
+}
+
+function approve(ticketId: string, action: string, content: string | null): Promise<void> {
+  if (content === null) throw new Error('The document to approve is not available yet.')
+  return post(ticketId, action, { expectedContentSha256: contentSha256(content) })
+}
+
+async function passSetupPlanGate(ticketId: string, attempts: SetupPlanAttempts): Promise<string | null> {
+  // A failed generation lands in the same state as a good one, and the route
+  // accepts either: only a person, or this check, tells them apart.
+  const report = readGeneratedExecutionSetupPlanReport(ticketId)
+  if (!report?.ready) {
+    if (attempts.regenerations >= MAX_SETUP_PLAN_REGENERATIONS) {
+      return 'Unattended mode stopped here: the execution setup plan still fails validation. Review it and approve it yourself.'
+    }
+    await post(ticketId, 'regenerate-execution-setup-plan', {
+      commentary: `The previous plan did not pass validation. Fix these problems: ${report?.errors.join('; ') || 'validation failed'}`,
+    })
+    attempts.regenerations += 1
+    return null
+  }
+  if (attempts.approvals >= MAX_SETUP_PLAN_APPROVALS) {
+    return 'Unattended mode stopped here: the execution setup plan keeps coming back for approval. Review it and approve it yourself.'
+  }
+  await approve(ticketId, 'approve-execution-setup-plan', readExecutionSetupPlan(ticketId).raw)
+  attempts.approvals += 1
+  return null
+}
+
+/**
+ * Returns why it is holding back, or null when it acted or there is nothing to
+ * act on yet. Throws when the step was tried and failed.
+ */
+export async function passUnattendedGate(
+  ticketId: string,
+  status: UnattendedGate,
+  setupPlanAttempts: SetupPlanAttempts,
+): Promise<string | null> {
+  const ticket = getTicketByRef(ticketId)
+  if (!ticket || ticket.status !== status || isTicketCancellationPending(ticketId)) return null
+
+  if (status === 'WAITING_INTERVIEW_ANSWERS') {
+    const batch = parseInterviewSessionSnapshot(getLatestPhaseArtifact(ticketId, INTERVIEW_SESSION_ARTIFACT)?.content)?.currentBatch
+    // No batch yet: the model is still writing the first questions.
+    if (batch) await post(ticketId, 'skip', { batchNumber: batch.batchNumber, answers: {}, bulkSkipReason: 'Unattended mode is on.' })
+    return null
+  }
+
+  if (status === 'WAITING_PR_REVIEW') {
+    // Never merges: the pull request stays open for a person to look at.
+    await post(ticketId, 'close-unmerged', { reason: 'Unattended mode finished the ticket and left the pull request for you to merge.' })
+    return null
+  }
+
+  if (status === 'WAITING_BEADS_APPROVAL' || status === 'WAITING_EXECUTION_SETUP_APPROVAL') {
+    const conflict = findProjectExecutionBandConflict(ticket.projectId, ticket.id)
+    if (conflict) return buildExecutionBandConflictMessage(ticket, conflict)
+  }
+
+  // The claim every manual edit takes: approving under someone's save would
+  // approve the old text and fail their write.
+  const claim = claimPlanningEdit(ticketId)
+  if (!claim) return null
+  try {
+    switch (status) {
+      case 'WAITING_INTERVIEW_APPROVAL':
+        await approve(ticketId, 'approve-interview', readInterviewDocument(ticketId).raw)
+        return null
+      case 'WAITING_PRD_APPROVAL':
+        await approve(ticketId, 'approve-prd', readPrdDocument(ticketId).raw)
+        return null
+      case 'WAITING_BEADS_APPROVAL':
+        await approve(ticketId, 'approve-beads', readBeads(ticketId))
+        return null
+      case 'WAITING_EXECUTION_SETUP_APPROVAL':
+        return await passSetupPlanGate(ticketId, setupPlanAttempts)
+    }
+  } finally {
+    releasePlanningEdit(ticketId, claim)
+  }
+}
+
+/** One sweep loop per running daemon; waiting tickets are rediscovered after a restart. */
+export function startUnattendedDriver(): () => Promise<void> {
+  const holds = new Map<string, { message: string; delay: number; retryAt: number }>()
+  const setupPlanAttempts = new Map<string, SetupPlanAttempts>()
+  let stopped = false
+  let running: Promise<void> = Promise.resolve()
+  let timer: ReturnType<typeof setTimeout>
+
+  async function sweep(): Promise<void> {
+    try {
+      const waiting = listUnattendedTicketsAt(UNATTENDED_GATES)
+      const keys = new Set(waiting.map(ticket => `${ticket.id}:${ticket.status}`))
+      for (const key of holds.keys()) {
+        if (!keys.has(key)) holds.delete(key)
+      }
+      for (const { id, status } of waiting) {
+        if (stopped) break
+        const key = `${id}:${status}`
+        const hold = holds.get(key)
+        if (hold && hold.retryAt > Date.now()) continue
+        const attempts = setupPlanAttempts.get(id) ?? { regenerations: 0, approvals: 0 }
+        setupPlanAttempts.set(id, attempts)
+        let message: string | null
+        let delay = 0
+        try {
+          message = await passUnattendedGate(id, status as UnattendedGate, attempts)
+        } catch (error) {
+          if (stopped) break
+          delay = Math.min((hold?.delay || SWEEP_INTERVAL_MS) * 2, MAX_RETRY_MS)
+          message = `Unattended mode could not pass this step, and will try again: ${getErrorMessage(error)}`
+        }
+        if (message === null) {
+          holds.delete(key)
+          continue
+        }
+        holds.set(key, { message, delay, retryAt: Date.now() + delay })
+        if (hold?.message === message) continue
+        try {
+          emitRoutePhaseLog(id, status as WorkflowPhaseId, 'info', message)
+        } catch (logError) {
+          console.warn(`[unattended] Could not log for ${logSafe(id)}: ${logSafe(getErrorMessage(logError))}`)
+        }
+      }
+    } catch (error) {
+      console.warn(`[unattended] Could not check waiting tickets: ${logSafe(getErrorMessage(error))}`)
+    } finally {
+      if (!stopped) schedule(SWEEP_INTERVAL_MS)
+    }
+  }
+
+  function schedule(delay: number): void {
+    timer = setTimeout(() => { running = sweep() }, delay)
+    timer.unref()
+  }
+
+  schedule(0)
+  return async () => {
+    stopped = true
+    clearTimeout(timer)
+    await running
+  }
+}

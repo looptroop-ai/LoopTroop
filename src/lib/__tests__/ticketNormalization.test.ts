@@ -279,6 +279,14 @@ describe('normalizeTicketPatch', () => {
     expect(patch && 'cleanup' in patch).toBe(false)
   })
 
+  // The patch is an allow-list: a field it leaves out is silently dropped from live updates.
+  it('carries the unattended mode fields', () => {
+    const fields = { unattendedOverride: true, effectiveUnattendedEnabled: true, effectiveUnattendedSource: 'ticket' }
+
+    expect(normalizeTicketPatch({ id: '1:NORM-1', ...fields })).toMatchObject(fields)
+    expect(normalizeTicketPatch({ id: '1:NORM-1', effectiveUnattendedSource: 'nobody' })).not.toHaveProperty('effectiveUnattendedSource')
+  })
+
   it('normalises the fields it does carry', () => {
     const patch = normalizeTicketPatch({
       id: '1:NORM-1',

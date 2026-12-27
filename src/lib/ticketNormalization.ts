@@ -641,7 +641,7 @@ function normalizePatchScalars(raw: Record<string, unknown>): Record<string, unk
   for (const key of ['currentBead', 'totalBeads', 'percentComplete', 'aiQuestionWindowOverride', 'lockedInterviewQuestions', 'lockedCoverageFollowUpBudgetPercent', 'lockedMaxCoveragePasses', 'lockedMaxPrdCoveragePasses', 'lockedMaxBeadsCoveragePasses', 'lockedStructuredRetryCount']) {
     copyPatchNullableNumber(raw, patch, key)
   }
-  for (const key of ['isDisplayOnlyMock', 'hasPastErrors', 'manualQaOverride', 'aiQuestionsOverride']) copyPatchBoolean(raw, patch, key)
+  for (const key of ['isDisplayOnlyMock', 'hasPastErrors', 'manualQaOverride', 'aiQuestionsOverride', 'unattendedOverride', 'effectiveUnattendedEnabled']) copyPatchBoolean(raw, patch, key)
   if (raw.completionDisposition === null || raw.completionDisposition === 'merged' || raw.completionDisposition === 'closed_unmerged') {
     patch.completionDisposition = raw.completionDisposition
   }
@@ -668,7 +668,7 @@ function normalizePatchScalars(raw: Record<string, unknown>): Record<string, unk
     if (raw[key] === null && key === 'lockedGitHookPolicy') patch[key] = null
     else if (isGitHookPolicy(raw[key])) patch[key] = raw[key]
   }
-  for (const key of ['effectiveGitHookPolicySource', 'lockedGitHookPolicySource', 'effectiveManualQaSource', 'lockedManualQaSource', 'effectiveAiQuestionsSource', 'effectiveAiQuestionWindowSource']) {
+  for (const key of ['effectiveGitHookPolicySource', 'lockedGitHookPolicySource', 'effectiveManualQaSource', 'lockedManualQaSource', 'effectiveAiQuestionsSource', 'effectiveAiQuestionWindowSource', 'effectiveUnattendedSource']) {
     if (raw[key] === null && key.startsWith('locked')) patch[key] = null
     else if (raw[key] === 'profile' || raw[key] === 'project' || raw[key] === 'ticket') patch[key] = raw[key]
   }

@@ -1,7 +1,7 @@
 import { getExternalTargetFiles } from '../lib/beadTargets'
 import { isBeadTargetFile } from '../../shared/beadTargets'
 import { TicketWorkspaceNotInitializedError } from '../lib/workflowErrors'
-import { and, asc, desc, eq, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { lstatSync } from 'node:fs'
 import { readFileNoFollowSync } from '../io/readFile'
@@ -38,6 +38,7 @@ import {
 } from '../phases/manualQa/types'
 import type { QaOrigin } from '../phases/beads/types'
 import { isGitHookPolicy } from '../git/hookPolicy'
+import { resolveUnattendedSetting } from '@shared/unattended'
 import type { GitHookPolicy } from '../structuredOutput/types'
 import { clampAiQuestionWindowMs } from '@shared/aiQuestions'
 import { questionWaitOverlap } from './questionWaits'
@@ -185,6 +186,8 @@ export interface PublicTicket extends Omit<LocalTicketRow, 'id' | 'lockedCouncil
   /** Milliseconds the question waits before it refuses itself. */
   effectiveAiQuestionWindow: number
   effectiveAiQuestionWindowSource: 'ticket' | 'project' | 'profile'
+  effectiveUnattendedEnabled: boolean
+  effectiveUnattendedSource: 'ticket' | 'project' | 'profile'
   lockedGitHookPolicy: GitHookPolicy | null
   lockedGitHookPolicySource: 'project' | 'profile' | null
   effectiveGitHookPolicy: GitHookPolicy
@@ -1054,7 +1057,20 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
   const manualQa = readManualQaProjection(projectContext, ticket.id)
   const manualQaOrigin = readManualQaOrigin(project?.folderPath, ticket.externalId)
   const implementationTiming = readImplementationTiming(projectContext, ticket, statusHistory, runtime.beads ?? [])
-  const manualQaResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = ticket.startedAt !== null
+  // Like every other run setting, a started ticket reads only what it froze.
+  const unattendedResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = ticket.startedAt !== null
+    ? {
+        enabled: ticket.lockedUnattendedEnabled === true,
+        source: ticket.lockedUnattendedSource === 'ticket' || ticket.lockedUnattendedSource === 'project'
+          ? ticket.lockedUnattendedSource
+          : 'profile' as const,
+      }
+    : resolveUnattendedSetting(ticket.unattendedOverride, project?.unattendedOverride, profile?.unattendedEnabled)
+  // A draft previews what start will lock: unattended turns both ways of asking off.
+  const unattendedDraftOff = ticket.startedAt === null && unattendedResolution.enabled
+    ? { enabled: false, source: unattendedResolution.source }
+    : null
+  const manualQaResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = unattendedDraftOff ?? (ticket.startedAt !== null
     ? {
         enabled: ticket.lockedManualQaEnabled === true,
         source: ticket.lockedManualQaSource === 'ticket' || ticket.lockedManualQaSource === 'project'
@@ -1065,11 +1081,11 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
       ? { enabled: ticket.manualQaOverride, source: 'ticket' as const }
       : project?.manualQaOverride !== null && project?.manualQaOverride !== undefined
         ? { enabled: project.manualQaOverride, source: 'project' as const }
-        : { enabled: profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled, source: 'profile' as const }
+        : { enabled: profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled, source: 'profile' as const })
   // A started ticket reads what it froze. The locked columns are NULL on runs that began
   // before this setting existed, and those resolve to "may not ask": a run already in
   // flight must not silently gain the ability to stop and wait for a person.
-  const aiQuestionsResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = ticket.startedAt !== null
+  const aiQuestionsResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = unattendedDraftOff ?? (ticket.startedAt !== null
     ? {
         enabled: ticket.lockedAiQuestionsEnabled === true,
         source: ticket.lockedAiQuestionsSource === 'ticket' || ticket.lockedAiQuestionsSource === 'project'
@@ -1080,7 +1096,7 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
       ? { enabled: ticket.aiQuestionsOverride, source: 'ticket' as const }
       : project?.aiQuestionsOverride !== null && project?.aiQuestionsOverride !== undefined
         ? { enabled: project.aiQuestionsOverride, source: 'project' as const }
-        : { enabled: profile?.aiQuestionsEnabled ?? PROFILE_DEFAULTS.aiQuestionsEnabled, source: 'profile' as const }
+        : { enabled: profile?.aiQuestionsEnabled ?? PROFILE_DEFAULTS.aiQuestionsEnabled, source: 'profile' as const })
   const aiQuestionWindowResolution: { windowMs: number; source: 'ticket' | 'project' | 'profile' } = ticket.startedAt !== null
     ? {
         windowMs: clampAiQuestionWindowMs(ticket.lockedAiQuestionWindow),
@@ -1169,6 +1185,8 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
     effectiveAiQuestionsSource: aiQuestionsResolution.source,
     effectiveAiQuestionWindow: aiQuestionWindowResolution.windowMs,
     effectiveAiQuestionWindowSource: aiQuestionWindowResolution.source,
+    effectiveUnattendedEnabled: unattendedResolution.enabled,
+    effectiveUnattendedSource: unattendedResolution.source,
     lockedGitHookPolicy: isGitHookPolicy(ticket.lockedGitHookPolicy) ? ticket.lockedGitHookPolicy : null,
     lockedGitHookPolicySource: ticket.lockedGitHookPolicySource === 'project'
       || ticket.lockedGitHookPolicySource === 'profile'
@@ -1603,6 +1621,31 @@ export function listWaitingPullRequestTicketRefs(): string[] {
     }
   }
   return refs
+}
+
+// Swept every few seconds, so an unreadable project is reported once rather than each time.
+const reportedUnreadableProjects = new Set<number>()
+
+/** Running unattended tickets that sit at one of the given human gates. */
+export function listUnattendedTicketsAt(statuses: readonly string[]): { id: string; status: string }[] {
+  const found: { id: string; status: string }[] = []
+  for (const attached of appDb.select({ id: attachedProjects.id }).from(attachedProjects).all()) {
+    try {
+      const project = getProjectContextById(attached.id)
+      if (!project) continue
+      const rows = project.projectDb.select({ externalId: tickets.externalId, status: tickets.status }).from(tickets).where(and(
+        inArray(tickets.status, [...statuses]),
+        eq(tickets.lockedUnattendedEnabled, true),
+        or(isNull(tickets.branchName), ne(tickets.branchName, DISPLAY_ONLY_MOCK_BRANCH_NAME)),
+      )).all()
+      found.push(...rows.map(row => ({ id: buildTicketRef(attached.id, row.externalId), status: row.status })))
+    } catch (error) {
+      if (reportedUnreadableProjects.has(attached.id)) continue
+      reportedUnreadableProjects.add(attached.id)
+      console.warn(`[unattended] Could not discover tickets for project ${attached.id}: ${logSafe(getErrorMessage(error))}`)
+    }
+  }
+  return found
 }
 
 /** Fetches a single ticket by its composite ref (`projectId:externalId`). */

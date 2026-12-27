@@ -5,6 +5,7 @@ import { GitHookPolicySetting } from '@/components/git-hooks/GitHookPolicySettin
 import { IgnoreModeSetting } from '@/components/project/IgnoreModeSetting'
 import { AdvancedSettings, AdvancedSettingRow } from '@/components/settings/AdvancedSettings'
 import { TriStateSetting } from '@/components/settings/TriStateSetting'
+import { UnattendedSettingRow } from '@/components/settings/UnattendedSettingRow'
 import { InheritableDurationField } from '@/components/settings/InheritableDurationField'
 import { AI_QUESTIONS_OPTIONS, AI_QUESTION_WAIT_HINT, AI_QUESTION_WAIT_HELP, AI_QUESTION_WAIT_DISABLED_HINT } from '@/components/settings/aiQuestionOptions'
 import { AI_QUESTION_WINDOW_MAX_MS, AI_QUESTION_WINDOW_MIN_MS, formatAiQuestionWindow } from '@shared/aiQuestions'
@@ -26,6 +27,7 @@ interface ProfileAdvancedSettingsProps {
 
 export const ProfileAdvancedSettings = ({ formData, updateField, isOpen, onToggle, isWaitCustom, onWaitChange, hasWaitError, onValidationChange, isLoading }: ProfileAdvancedSettingsProps) => (
   <AdvancedSettings isOpen={isOpen} onToggle={onToggle} hasWaitError={hasWaitError} contentClassName="space-y-4">
+    <UnattendedSettingRow scope="profile" value={formData.unattendedEnabled} onChange={value => updateField('unattendedEnabled', value === true)} disabled={isLoading} />
     <AdvancedSettingRow label="Manual QA checkpoint" description="Preselect whether new projects pause tickets for your QA checklist after final tests." help={
       <ConfigurationDocsLink docsPath="/configuration#manual-qa" label="Manual QA checkpoint" description="Set the Manual QA default for newly attached projects. Open the Manual QA documentation." />
     }>

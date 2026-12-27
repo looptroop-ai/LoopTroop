@@ -136,6 +136,16 @@ export function emitRoutePhaseLog(
   )
 }
 
+/**
+ * Who is acting on a gate.
+ *
+ * Only the in-process unattended driver sets the variable: an HTTP request has no
+ * way to, so a client cannot label its own approval as the app's.
+ */
+export function requestActor(c: Context): 'user' | 'unattended' {
+  return c.get('actor') === 'unattended' ? 'unattended' : 'user'
+}
+
 export function getTicketParam(c: Context): string {
   const ticketId = c.req.param('id') ?? c.req.param('ticketId')
   if (!ticketId) {

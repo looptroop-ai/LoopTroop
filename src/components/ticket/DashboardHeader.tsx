@@ -641,6 +641,19 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
             <div className="col-span-2 border-t-[2px] border-border/70 pt-2 mt-1">
               <span className="text-xs font-medium text-muted-foreground">Advanced Settings</span>
               <div className="mt-1 space-y-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2">
+                {typeof ticket.effectiveUnattendedEnabled === 'boolean' && (
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span>Unattended mode</span>
+                    <span className="flex items-center gap-1.5">
+                      <Badge variant="outline" className="h-5 px-2 text-[10px] font-medium">
+                        {ticket.effectiveUnattendedEnabled ? 'On' : 'Off'}
+                      </Badge>
+                      {ticket.effectiveUnattendedSource && (
+                        <span className="text-muted-foreground">from {describeSettingSource(ticket.effectiveUnattendedSource)}</span>
+                      )}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <span>Manual QA checkpoint</span>
                   <Badge variant="outline" className="h-5 px-2 text-[10px] font-medium">

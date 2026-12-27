@@ -131,6 +131,31 @@ describe('TicketForm', () => {
     expect(screen.getByText('bold').tagName).toBe('STRONG')
   })
 
+  it('creates an unattended ticket and stops offering the settings that would ask you', () => {
+    renderWithProviders(
+      <UIContext.Provider value={makeUIValue()}>
+        <TicketForm onClose={vi.fn()} />
+      </UIContext.Provider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+    const unattended = screen.getByRole('radiogroup', { name: 'Unattended mode setting' })
+    expect(unattended.parentElement).toHaveTextContent('Inherits Off from Configuration.')
+    const manualQa = () => within(screen.getByRole('radiogroup', { name: 'Manual QA setting' })).getAllByRole('radio')
+    const questions = () => within(screen.getByRole('radiogroup', { name: 'AI questions setting' })).getAllByRole('radio')
+    for (const radio of [...manualQa(), ...questions()]) expect(radio).toBeEnabled()
+
+    fireEvent.click(within(unattended).getByRole('radio', { name: 'On' }))
+
+    expect(unattended.parentElement).toHaveTextContent('While this is On, Manual QA and AI questions are Off.')
+    for (const radio of [...manualQa(), ...questions()]) expect(radio).toBeDisabled()
+    fireEvent.change(screen.getByPlaceholderText('Brief summary of the work'), { target: { value: 'Overnight' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Ticket' }))
+    expect(mockUseCreateTicket().mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ unattendedOverride: true }),
+      expect.any(Object),
+    )
+  })
+
   it('shows only enabled and disabled Manual QA choices for ordinary new tickets', async () => {
     renderWithProviders(
       <UIContext.Provider value={makeUIValue()}>

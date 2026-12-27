@@ -11,6 +11,7 @@ import { assertPublicOriginRemoteAccess, resolveSettings, type ResolvedSettings,
 import { configureOpenCodeRuntime } from './opencode/runtimeConfig'
 import { resetOpenCodeAdapter } from './opencode/factory'
 import { startMergePoller } from './workflow/mergePoller'
+import { startUnattendedDriver } from './workflow/unattendedDriver'
 import { stopActiveCommands } from './git/runCommand'
 import { resetAfterRuntimeShutdown } from './machines/persistence'
 import { beginRuntimeShutdown, runningPhases } from './workflow/phases/state'
@@ -94,7 +95,7 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
   let handle: ReturnType<typeof serve> | null = null
   let address: RuntimeAddress | null = null
   let closing: Promise<void> | null = null
-  let stopMergePoller: (() => Promise<void>) | null = null
+  let stopPollers: (() => Promise<unknown>) | null = null
   // `address` alone cannot say "starting": it is only set once listen succeeds,
   // so two concurrent start() calls both saw null and both ran the startup
   // sequence, each allocating its own timers.
@@ -221,7 +222,10 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
       throw error
     }
 
-    if (!config.skipStartupSequence) stopMergePoller = startMergePoller()
+    if (!config.skipStartupSequence) {
+      const stops = [startMergePoller(), startUnattendedDriver()]
+      stopPollers = () => Promise.all(stops.map(stop => stop()))
+    }
     return address
   }
 
@@ -259,8 +263,8 @@ export function createRuntime(config: RuntimeConfig = {}): LoopTroopRuntime {
       // a request admitted between client cleanup and server.close could add a
       // new long-lived stream that the listener then waits for forever.
       sseScope.closeAllClients()
-      const pollerStopped = stopMergePoller?.()
-      stopMergePoller = null
+      const pollerStopped = stopPollers?.()
+      stopPollers = null
       let pollerRunning = pollerStopped !== undefined
       const pollerDone = (): void => { pollerRunning = false }
       pollerStopped?.then(pollerDone, pollerDone)

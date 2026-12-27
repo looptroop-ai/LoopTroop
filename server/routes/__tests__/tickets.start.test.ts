@@ -600,6 +600,44 @@ describe('ticketRouter POST /tickets/:id/start', () => {
     broadcaster.clearTicket(ticket.id)
   })
 
+  it.each([
+    { name: 'configuration', global: 1, projectOverride: null, ticketOverride: null, unattended: true, source: 'profile' },
+    { name: 'project turns it on', global: 0, projectOverride: true, ticketOverride: null, unattended: true, source: 'project' },
+    { name: 'ticket turns it off', global: 1, projectOverride: true, ticketOverride: false, unattended: false, source: 'ticket' },
+    { name: 'off by default', global: 0, projectOverride: null, ticketOverride: null, unattended: false, source: 'profile' },
+  ])('freezes unattended mode, and with it Manual QA and AI questions off ($name)', async ({ global, projectOverride, ticketOverride, unattended, source }) => {
+    sqlite.exec(`
+      INSERT INTO profiles (main_implementer, council_members, manual_qa_enabled, ai_questions_enabled, unattended_enabled)
+      VALUES ('openai/codex-mini-latest', '["openai/codex-mini-latest"]', 1, 1, ${global});
+    `)
+    const { app, project, ticket } = setupStartTicketApp()
+    if (projectOverride !== null) updateProject(project.id, { unattendedOverride: projectOverride })
+    if (ticketOverride !== null) updateTicket(ticket.id, { unattendedOverride: ticketOverride })
+
+    // The draft already previews what start will lock.
+    const draft = {
+      effectiveUnattendedEnabled: unattended,
+      effectiveUnattendedSource: source,
+      effectiveManualQaEnabled: !unattended,
+      effectiveAiQuestionsEnabled: !unattended,
+    }
+    expect(getTicketByRef(ticket.id)).toMatchObject(draft)
+
+    expect((await app.request(`/api/tickets/${ticket.id}/start`, { method: 'POST' })).status).toBe(200)
+    expect(getTicketByRef(ticket.id)).toMatchObject({
+      ...draft,
+      lockedUnattendedEnabled: unattended,
+      lockedUnattendedSource: source,
+      lockedManualQaEnabled: !unattended,
+      lockedAiQuestionsEnabled: !unattended,
+    })
+    expect(() => updateTicket(ticket.id, { unattendedOverride: !unattended })).toThrow('DRAFT')
+    expect(() => patchTicket(ticket.id, { unattendedOverride: !unattended })).toThrow('DRAFT')
+    expect(() => patchTicket(ticket.id, { lockedUnattendedEnabled: !unattended })).toThrow('unattended mode')
+
+    broadcaster.clearTicket(ticket.id)
+  })
+
   it.each(['observe_only', 'use_native_hooks'] as const)('freezes the saved project Git hook policy at start: %s', async (policy) => {
     sqlite.exec(`
       INSERT INTO profiles (main_implementer, council_members, git_hook_policy)

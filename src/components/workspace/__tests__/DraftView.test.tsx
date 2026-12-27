@@ -186,6 +186,7 @@ describe('DraftView', () => {
     expect(screen.queryByText('Git hook policy')).not.toBeInTheDocument()
     const advanced = within(requireElement(advancedButton.parentElement, 'draft Advanced section'))
     expect(advanced.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+      `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#unattended-mode`,
       `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#manual-qa`,
       `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#ai-questions`,
       `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#ai-question-wait`,
@@ -227,6 +228,31 @@ describe('DraftView', () => {
     fireEvent.click(advancedButton)
     expect(screen.getByText('AI questions')).not.toBeVisible()
     expect(screen.getByText('AI question wait')).not.toBeVisible()
+  })
+
+  it('saves unattended mode on a draft and disables the settings it overrides', async () => {
+    const draft = makeTicket({ availableActions: ['start', 'cancel'], unattendedOverride: null })
+    const fetchMock = mockFetch((url, init) => {
+      if (url === `/api/tickets/${encodeURIComponent(TEST.ticketId)}` && init?.method === 'PATCH') {
+        return createJsonResponse({ ...draft, ...JSON.parse(String(init.body)) })
+      }
+      throw new Error(`Unhandled fetch: ${url}`)
+    })
+    renderWithProviders(<DraftView ticket={draft} />)
+    expect(await screen.findByText('Current Council Members')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+    const unattended = screen.getByRole('radiogroup', { name: 'Unattended mode setting' })
+    const manualQa = () => within(screen.getByRole('radiogroup', { name: 'Manual QA setting' })).getAllByRole('radio')
+    await waitFor(() => expect(within(unattended).getByRole('radio', { name: 'On' })).toBeEnabled())
+
+    fireEvent.click(within(unattended).getByRole('radio', { name: 'On' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      `/api/tickets/${encodeURIComponent(TEST.ticketId)}`,
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ unattendedOverride: true }) }),
+    ))
+    for (const radio of manualQa()) expect(radio).toBeDisabled()
+    for (const radio of within(screen.getByRole('radiogroup', { name: 'AI questions setting' })).getAllByRole('radio')) expect(radio).toBeDisabled()
   })
 
   it('preserves an invalid wait and explains blocked Start while Advanced is collapsed', async () => {

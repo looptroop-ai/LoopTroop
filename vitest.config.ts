@@ -247,6 +247,8 @@ const serverIntegrationTests = [
   'server/workflow/__tests__/retryNotes.test.ts',
   'server/workflow/__tests__/runner.test.ts',
   'server/workflow/__tests__/mergePoller.test.ts',
+  'server/workflow/__tests__/unattendedDriver.gates.test.ts',
+  'server/workflow/__tests__/unattendedDriver.sweep.test.ts',
   'server/workflow/__tests__/workflowErrors.test.ts',
   'server/workflow/__tests__/skipAllInterviewQuestionsToApproval.test.ts',
   'server/workflow/__tests__/verificationFinalTestPhase.test.ts',

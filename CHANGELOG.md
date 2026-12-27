@@ -11,6 +11,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Summary
 
+- New Unattended mode takes a ticket from start to a finished pull request without asking you anything. Turn it on in Configuration, for a project or for one ticket. Merging stays with you.
 - Starting a ticket whose branch you had checked out in the project folder can no longer run the ticket inside your own checkout.
 - LoopTroop now needs OpenCode 2.2.6 or newer. OpenCode 1 is no longer supported, and OpenCode 2.0.0 to 2.2.5 are refused because of a remote code execution flaw.
 - Stopping a stuck Windows daemon now force-stops its process tree after the cleanup window instead of leaving `daemon.json` and `daemon.lock` behind.
@@ -51,6 +52,15 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The setup plan you approve shows its commands instead of `[object Object]`.
 - A ticket open in two tabs no longer loses the newer draft after a refresh or reconnect.
 - The standalone binaries and the container image now run Node 26.15.1, which fixes a critical memory-corruption flaw in `JSON.parse` (CVE-2026-143945).
+
+### Added
+
+- Unattended mode, a setting in Configuration, project and ticket Advanced settings with the usual Inherit, On and Off choices. The effective value is locked when a ticket starts, like Manual QA, and the ticket's details show whether it is on and which level set it.
+- With it on, LoopTroop skips the interview questions, approves the interview, PRD, bead plan and execution setup plan once they pass the same checks as a manual approval, and finishes pull request review without merging. The pull request stays a draft for you to merge.
+- Approval receipts, approved documents and skip receipts record these steps as `unattended` or `system`, so you can tell afterwards what nobody reviewed.
+- Manual QA and AI questions are locked Off for an unattended ticket.
+- A ticket in Blocked Error still waits for you. A setup plan that fails validation is regenerated at most twice, and a bead or setup plan approval waits while another ticket of the project is executing.
+- The database schema version changed, so a database from an earlier build has to be recreated.
 
 ### Performance
 

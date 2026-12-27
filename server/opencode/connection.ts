@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { getOpenCodeBasicAuthHeader, hasOpenCodePassword } from '../../shared/opencodeAuth'
 
 export type OpenCodeFailureKind = 'authentication' | 'unsupported_protocol' | 'network'
@@ -61,10 +60,9 @@ function cacheIdentity(baseUrl: string, authorization: string | undefined) {
   let pathEnd = parsed.pathname.length
   while (pathEnd > 0 && parsed.pathname[pathEnd - 1] === '/') pathEnd -= 1
   const base = `${origin}${parsed.pathname.slice(0, pathEnd)}`
-  // Hash the exact wire credential, so a password that differs only in the spaces
-  // OpenCode preserves is a different connection.
-  const fingerprint = createHash('sha256').update(authorization ?? '').digest('hex')
-  return { origin, base, key: `${base}\u0000${fingerprint}` }
+  // Key on the exact wire credential, so a password that differs only in the spaces
+  // OpenCode preserves is a different connection. The key stays in this process.
+  return { origin, base, key: `${base}\u0000${authorization ?? ''}` }
 }
 
 function requestSignal(signal?: AbortSignal): AbortSignal {

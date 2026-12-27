@@ -164,17 +164,6 @@
       "rangeStrategy": "pin"
     },
     {
-      "description": "The SDK talks to an OpenCode CLI that users install separately and that Renovate cannot see, so the risk here is version skew rather than an immature release — no maturity window addresses that, only a person checking the pull request. It takes the ordinary seven days. Update the documented minimum version in the same PR. User-installed OpenCode CLIs remain outside Renovate; `npm run opencode:upgrade` updates them. CI CLI versions are tracked separately in scripts/ci-tools with integrity locks. It gets its own pull request so that check cannot be lost inside a group.",
-      "matchPackageNames": [
-        "@opencode-ai/sdk"
-      ],
-      "labels": [
-        "dependencies",
-        "opencode"
-      ],
-      "groupName": "opencode sdk"
-    },
-    {
       "description": "esbuild is exact-pinned because package.json carries version-keyed allowScripts approvals for it. Update those approvals when esbuild moves, and update the explicit fsevents denial when lockfile maintenance changes fsevents. Renovate does not maintain these policy keys; the install-script policy test checks them against the lockfile before the branch can go green.",
       "matchPackageNames": [
         "esbuild"
@@ -339,7 +328,7 @@
       ]
     },
     {
-      "description": "Group patch and minor CI-tool updates. Majors stay separate per package, and lockfile maintenance shares the ordinary weekly refresh. The OpenCode manifests test separate supported majors, but their non-major updates can share this pull request.",
+      "description": "Group patch and minor CI-tool updates. Majors stay separate per package, and lockfile maintenance shares the ordinary weekly refresh.",
       "matchFileNames": [
         "scripts/ci-tools/**/package.json"
       ],
@@ -360,19 +349,9 @@
       "allowedVersions": "<2"
     },
     {
-      "description": "The v1 manifest exercises the Windows npm-shim regression on OpenCode 1.x. Keep this lane on major 1 until its test is retired. Renovate cannot repair a manually pinned version outside this range.",
+      "description": "The OpenCode manifest exercises the OpenCode 2.x CLI. Change the lane and its regression coverage together when adopting another major. Renovate cannot repair a manually pinned version outside this range.",
       "matchFileNames": [
-        "scripts/ci-tools/opencode-v1/package.json"
-      ],
-      "matchPackageNames": [
-        "opencode-ai"
-      ],
-      "allowedVersions": ">=1 <2"
-    },
-    {
-      "description": "The v2 manifest exercises the OpenCode 2.x CLI separately from v1. Change the lane and its regression coverage together when adopting another major. Renovate cannot repair a manually pinned version outside this range.",
-      "matchFileNames": [
-        "scripts/ci-tools/opencode-v2/package.json"
+        "scripts/ci-tools/opencode/package.json"
       ],
       "matchPackageNames": [
         "@opencode/cli"

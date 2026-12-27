@@ -10,7 +10,13 @@ import { getLatestToolVersions } from '../lib/toolVersions'
 import { isDevStackRunning } from '../lib/devStack'
 import { findFreePort, probePort } from '../lib/portProbe'
 import { daemonOrigin, getDaemonStatePath, readDaemonStartFailure, readDaemonState, type DaemonState } from '../lib/daemonPaths'
-import { OpenCodeConnectionError, probeOpenCodeConnection, type OpenCodeFailureKind } from '../opencode/connection'
+import {
+  isSupportedOpenCodeVersion,
+  MINIMUM_OPENCODE_VERSION,
+  OpenCodeConnectionError,
+  probeOpenCodeConnection,
+  type OpenCodeFailureKind,
+} from '../opencode/connection'
 import type { SchemaCompatibility } from '../db/schemaVersion'
 import { bindsDaemonAddress, serveAddress } from '../opencode/supervisor'
 import { getBackendHost } from '@shared/appConfig'
@@ -425,12 +431,20 @@ function checkConfigDir(): Check {
 }
 
 /** For a machine with no `opencode` LoopTroop can launch. */
-const OPENCODE_INSTALL_REMEDY = 'Install it from https://opencode.ai, or set LOOPTROOP_OPENCODE_BASE_URL to an OpenCode server '
-  + 'that is already running and OPENCODE_PASSWORD to its password.'
+const OPENCODE_INSTALL_REMEDY = 'Install OpenCode 2 with `npm install -g @opencode/cli` (more options: https://opencode.ai/docs), '
+  + 'or set LOOPTROOP_OPENCODE_BASE_URL to an OpenCode server that is already running and OPENCODE_PASSWORD to its password.'
+
+/** For an installed `opencode` older than the oldest release LoopTroop runs. */
+function openCodeUpgradeRemedy(version: string): string {
+  const needs = `LoopTroop needs OpenCode ${MINIMUM_OPENCODE_VERSION} or newer.`
+  return /^v?1\./.test(version)
+    ? `${needs} Run \`opencode upgrade --major\`, or uninstall OpenCode 1 and run \`npm install -g @opencode/cli\`.`
+    : `${needs} Older releases allow remote code execution (GHSA-6rrh-crf8-pfvx); run \`opencode upgrade\`.`
+}
 
 /** What asking the OpenCode server for its config established. */
 export type OpenCodeReachability =
-  | { kind: 'ok'; protocol?: 'v1' | 'v2'; version?: string; url?: string }
+  | { kind: 'ok'; version?: string; url?: string }
   | { kind: 'unreachable'; error?: string; url?: string }
   | { kind: 'responded'; status: number; url?: string }
   | {
@@ -470,12 +484,12 @@ export function judgeOpenCode(
 ): Check {
   const { baseUrl } = context
   if (reachable.kind === 'ok') {
-    const protocol = reachable.protocol ? ` (${reachable.protocol}${reachable.version ? `, ${reachable.version}` : ''})` : ''
+    const version = reachable.version ? ` (OpenCode ${reachable.version})` : ''
     const moved = context.daemon?.opencode?.movedFrom
     return {
       name: 'opencode',
       status: 'ok',
-      detail: `reachable at ${reachable.url ?? baseUrl}${protocol}${moved ? `. ${describeMoveReason(moved)}` : ''}`,
+      detail: `reachable at ${reachable.url ?? baseUrl}${version}${moved ? `. ${describeMoveReason(moved)}` : ''}`,
     }
   }
 
@@ -485,10 +499,10 @@ export function judgeOpenCode(
   if (reachable.kind === 'failed') {
     const details = reachable.error
     const remedy = reachable.failureKind === 'authentication'
-      ? 'Set OPENCODE_PASSWORD to that server\'s password (and OPENCODE_SERVER_USERNAME if a v1 server\'s user is not `opencode`).'
+      ? 'Set OPENCODE_PASSWORD to that server\'s password.'
         + (context.movable === true ? '' : ' Or remove LOOPTROOP_OPENCODE_BASE_URL (or opencodeBaseUrl in config.json) so LoopTroop starts its own OpenCode.')
       : reachable.failureKind === 'unsupported_protocol'
-        ? 'Point LOOPTROOP_OPENCODE_BASE_URL at an OpenCode v1 or v2 server.'
+        ? `Point LOOPTROOP_OPENCODE_BASE_URL at an OpenCode ${MINIMUM_OPENCODE_VERSION} or newer server.`
         : reachable.failureKind === 'model_discovery'
           ? 'Check the OpenCode provider and model configuration.'
           : `Check that the OpenCode server at ${context.daemon?.opencode?.baseUrl ?? baseUrl} is ready and reachable.`
@@ -536,9 +550,9 @@ export function judgeOpenCode(
     return {
       name: 'opencode',
       status: 'fail',
-      // Nothing is running and nothing could be started: the next start is
-      // refused before it binds a port, rather than launching a server.
-      detail: `${detail}, and \`opencode\` cannot be launched`,
+      // Nothing is running and nothing could be started, so the next start
+      // fails.
+      detail: `${detail}, and LoopTroop cannot start \`opencode\``,
       remedy: context.cliRemedy ?? OPENCODE_INSTALL_REMEDY,
     }
   }
@@ -581,7 +595,7 @@ function judgeHeldDefaultAddress(
     return {
       name: 'opencode',
       status: 'fail',
-      detail: `${held} \`opencode\` cannot be launched to start LoopTroop's own.`,
+      detail: `${held} LoopTroop cannot start its own OpenCode either.`,
       remedy: context.cliRemedy ?? OPENCODE_INSTALL_REMEDY,
     }
   }
@@ -766,7 +780,7 @@ async function judgeDaemonAddress(
     return {
       name: 'opencode',
       status: 'fail',
-      detail: `${clash}, and \`opencode\` cannot be launched to start LoopTroop's own elsewhere`,
+      detail: `${clash}, and LoopTroop cannot start \`opencode\` on another port`,
       remedy: context.cliRemedy ?? OPENCODE_INSTALL_REMEDY,
     }
   }
@@ -793,7 +807,7 @@ async function judgeDaemonAddress(
 async function probeOpenCodeConfig(baseUrl: string): Promise<OpenCodeReachability> {
   try {
     const connection = await probeOpenCodeConnection(baseUrl)
-    return { kind: 'ok', protocol: connection.protocol, version: connection.version }
+    return { kind: 'ok', version: connection.version }
   } catch (error) {
     if (error instanceof OpenCodeConnectionError) {
       if (error.failureKind === 'network' && error.status === undefined) {
@@ -849,7 +863,6 @@ async function probeDaemonOpenCode(daemon: DaemonState): Promise<OpenCodeReachab
     if (health.status === 'ok') {
       return {
         kind: 'ok',
-        ...(health.protocol === 'v1' || health.protocol === 'v2' ? { protocol: health.protocol } : {}),
         ...(typeof health.version === 'string' ? { version: health.version } : {}),
         ...(daemon.opencode?.baseUrl ? { url: daemon.opencode.baseUrl } : {}),
       }
@@ -865,21 +878,16 @@ async function probeDaemonOpenCode(daemon: DaemonState): Promise<OpenCodeReachab
 }
 
 /**
- * The version of the OpenCode binary this machine would launch. The running
- * server reports no version of its own, and the two can differ: a server that
- * was already up may predate an upgrade of the CLI on PATH.
- */
-/**
  * Whether `looptroop start` could launch OpenCode.
  *
- * "Not missing", not "ok". The version probe reports `warn` both when the
- * binary is absent and when it timed out, and treating the timeout as
- * unavailable made doctor report that `opencode` cannot be launched — about a
- * CLI that is installed and merely slow to answer. Only a binary that is
- * absent, refused, or known to fail makes launching impossible.
+ * Not the same as "ok". The version probe reports `warn` both when the binary
+ * is absent and when it timed out, and treating the timeout as unavailable made
+ * doctor report that `opencode` cannot be started — about a CLI that is
+ * installed and merely slow to answer. Only a binary that is absent, refused,
+ * known to fail, or too old (`fail`) makes launching impossible.
  */
 export function isOpenCodeCliLaunchable(check: Check): boolean {
-  return check.missing !== true
+  return check.missing !== true && check.status !== 'fail'
 }
 
 type OpenCodeCliProbe =
@@ -888,6 +896,11 @@ type OpenCodeCliProbe =
   | { kind: 'timed-out' }
   | { kind: 'unavailable'; probe: Extract<ProbeResult, { kind: 'unavailable' }> }
 
+/**
+ * The version of the OpenCode binary this machine would launch. A server that
+ * was already up may predate an upgrade of the CLI on PATH, so the two can
+ * differ.
+ */
 async function probeOpenCodeCliVersion(): Promise<OpenCodeCliProbe> {
   if (resolveSettings().opencodeMode === 'mock') {
     return { kind: 'mock' }
@@ -910,8 +923,10 @@ async function probeOpenCodeCliVersion(): Promise<OpenCodeCliProbe> {
 function checkOpenCodeVersion(probe: OpenCodeCliProbe, latest: string | null = null): Check {
   if (probe.kind === 'mock') return { name: 'opencode cli', status: 'ok', detail: 'not needed in mock mode' }
   if (probe.kind === 'ok') {
+    const supported = isSupportedOpenCodeVersion(probe.version)
     return {
-      name: 'opencode cli', status: 'ok', detail: withLatest(probe.version, latest),
+      name: 'opencode cli', status: supported ? 'ok' : 'fail', detail: withLatest(probe.version, latest),
+      ...(supported ? {} : { remedy: openCodeUpgradeRemedy(probe.version) }),
       ...(probe.path === undefined ? {} : { note: `Resolved executable: ${probe.path}` }),
     }
   }
@@ -1348,14 +1363,9 @@ export async function runChecks(): Promise<Check[]> {
   // holding the port is our own daemon, and probing twice would be two more
   // HTTP requests for an answer that cannot have changed in between.
   const daemonProbe = await probeRecordedDaemon()
-  // The one local version probe chooses the matching OpenCode package source;
-  // the result also supplies the check below, so it is never run twice.
   const opencodeProbe = await probeOpenCodeCliVersion()
   // This cached network read never rejects or blocks longer than one timeout.
-  const latest = getLatestToolVersions({
-    opencodeVersion: opencodeProbe.kind === 'ok' ? opencodeProbe.version : undefined,
-  })
-  const resolved = await latest
+  const resolved = await getLatestToolVersions()
   // Run before the server check, which needs its verdict: an unreachable
   // OpenCode is survivable only when there is a binary left to start one.
   const opencodeCli = checkOpenCodeVersion(opencodeProbe, resolved.opencode)
@@ -1371,6 +1381,11 @@ export async function runChecks(): Promise<Check[]> {
     checkOpenCode(daemonProbe, opencodeCli),
   ])
 
+  // An old CLI blocks only a machine that has to launch it. A supported server
+  // someone else runs is already usable, so the CLI is then only a warning.
+  const ownsServer = daemonProbe.kind === 'running' && daemonProbe.state.opencode?.owned === true
+  const cliUnused = opencodeCli.status === 'fail' && opencode.status === 'ok' && !ownsServer
+
   return [
     checkNode(resolved.node),
     npm,
@@ -1382,7 +1397,7 @@ export async function runChecks(): Promise<Check[]> {
     await checkSchema(),
     await checkLastStart(),
     await checkProjectIgnores(),
-    opencodeCli,
+    cliUnused ? { ...opencodeCli, status: 'warn' as const } : opencodeCli,
     opencode,
     await checkPort(daemonProbe),
     await checkDaemon(daemonProbe),

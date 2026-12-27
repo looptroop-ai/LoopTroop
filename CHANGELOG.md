@@ -11,6 +11,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Summary
 
+- LoopTroop now needs OpenCode 2.2.6 or newer. OpenCode 1 is no longer supported, and OpenCode 2.0.0 to 2.2.5 are refused because of a remote code execution flaw.
 - Stopping a stuck Windows daemon now force-stops its process tree after the cleanup window instead of leaving `daemon.json` and `daemon.lock` behind.
 - The daemon no longer hangs on shutdown when a browser or other client stops reading a response, which used to leave `looptroop stop` waiting and the daemon's records behind.
 - Fixed false OpenCode sequence-gap errors caused by first-token timing and session archive events.
@@ -77,7 +78,6 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The ticket dashboard no longer re-renders each time a background refresh starts.
 - Building a ticket reads its status history and question waits once instead of once per use (a 40-ticket board refresh: about 10% faster).
 - Reading native OpenCode logs skips lines without a session id before running the field regex (48 MB of logs: 477 ms to 229 ms).
-- The OpenCode v1 stream releases each completed message part instead of holding it until the prompt ends (1,000 tool results of 50 KB: 51 MB to 0.2 MB retained).
 - The clean-worktree check before a pull request looks files up in a set (20,000 untracked files: 719 ms to 286 ms).
 - Copying workspace inputs walks each input twice less (60 files: 5.2 s to 2.2 s).
 - Extracting fenced or tagged AI output no longer slows down cubically on long runs of blank lines, which could block parsing for more than 10 seconds. Collapsing repeated error lines compares them in place (1,000 lines: 245 ms to 19 ms).
@@ -100,6 +100,20 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Upgraded `hono` from 4.13 to 5.0.2. Hono 5 is ESM-only (LoopTroop already is) and requires Node.js 22.12 or newer (LoopTroop already requires 24.21 or newer). Request bodies now arrive as `unknown`, so the open-path and ticket-patch handlers narrow JSON bodies before reading fields; non-object bodies still return validation errors. Routes, wildcards, middleware, cookies and streaming are unchanged.
 - Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules, and aligned `CONTRIBUTING.md` so every change gets an `Unreleased` entry.
 - Upgraded the `fast-check` property-testing library from 4.11 to 5.0 (test-only, nothing that ships changes). v5 has no default export and `fc.assert` now always returns a promise, so the generated-input tests import the namespace and await every assertion.
+- LoopTroop talks to OpenCode 2 only. It checks a server with one `/api/info` request instead of detecting the protocol, sends permission rules under OpenCode 2's own action names (`shell`, `subagent`, `edit`), and replies to questions and permissions without first looking up the session's directory.
+- `looptroop doctor` fails an installed `opencode` older than 2.2.6 and prints the command that upgrades it. It only warns when a supported server that LoopTroop did not start is already answering.
+- The implementer's step limit goes into the project's `opencode.json` under `agents`, or under `agent` when the file already configures the build agent there.
+- The server LoopTroop starts gets its password in `OPENCODE_PASSWORD` only. `OPENCODE_SERVER_PASSWORD` is still read when `OPENCODE_PASSWORD` is blank or unset.
+- Local dependency maintenance upgrades an OpenCode 2 CLI older than 2.2.6, and reports an OpenCode 1 install instead of upgrading it.
+- Web search during Preparing Workspace Runtime needs a search provider in the OpenCode config, such as `"websearch": { "provider": "exa" }`.
+- The published install smoke installs OpenCode 2 from npm on every platform, Windows included, and the OpenCode 1 test lane and its Renovate rules are gone.
+
+### Removed
+
+- OpenCode 1 support: the SDK transport and the `@opencode-ai/sdk` dependency, protocol detection, streamed-text response recovery, and the stream events only OpenCode 1 sent (`todo`, `part_summary`, `file_edited`, `part_removed`).
+- `OPENCODE_SERVER_USERNAME`: OpenCode 2 always signs in as `opencode`.
+- The model picker's "Show all providers" option, together with `GET /api/models?scope=all`, the `catalogScope` response field and the `protocol` field of `GET /api/health/opencode`. OpenCode 2 lists only the providers you have configured.
+- `LOOPTROOP_OPENCODE_PERMISSION_MODE`: `npm run dev` no longer sets `OPENCODE_PERMISSION` or `OPENCODE_ENABLE_EXA`, which OpenCode 2 does not read. LoopTroop sets permissions on each session.
 
 ### Fixed
 
@@ -177,7 +191,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Git hooks installed as symbolic links are found.
 - Bead and pull request diffs read the same whatever prefixes the user's Git config sets, and bead diffs show non-ASCII file names.
 - A setup plan regeneration that cannot stop the running sessions, and a plan save on a ticket being canceled, answer with the reason.
-- A failed read of an OpenCode 1.x conversation is reported instead of looking like an empty one, and a refused OpenCode 2.x event stream no longer hangs.
+- A refused OpenCode 2.x event stream no longer hangs.
+- When OpenCode 2 retries a provider request that needs your action, such as a used-up free tier, the ticket log shows the reason, the suggested action and its link.
 - The setup plan view lists the commands of each step instead of `[object Object]`.
 - Diffs count and show changed lines whose own text starts with `--` or `++`, such as SQL comments, and the line numbers after them are right.
 - Approval panes and Manual QA open after 10 seconds when the saved draft cannot be read, instead of staying locked.
@@ -196,6 +211,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Security
 
+- LoopTroop refuses OpenCode 2.0.0 to 2.2.5. A web page could run commands on your computer through their `/api/fs/read/` endpoint if your browser had signed in to the OpenCode server ([GHSA-6rrh-crf8-pfvx](https://github.com/anomalyco/opencode/security/advisories/GHSA-6rrh-crf8-pfvx)).
 - Updated the Node toolchain (`.nvmrc` and the container base image) from 26.15.0 to 26.15.1. In earlier 26.x releases, malformed input to `JSON.parse` can crash the process or run an attacker's code (CVE-2026-143945). Node 24 is not affected.
 - Standalone binaries now embed Node 26.15.1. They carried Node 26.9.0, which has the same flaw.
 - The command guard reads `-T` and bundled flags such as `-rt` correctly for `cp`, `mv`, `ln` and `install`, so the real target directory is checked.

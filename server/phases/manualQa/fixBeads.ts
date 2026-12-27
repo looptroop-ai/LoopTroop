@@ -160,7 +160,7 @@ export function validateManualQaFixBeadCandidates(
   }
 }
 
-const READ_ONLY_INSPECTION_TOOLS = new Set(['read', 'grep', 'glob', 'list', 'codesearch', 'lsp'])
+const READ_ONLY_INSPECTION_TOOLS = new Set(['read', 'grep', 'glob'])
 const READ_PATH_ARGUMENTS = new Set(['path', 'filepath', 'file'])
 
 function normalizeArgumentKey(key: string): string {

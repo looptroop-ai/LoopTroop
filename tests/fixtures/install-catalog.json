@@ -30,7 +30,7 @@
         {
           "os": "windows-latest",
           "tier": "release",
-          "opencode": "npm-v1"
+          "opencode": "npm"
         }
       ]
     },
@@ -79,7 +79,7 @@
         {
           "os": "windows-latest",
           "tier": "release",
-          "opencode": "npm-v1"
+          "opencode": "npm"
         }
       ]
     },
@@ -150,7 +150,7 @@
         {
           "os": "windows-latest",
           "tier": "release",
-          "opencode": "npm-v1"
+          "opencode": "npm"
         }
       ]
     },
@@ -175,7 +175,7 @@
         {
           "os": "windows-latest",
           "tier": "weekly",
-          "opencode": "npm-v1"
+          "opencode": "npm"
         }
       ]
     },
@@ -200,7 +200,7 @@
         {
           "os": "windows-latest",
           "tier": "weekly",
-          "opencode": "npm-v1"
+          "opencode": "npm"
         }
       ]
     },
@@ -310,7 +310,7 @@
         {
           "os": "windows-latest",
           "tier": "weekly",
-          "opencode": "npm-v1"
+          "opencode": "npm"
         }
       ]
     },
@@ -362,7 +362,7 @@
         {
           "os": "windows-latest",
           "tier": "weekly",
-          "opencode": "npm-v1"
+          "opencode": "npm"
         }
       ]
     }

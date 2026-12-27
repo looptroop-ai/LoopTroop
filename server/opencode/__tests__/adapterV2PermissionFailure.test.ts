@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { OpenCodeSDKAdapter } from '../adapter'
+import { OpenCodeHttpAdapter } from '../adapter'
 import { buildOpenCodeBlockedErrorDiagnostics } from '../blockedErrorDiagnostics'
 import type { Message } from '../types'
 import type { OpenCodeTransport, OpenCodeTransportEvent, OpenCodeTransportEventEnvelope } from '../transport'
@@ -8,7 +8,6 @@ async function* emptyEventStream(): AsyncGenerator<OpenCodeTransportEventEnvelop
 
 function createAdapter(updateSession: OpenCodeTransport['updateSession']) {
   const transport = {
-    protocol: 'v2' as const,
     getSession: vi.fn(async (id: string) => ({ id, directory: '/worktree' })),
     getSessionMessages: vi.fn(async () => []),
     readSessionLog: vi.fn(async (_id: string, after?: number) => after === undefined
@@ -25,7 +24,7 @@ function createAdapter(updateSession: OpenCodeTransport['updateSession']) {
   } as unknown as OpenCodeTransport
 
   return {
-    adapter: new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, async () => transport),
+    adapter: new OpenCodeHttpAdapter('http://127.0.0.1:4096', async () => transport),
     transport,
   }
 }
@@ -42,7 +41,6 @@ function createLifecycleAdapter(
     yield* eventsOnDispatch
   })()
   const transport = {
-    protocol: 'v2' as const,
     getSession: vi.fn(async (id: string) => ({ id, directory: '/worktree' })),
     getSessionMessages: vi.fn(async () => dispatched ? snapshotMessages : []),
     readSessionLog: vi.fn(async (_id: string, after?: number) => after === undefined
@@ -55,17 +53,17 @@ function createLifecycleAdapter(
     dispatchPrompt: vi.fn(async () => {
       dispatched = true
       releaseEvents()
-      return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+      return { inboxID: 'inbox-own' }
     }),
   } as unknown as OpenCodeTransport
 
-  return new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, async () => transport)
+  return new OpenCodeHttpAdapter('http://127.0.0.1:4096', async () => transport)
 }
 
 const permissions = [{ permission: 'read', pattern: '*', action: 'allow' as const }]
 
-describe('OpenCode v2 session permission updates', () => {
-  it('explains when the v2 server cannot apply requested permissions', async () => {
+describe('OpenCode session permission updates', () => {
+  it('explains when the server cannot apply requested permissions', async () => {
     const updateSession = vi.fn(async () => {
       throw new Error('permission update rejected')
     })
@@ -76,11 +74,11 @@ describe('OpenCode v2 session permission updates', () => {
       [{ type: 'text', content: 'Read the ticket.' }],
       undefined,
       { permission: permissions },
-    )).rejects.toThrow(/Failed to prompt OpenCode session: Failed to apply OpenCode session permissions: permission update rejected.*upgrade OpenCode/is)
+    )).rejects.toThrow('Failed to prompt OpenCode session: Failed to apply OpenCode session permissions: permission update rejected')
     expect(updateSession).toHaveBeenCalledOnce()
   })
 
-  it('preserves an abort raised while applying v2 permissions', async () => {
+  it('preserves an abort raised while applying permissions', async () => {
     const abort = new DOMException('permission update cancelled', 'AbortError')
     const controller = new AbortController()
     const updateSession = vi.fn(async () => {
@@ -99,7 +97,7 @@ describe('OpenCode v2 session permission updates', () => {
   })
 })
 
-describe('OpenCode v2 accepted prompt failures', () => {
+describe('OpenCode accepted prompt failures', () => {
   const lifecycle = (terminal: Extract<OpenCodeTransportEvent, { type: 'execution_terminal' }>) => [
     { cursor: 1, event: { type: 'inbox_enqueued', sessionId: 'session-1', inboxID: 'inbox-own' } },
     { cursor: 2, event: { type: 'execution_started', sessionId: 'session-1' } },

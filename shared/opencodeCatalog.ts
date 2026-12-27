@@ -27,22 +27,18 @@ export interface OpenCodeCatalogModel {
   variants?: Record<string, Record<string, unknown>>
 }
 
-export type OpenCodeCatalogScope = 'connected' | 'all' | 'available'
 export type OpenCodeCatalogReloadState = 'not_started' | 'unknown' | 'completed'
 
 export interface OpenCodeCatalogResponse {
   all: Array<{
     id: string
     name: string
-    env?: string[]
-    npm?: string[]
     models: Record<string, {
       id: string
       modelID?: string
       name: string
       family?: string
       status?: string
-      enabled?: boolean
       cost?: {
         input?: number | null
         output?: number | null
@@ -57,7 +53,6 @@ export interface OpenCodeCatalogResponse {
       limit?: { context?: number }
       capabilities?: {
         reasoning?: boolean | null
-        toolcall?: boolean | null
         tools?: boolean | null
         input?: { image?: boolean | null }
       }
@@ -67,5 +62,4 @@ export interface OpenCodeCatalogResponse {
   }>
   connected: string[]
   default: Record<string, string>
-  supportsAllModels: boolean
 }

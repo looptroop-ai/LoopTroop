@@ -1299,8 +1299,8 @@ const RESTART_QUESTION_LIST_CONCURRENCY = 8
 
 /**
  * The sessions OpenCode still has, in every project, or null when that cannot be
- * known: the listing failed, was malformed or cut short, or the protocol lists
- * one project only (v1). A session OpenCode no longer has cannot hold a question,
+ * known: the listing failed, was malformed or cut short, or the adapter cannot
+ * list sessions. A session OpenCode no longer has cannot hold a question,
  * but treating an incomplete answer as complete would skip live questions and let
  * startup close their waits.
  */
@@ -1368,7 +1368,7 @@ export async function reconcilePendingQuestionsAfterRestart(input: {
       try {
         listed[index] = await adapter.listPendingQuestions(undefined, undefined, sessionId)
       } catch {
-        // Without a complete listing (v1, or a list that failed) gone sessions
+        // Without a complete listing (a list that failed) gone sessions
         // are asked too, and asking a gone session fails. Only a failure for a
         // session that may still exist leaves the project unverified.
         listed[index] = await isSessionConfirmedGone(adapter, sessionId) ? [] : null

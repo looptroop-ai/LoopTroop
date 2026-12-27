@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getErrorMessage, isRecord } from '../shared/typeGuards'
 import { stripAnsiSequences } from '../shared/ansi'
+import { isSupportedOpenCodeVersion, MINIMUM_OPENCODE_VERSION } from '../server/opencode/connection'
 import { planToolLaunch } from './tool-path.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -22,7 +23,6 @@ export const devMaintenanceStatePath = resolve(repoRoot, 'tmp', 'dev-maintenance
 const DAILY_MAINTENANCE_STATE_VERSION = 1
 export const DEPENDENCY_RELEASE_DELAY_DAYS = 7
 const MS_PER_DAY = 24 * 60 * 60 * 1000
-const OPENCODE_IMMEDIATE_NPM_PACKAGES = new Set(['@opencode-ai/sdk'])
 
 const KNOWN_AUDIT_LEFTOVERS: Record<string, { note: string; url: string }> = {
   'drizzle-kit': {
@@ -60,7 +60,6 @@ export interface DependencyUpdateDetail {
   current: string
   target: string
   targetPublishedAt?: string
-  bypassedAgeGate: boolean
 }
 
 export interface HeldDependencyUpdate {
@@ -257,7 +256,6 @@ export function getDependencyUpdateReleaseDetails(
       name,
       current: 'unknown',
       target: 'unknown',
-      bypassedAgeGate: false,
     }))
   const devUpdates = report.updatedDevDependencyDetails?.length
     ? report.updatedDevDependencyDetails
@@ -265,7 +263,6 @@ export function getDependencyUpdateReleaseDetails(
       name,
       current: 'unknown',
       target: 'unknown',
-      bypassedAgeGate: false,
     }))
 
   return [
@@ -282,7 +279,7 @@ export function formatDependencyReleasePolicySummaryLines() {
   return [
     `Direct npm dependency updates and npm audit fixes wait until a release has been published for ${DEPENDENCY_RELEASE_DELAY_DAYS} days.`,
     'Updates are previewed with npm peer resolution; incompatible releases and registry-tarball policy conflicts are held and never forced.',
-    'OpenCode CLI upgrades stay on the installed major; @opencode-ai/sdk updates apply immediately.',
+    'OpenCode CLI upgrades stay on OpenCode 2.',
   ]
 }
 
@@ -351,7 +348,6 @@ interface DependencyUpdatePlan {
   current: string
   targetVersion: string
   targetPublishedAt?: string
-  bypassedAgeGate: boolean
 }
 
 export interface LockfilePackageUpdate {
@@ -923,13 +919,6 @@ function openCodeReleaseVersion(version: string | undefined): string | undefined
   return parseStableSemver(candidate) ? candidate : undefined
 }
 
-function openCodePackageForVersion(version: string): string | undefined {
-  const parsed = parseStableSemver(version)
-  if (parsed?.major === 1) return 'opencode-ai'
-  if (parsed?.major === 2) return '@opencode/cli'
-  return undefined
-}
-
 export function chooseSameMajorOpenCodeTarget(
   currentVersion: string,
   publishTimes: Record<string, string> | null,
@@ -1044,7 +1033,6 @@ export function chooseAgedDependencyTarget(options: {
   publishTimes?: Record<string, string> | null
   now?: Date
   minimumAgeDays?: number
-  bypassAgeGate?: boolean
 }): AgedDependencyTargetSelection {
   const {
     currentVersion,
@@ -1052,7 +1040,6 @@ export function chooseAgedDependencyTarget(options: {
     publishTimes,
     now = new Date(),
     minimumAgeDays = DEPENDENCY_RELEASE_DELAY_DAYS,
-    bypassAgeGate = false,
   } = options
 
   if (!currentVersion || !latestVersion) {
@@ -1061,13 +1048,6 @@ export function chooseAgedDependencyTarget(options: {
 
   if (currentVersion === latestVersion) {
     return { reason: 'no-aged-version' }
-  }
-
-  if (bypassAgeGate) {
-    return {
-      targetVersion: latestVersion,
-      targetPublishedAt: publishTimes?.[latestVersion],
-    }
   }
 
   const current = parseStableSemver(currentVersion)
@@ -1131,25 +1111,16 @@ export function evaluatePackageVersionReleaseAge(options: {
   publishTimes?: Record<string, string> | null
   now?: Date
   minimumAgeDays?: number
-  bypassAgeGate?: boolean
 }): { eligible: boolean; publishedAt?: string; nextEligibleAt?: string; reason?: HeldAuditPackageUpdate['reason'] } {
   const {
     version,
     publishTimes,
     now = new Date(),
     minimumAgeDays = DEPENDENCY_RELEASE_DELAY_DAYS,
-    bypassAgeGate = false,
   } = options
 
   if (!version) {
     return { eligible: false, reason: 'missing-version' }
-  }
-
-  if (bypassAgeGate) {
-    return {
-      eligible: true,
-      publishedAt: publishTimes?.[version],
-    }
   }
 
   if (!publishTimes) {
@@ -1248,12 +1219,9 @@ function findHeldAuditPackageUpdates(updates: LockfilePackageUpdate[], { now = n
   const held: HeldAuditPackageUpdate[] = []
 
   for (const update of updates) {
-    const bypassAgeGate = OPENCODE_IMMEDIATE_NPM_PACKAGES.has(update.name)
-    const publishTimesResult = bypassAgeGate
-      ? { times: null as Record<string, string> | null, error: null as string | null }
-      : getPackagePublishTimes(update.name)
+    const publishTimesResult = getPackagePublishTimes(update.name)
 
-    if (!bypassAgeGate && publishTimesResult.error) {
+    if (publishTimesResult.error) {
       if (verbose) {
         console.warn(`[dev-preflight] Holding npm audit fix; unable to verify ${update.name}@${update.version}: ${publishTimesResult.error}`)
       }
@@ -1270,7 +1238,6 @@ function findHeldAuditPackageUpdates(updates: LockfilePackageUpdate[], { now = n
       version: update.version,
       publishTimes: publishTimesResult.times,
       now,
-      bypassAgeGate,
     })
 
     if (!releaseAge.eligible) {
@@ -1443,12 +1410,9 @@ function planDependencyUpdates(
       continue
     }
 
-    const bypassAgeGate = OPENCODE_IMMEDIATE_NPM_PACKAGES.has(name)
-    const publishTimesResult = bypassAgeGate
-      ? { times: null as Record<string, string> | null, error: null as string | null }
-      : getPackagePublishTimes(name)
+    const publishTimesResult = getPackagePublishTimes(name)
 
-    if (!bypassAgeGate && publishTimesResult.error) {
+    if (publishTimesResult.error) {
       if (verbose) {
         console.warn(`[dev-preflight] Holding ${name}; unable to verify npm publish times: ${publishTimesResult.error}`)
       }
@@ -1466,7 +1430,6 @@ function planDependencyUpdates(
       latestVersion: entry.latest,
       publishTimes: publishTimesResult.times,
       now,
-      bypassAgeGate,
     })
 
     if (selection.targetVersion && entry.current) {
@@ -1475,7 +1438,6 @@ function planDependencyUpdates(
         current: entry.current,
         targetVersion: selection.targetVersion,
         targetPublishedAt: selection.targetPublishedAt,
-        bypassedAgeGate: bypassAgeGate,
       })
       continue
     }
@@ -1498,7 +1460,6 @@ function buildDependencyUpdateDetails(updates: DependencyUpdatePlan[]): Dependen
     current: update.current,
     target: update.targetVersion,
     targetPublishedAt: update.targetPublishedAt,
-    bypassedAgeGate: update.bypassedAgeGate,
   }))
 }
 
@@ -2147,12 +2108,14 @@ export function upgradeOpenCodeCli(
       }
     }
 
-    const packageName = openCodePackageForVersion(currentVersion)
-    if (!packageName) {
+    // Moving an install across majors is the user's call, so anything but OpenCode 2 is only reported.
+    const major = parseStableSemver(currentVersion)?.major
+    if (major !== 2) {
       return {
         skipped: false,
         deferred: true,
-        deferredReason: `OpenCode ${currentVersion} is outside the supported v1 and v2 package sources; its upgrade was deferred.`,
+        deferredReason: `LoopTroop needs OpenCode 2 (${MINIMUM_OPENCODE_VERSION} or newer), so OpenCode ${currentVersion} was left unchanged.${
+          major === 1 ? ' Run `opencode upgrade --major`, or uninstall it and run `npm install -g @opencode/cli`.' : ''}`,
         available: true,
         checked: false,
         upgraded: false,
@@ -2161,6 +2124,10 @@ export function upgradeOpenCodeCli(
         errors: [],
       }
     }
+    if (!isSupportedOpenCodeVersion(currentVersion)) {
+      console.warn(`[${logPrefix || 'dev-preflight'}] LoopTroop needs OpenCode ${MINIMUM_OPENCODE_VERSION} or newer and ${currentVersion} is installed.`)
+    }
+    const packageName = '@opencode/cli'
 
     if (logPrefix) {
       console.log(`[${logPrefix}] Checking OpenCode CLI for updates.`)
@@ -2224,8 +2191,8 @@ export function upgradeOpenCodeCli(
       }
     }
 
-    // Asking OpenCode to upgrade to its installed version is a no-op. Both
-    // supported CLI lines report the detected installer before skipping it.
+    // Asking OpenCode to upgrade to its installed version is a no-op, and it
+    // reports the detected installer before skipping it.
     const methodProbe = runExternalCommand('opencode', ['upgrade', currentVersion], `opencode upgrade ${currentVersion}`)
     const methodOutput = [methodProbe.stdout, methodProbe.stderr].filter(Boolean).join('\n')
     const method = methodOutput.match(/Using method:\s*([^\r\n]+)/i)?.[1]?.trim().toLowerCase()

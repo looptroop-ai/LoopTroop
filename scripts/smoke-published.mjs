@@ -135,13 +135,6 @@ export function validatePublishedVersion(value) {
  * had installed OpenCode that way. On Linux and macOS both routes leave an
  * ordinary executable on PATH and LoopTroop cannot tell them apart, so the
  * official installer would prove nothing extra there.
- *
- * It also removes a real flake. `opencode.ai/install` resolves its version
- * through the GitHub API, and this workflow deliberately gives third-party
- * installers no token — so it ran unauthenticated from a shared runner address
- * and intermittently died on the anonymous rate limit with "Failed to fetch
- * version information". Installing from the npm registry avoids that API
- * entirely without weakening the no-token rule.
  */
 export const CHANNELS = {
   npm: {
@@ -151,7 +144,7 @@ export const CHANNELS = {
       { os: 'ubuntu-latest', tier: 'release', opencode: 'npm' },
       { os: 'macos-latest', tier: 'release', opencode: 'npm' },
       // The `.cmd` shape, and the reason this is real OpenCode rather than mock.
-      { os: 'windows-latest', tier: 'release', opencode: 'npm-v1' },
+      { os: 'windows-latest', tier: 'release', opencode: 'npm' },
     ],
     daemon: true,
     pinnable: true,
@@ -219,7 +212,7 @@ export const CHANNELS = {
   // installed pwsh.
   'installer-ps1': {
     documented: powershellInstaller('https://www.looptroop.ovh/install.ps1'),
-    legs: [{ os: 'windows-latest', tier: 'release', opencode: 'npm-v1' }],
+    legs: [{ os: 'windows-latest', tier: 'release', opencode: 'npm' }],
     daemon: true,
     pinnable: true,
     port: 39123,
@@ -314,7 +307,7 @@ export const CHANNELS = {
   // Two documented steps, not one: adding the bucket is part of the install.
   scoop: {
     documented: 'scoop bucket add looptroop https://github.com/looptroop-ai/scoop-bucket; scoop install looptroop',
-    legs: [{ os: 'windows-latest', tier: 'release', opencode: 'npm-v1' }],
+    legs: [{ os: 'windows-latest', tier: 'release', opencode: 'npm' }],
     daemon: true,
     pinnable: false,
     port: 39127,
@@ -346,7 +339,7 @@ export const CHANNELS = {
   // below says what happens when it runs before the queue has moved.
   chocolatey: {
     documented: 'choco install looptroop',
-    legs: [{ os: 'windows-latest', tier: 'weekly', opencode: 'npm-v1' }],
+    legs: [{ os: 'windows-latest', tier: 'weekly', opencode: 'npm' }],
     daemon: true,
     // Unlike a tap or a bucket, the feed keeps every approved version.
     pinnable: true,
@@ -397,7 +390,7 @@ export const CHANNELS = {
   // reach the index afterwards.
   winget: {
     documented: `winget install ${WINGET_IDENTIFIER}`,
-    legs: [{ os: 'windows-latest', tier: 'weekly', opencode: 'npm-v1' }],
+    legs: [{ os: 'windows-latest', tier: 'weekly', opencode: 'npm' }],
     daemon: true,
     // Every version's manifests stay in `winget-pkgs`, so an older one installs.
     pinnable: true,
@@ -474,9 +467,6 @@ export const CHANNELS = {
     // without this one the adopt branch of the supervisor is never exercised
     // against a published release — and the code in this driver that supports
     // it would be dead.
-    //
-    // V2 is adopted on Linux; Windows keeps a separate v1 npm leg because v2
-    // package managers are not supported there.
     legs: [{ os: 'ubuntu-latest', tier: 'weekly', opencode: 'adopt' }],
     daemon: true,
     pinnable: true,
@@ -629,7 +619,7 @@ export const CHANNELS = {
 
   'installer-ps1-binary': {
     documented: powershellInstaller('https://www.looptroop.ovh/install.ps1', ' -Binary'),
-    legs: [{ os: 'windows-latest', tier: 'weekly', opencode: 'npm-v1' }],
+    legs: [{ os: 'windows-latest', tier: 'weekly', opencode: 'npm' }],
     daemon: true,
     pinnable: true,
     port: 39125,
@@ -698,7 +688,7 @@ function binaryChannel(target, os, port, opencodePort) {
 
   return {
     documented: `download looptroop-<version>-${target} from the releases page`,
-    legs: [{ os, tier: 'weekly', opencode: os.startsWith('windows') ? 'npm-v1' : 'npm' }],
+    legs: [{ os, tier: 'weekly', opencode: 'npm' }],
     daemon: true,
     pinnable: true,
     port,
@@ -2079,7 +2069,7 @@ export async function waitForOpenCode(port, headers, timeoutMs = 240_000, fetchI
 
 export function createOpenCodeAdoptCredentials(password) {
   return {
-    env: { OPENCODE_PASSWORD: password, OPENCODE_SERVER_PASSWORD: password },
+    env: { OPENCODE_PASSWORD: password },
     headers: { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` },
   }
 }

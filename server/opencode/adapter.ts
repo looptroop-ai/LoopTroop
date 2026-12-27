@@ -14,7 +14,6 @@ import type {
 import type {
   OpenCodeEventSubscription,
   OpenCodeInboxItem,
-  OpenCodePendingInbox,
   OpenCodePromptRequest,
   OpenCodeShellCompletion,
   OpenCodeTransport,
@@ -22,14 +21,12 @@ import type {
   OpenCodeTransportEventEnvelope,
   OpenCodeSessionLog,
   PermissionReplyReceipt,
-  PromptDispatch,
 } from "./transport";
 import {
   OPEN_CODE_V2_EVENT_SYNC_TIMEOUT_MS,
   OpenCodePromptReceiptUnavailableError,
   isPromptNotSent,
 } from "./transport";
-import { OpenCodeV1Transport, type OpenCodeV1Client } from "./v1Transport";
 import { parseModelRef } from "./types";
 import { isPermissionDeniedByRules } from "./toolPolicy";
 import { getPermissionGuardRejection } from "./permissionGuard";
@@ -50,7 +47,7 @@ import { renderCommandSpec } from "@shared/commandSpec";
 import { looksLikePromptEcho } from "../lib/promptEcho";
 import {
   ADAPTER_RETRY_DELAY_MS,
-  SDK_OPERATION_TIMEOUT_MS,
+  OPENCODE_OPERATION_TIMEOUT_MS,
 } from "../lib/constants";
 import { analyzeAssistantMessages } from "./assistantMessageAnalysis";
 import { extractModelErrorInfo, summarizeModelErrorForLog } from "./errorDetails";
@@ -61,7 +58,8 @@ import {
 import { enrichGenericOpenCodeProviderError } from "./logDiagnostics";
 import { getErrorMessage } from "@shared/typeGuards";
 import { isAbortError } from "../lib/abort";
-import { OpenCodeConnectionError } from "./connection";
+import { getOpenCodeConnection, OpenCodeConnectionError } from "./connection";
+import { V2OpenCodeTransport } from "./v2Transport";
 import { waitForOpenCodePromptActivity } from "./providerCatalogReload";
 
 export interface OpenCodeAdapter {
@@ -88,7 +86,6 @@ export interface OpenCodeAdapter {
   subscribeToEvents(
     sessionId: string,
     signal?: AbortSignal,
-    stepFinishSafetyMs?: number,
   ): AsyncGenerator<StreamEvent>;
   listPendingQuestions(
     projectPath?: string,
@@ -261,28 +258,24 @@ function isOpenCodeConnectionFailure(error: unknown): boolean {
   return false;
 }
 
-export class OpenCodeSDKAdapter implements OpenCodeAdapter {
+export class OpenCodeHttpAdapter implements OpenCodeAdapter {
   private readonly baseUrl: string;
-  private readonly injectedV1Client?: OpenCodeV1Client;
   private readonly transportResolver?: OpenCodeTransportResolver;
   private transport?: OpenCodeTransport;
   private transportInitialization?: Promise<OpenCodeTransport>;
   private transportGeneration = 0;
   private sessionDirectories = new Map<string, string>();
-  private questionDirectories = new Map<string, string>();
   private questionSessions = new Map<string, string>();
   private activePromptSessions = new Set<string>();
 
   constructor(
     baseUrlOrPort: string | number = getOpenCodeBaseUrl(),
-    client?: OpenCodeV1Client,
     transportResolver?: OpenCodeTransportResolver,
   ) {
     this.baseUrl =
       typeof baseUrlOrPort === "number"
         ? `http://localhost:${baseUrlOrPort}`
         : baseUrlOrPort;
-    this.injectedV1Client = client;
     this.transportResolver = transportResolver;
   }
 
@@ -310,7 +303,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     return await this.raceWithSignal(this.transportInitialization, signal);
   }
 
-  /** Re-resolve the protocol for future calls after an owned server restart. */
+  /** Probe the server again for future calls after an owned server restart. */
   resetTransportForFutureOperations(): void {
     this.transportGeneration += 1;
     this.transport = undefined;
@@ -318,18 +311,9 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
   }
 
   private async createTransport(): Promise<OpenCodeTransport> {
-    if (this.injectedV1Client)
-      return new OpenCodeV1Transport(this.baseUrl, this.injectedV1Client);
     if (this.transportResolver) return this.transportResolver(this.baseUrl);
-    const { getOpenCodeConnection } = await import("./connection");
-    const connection = await getOpenCodeConnection(this.baseUrl);
-    if (connection.protocol === "v2") {
-      const { V2OpenCodeTransport } = await import("./v2Transport");
-      return new V2OpenCodeTransport(this.baseUrl, {
-        headers: connection.headers,
-      });
-    }
-    return new OpenCodeV1Transport(this.baseUrl, undefined, connection.headers);
+    const { headers } = await getOpenCodeConnection(this.baseUrl);
+    return new V2OpenCodeTransport(this.baseUrl, { headers });
   }
 
   async createSession(
@@ -352,13 +336,8 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         (err.name === "AbortError" || signal?.aborted)
       )
         throw err;
-      const errorMessage = getErrorMessage(err);
       const error = new Error(
-        options?.permission
-          ? `Failed to create OpenCode session with requested permissions: ${errorMessage}. ` +
-            "Custom permissions require an OpenCode server that supports session-scoped permissions. " +
-            "Upgrade OpenCode, then restart LoopTroop (`looptroop restart`) or the OpenCode server it uses."
-          : `Failed to create OpenCode session: ${errorMessage}`,
+        `Failed to create OpenCode session${options?.permission ? " with requested permissions" : ""}: ${getErrorMessage(err)}`,
         { cause: err },
       );
       Object.assign(error, { openCodeOperation: "creating an OpenCode session", openCodeErrorSource: "opencode_server" });
@@ -422,7 +401,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       );
     }
     const promptSignal = options?.signal ?? signal;
-    // SDK_OPERATION_TIMEOUT_MS bounds individual API calls, not a whole model
+    // OPENCODE_OPERATION_TIMEOUT_MS bounds individual API calls, not a whole model
     // generation. The caller owns the workflow deadline for this prompt.
     const operationSignal = promptSignal;
     const promptOptions = { ...options, signal: operationSignal };
@@ -432,7 +411,6 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     let endPromptActivity: (() => void) | undefined;
     let streamAbortController: AbortController | undefined;
     let streamDrain: Promise<{ ended: boolean; error?: unknown }> | undefined;
-    let streamDrainWaited = false;
     let operation = "preparing the prompt";
     let serverOperation = true;
     this.activePromptSessions.add(sessionId);
@@ -475,9 +453,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             if (
               part.type === "tool" &&
               part.sessionID === sessionId &&
-              (part as ToolMessagePart).tool !== undefined &&
-              ((part as ToolMessagePart).tool === "shell" ||
-                (part as ToolMessagePart).tool === "bash") &&
+              (part as ToolMessagePart).tool === "shell" &&
               typeof (part as ToolMessagePart).state.metadata?.shellID === "string"
             )
               rememberShellID((part as ToolMessagePart).state.metadata?.shellID);
@@ -507,10 +483,10 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         failLifecyclePermissionReply = resolve;
       });
       const waitForPreflightIdle = () => {
-        const handlesPermissions = transport.protocol === "v2" && promptOptions.autoApprovePermissions;
+        const handlesPermissions = promptOptions.autoApprovePermissions;
         // Keep the transport's timeout when no caller signal was supplied.
         const idleSignal = handlesPermissions && operationSignal ? dispatchSignal : operationSignal;
-        const idle = transport.waitForIdle(sessionId, directory, idleSignal);
+        const idle = transport.waitForIdle(sessionId, idleSignal);
         return handlesPermissions ? Promise.race([
           idle, preflightPermissionFailure.then(error => { throw error; }),
         ]) : idle;
@@ -582,7 +558,6 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
               permissionSessionId,
               streamEvent.permissionId,
               "reject",
-              permissionDirectory,
               operationSignal,
               rejectionMessage,
             )
@@ -590,12 +565,11 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
               permissionSessionId,
               streamEvent.permissionId,
               "once",
-              permissionDirectory,
               operationSignal,
             );
         permissionReplyPending = permissionReply
           .then((receipt) => {
-            reportReplyTiming("confirmed", undefined, receipt ?? undefined);
+            reportReplyTiming("confirmed", undefined, receipt);
             if (rejectionMessage)
               successfullyRejectedPermissionSessions.add(permissionSessionId);
           })
@@ -616,20 +590,11 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             Object.assign(permissionReplyFailure, { openCodeOperation: "replying to an OpenCode permission request" });
             failLifecyclePermissionReply?.(permissionReplyFailure);
             dispatchAbortController.abort();
-            await transport
-              .interruptSession(sessionId, directory)
-              .catch(() => false);
+            await transport.interruptSession(sessionId).catch(() => false);
             throw permissionReplyFailure;
           });
         await permissionReplyPending;
       };
-      let bootstrapCursor: number | undefined;
-      let bootstrapHistory: OpenCodeSessionLog | undefined;
-      let preWaitLog: OpenCodeSessionLog | undefined;
-      let idleLog: OpenCodeSessionLog | undefined;
-      let pendingBeforeIdle: readonly OpenCodePendingInbox[] = [];
-      let pendingAfterIdle: readonly OpenCodePendingInbox[] = [];
-      let subscription!: OpenCodeEventSubscription;
       let preflightCoverageGap = false;
       let preflightCursor: number | undefined;
       let preflightLifecycleActive = false;
@@ -655,7 +620,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       ) => void | Promise<void> = (envelope) => {
         if (initialSubscriptionEnvelopes.has(envelope)) return;
         let forwarded = envelope;
-        if (transport.protocol === "v2" && !idleBoundaryEstablished && envelope.event?.type === "permission" && envelope.event.action === "asked")
+        if (!idleBoundaryEstablished && envelope.event?.type === "permission" && envelope.event.action === "asked")
           preIdlePermissionIDs.add(`${envelope.event.sessionId}\u0000${envelope.event.permissionId}`);
         if (envelope.coverageGap) preflightCoverageGap = true;
         if (typeof envelope.cursor === "number") {
@@ -760,335 +725,258 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
           );
         }
       };
-      if (transport.protocol === "v2") {
-        operation = "checking session history before sending the prompt";
-        if (typeof transport.listPendingInboxes !== "function") {
-          throw new Error(
-            "OpenCode v2 pending inbox state is unavailable; refusing to dispatch without a verified inbox boundary",
-          );
-        }
-        try {
-          bootstrapHistory = await transport.readSessionLog(
-            sessionId,
-            undefined,
-            operationSignal,
-          );
-        } catch (error) {
-          if (operationSignal?.aborted || isAbortError(error)) throw error;
-          throw new Error(
-            `OpenCode v2 history is unavailable; cannot establish a safe cursor before waiting for the session: ${getErrorMessage(error)}`,
-            { cause: error },
-          );
-        }
-        const bootstrapCursorIsValid =
-          Number.isSafeInteger(bootstrapHistory.cursor) &&
-          bootstrapHistory.cursor! >= 0;
-        const bootstrapHasCompleteHistory =
-          bootstrapHistory.coverageComplete === true &&
-          !bootstrapHistory.events.some((envelope) => envelope.coverageGap);
-        const bootstrapIsBoundaryOnly =
-          bootstrapHistory.coverageComplete === false &&
-          bootstrapHistory.hasUnmappedEvents !== true;
-        if (
-          !bootstrapCursorIsValid ||
-          bootstrapHistory.hasUnmappedEvents === true ||
-          (!bootstrapHasCompleteHistory && !bootstrapIsBoundaryOnly)
-        ) {
-          throw new Error(
-            "OpenCode v2 history is unavailable or incomplete; cannot establish a trusted boundary before waiting for the session",
-          );
-        }
-        const sessionBootstrapCursor = bootstrapHistory.cursor!;
-        bootstrapCursor = sessionBootstrapCursor;
-
-        // Establish and start consuming durable coverage before waiting. The
-        // cursor remains the one captured above; the post-wait log below adds
-        // evidence instead of moving the subscription past it.
-        subscription = await transport.subscribeToEvents(
+      operation = "checking session history before sending the prompt";
+      let bootstrapHistory: OpenCodeSessionLog;
+      try {
+        bootstrapHistory = await transport.readSessionLog(
           sessionId,
-          directory,
-          streamSignal,
-          promptOptions.stepFinishSafetyMs,
-          sessionBootstrapCursor,
-        );
-        if (
-          typeof subscription.cursor !== "number" ||
-          !Number.isSafeInteger(subscription.cursor) ||
-          subscription.cursor < bootstrapCursor ||
-          subscription.coverageComplete !== true
-        ) {
-          await subscription.close?.();
-          throw new Error(
-            "OpenCode v2 history is unavailable or incomplete; refusing to dispatch without a certifiable event cursor",
-          );
-        }
-        const certifiedSubscriptionCursor = subscription.cursor!;
-        preflightCursor = subscription.cursor;
-        const initialEvents = subscription.initialEvents ?? [];
-        initialSubscriptionEnvelopes = new Set(initialEvents);
-        preflightEnvelopes.push(...initialEvents);
-        streamDrain = this.consumeTransportEvents(
-          subscription,
-          (envelope) => observeSubscriptionEnvelope(envelope),
-          streamSignal,
-          transport.protocol,
-          sessionId,
-        );
-        if (transport.protocol === "v2") {
-          void streamDrain.then(() => {
-            v2StreamEnded = true;
-            wakePreflightWaiter?.();
-            wakeLifecycleWaiters();
-          });
-        }
-
-        try {
-          preWaitLog = await transport.readSessionLog(
-            sessionId,
-            sessionBootstrapCursor,
-            operationSignal,
-          );
-        } catch (error) {
-          if (operationSignal?.aborted || isAbortError(error)) throw error;
-          throw new Error(
-            `OpenCode v2 history is unavailable before waiting for the session: ${getErrorMessage(error)}`,
-            { cause: error },
-          );
-        }
-        if (
-          !hasSafeV2LogWatermark(sessionBootstrapCursor, preWaitLog) ||
-          preWaitLog.cursor! < certifiedSubscriptionCursor
-        ) {
-          throw new Error(
-            "OpenCode v2 history watermark is unavailable before waiting for the session; refusing to dispatch without certifiable event coverage",
-          );
-        }
-        await waitForV2StreamCoverage(
-          preWaitLog.cursor!,
-          "before waiting for the session",
-        );
-        pendingBeforeIdle = await transport.listPendingInboxes(
-          sessionId,
-          directory,
+          undefined,
           operationSignal,
         );
-        if (promptOptions.autoApprovePermissions) {
-          try {
-            rememberShellIDsFromMessages(
-              await transport.getSessionMessages(
-                sessionId,
-                directory,
-                operationSignal,
-              ),
-            );
-          } catch (error) {
-            if (operationSignal?.aborted || isAbortError(error)) throw error;
-            warnIfVerbose(
-              "[adapter] Could not capture shell ownership before the idle wait; preflight permission replies will remain held",
-              error,
-            );
-          }
-        }
+      } catch (error) {
+        if (operationSignal?.aborted || isAbortError(error)) throw error;
+        throw new Error(
+          `OpenCode v2 history is unavailable; cannot establish a safe cursor before waiting for the session: ${getErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
+      const bootstrapCursorIsValid =
+        Number.isSafeInteger(bootstrapHistory.cursor) &&
+        bootstrapHistory.cursor! >= 0;
+      const bootstrapHasCompleteHistory =
+        bootstrapHistory.coverageComplete === true &&
+        !bootstrapHistory.events.some((envelope) => envelope.coverageGap);
+      const bootstrapIsBoundaryOnly =
+        bootstrapHistory.coverageComplete === false &&
+        bootstrapHistory.hasUnmappedEvents !== true;
+      if (
+        !bootstrapCursorIsValid ||
+        bootstrapHistory.hasUnmappedEvents === true ||
+        (!bootstrapHasCompleteHistory && !bootstrapIsBoundaryOnly)
+      ) {
+        throw new Error(
+          "OpenCode v2 history is unavailable or incomplete; cannot establish a trusted boundary before waiting for the session",
+        );
+      }
+      const bootstrapCursor = bootstrapHistory.cursor!;
 
-        if (promptOptions.autoApprovePermissions) {
-          const pending = new Map<string, {
-            item?: OpenCodeInboxItem;
-            seeded?: boolean;
-            enqueued?: number;
-            delivered?: number;
-            completed?: boolean;
-          }>();
-          let preflightUnsafe = false;
-          for (const inbox of pendingBeforeIdle) {
-            if (inbox.sessionID !== sessionId) preflightUnsafe = true;
-            pending.set(inbox.id, { item: inbox.item, seeded: true });
-          }
-          let activeExecutionOrder: number | undefined;
-          let lastPreflightOrder = 0;
-          const seenCursors = new Set<number>();
-          const permissions = new Map<string, { event: StreamEvent; order: number }>();
-          const observePreflightPermission = async (
-            envelope: OpenCodeTransportEventEnvelope,
-          ) => {
-            if (preflightCoverageGap || envelope.coverageGap) return;
-            if (envelope.cursor !== undefined) {
-              if (seenCursors.has(envelope.cursor)) return;
-              seenCursors.add(envelope.cursor);
-            }
-            const order = envelope.cursor ?? lastPreflightOrder + 1;
-            lastPreflightOrder = Math.max(lastPreflightOrder, order);
-            const event = envelope.event;
-            if (!event) return;
-            if (event.type === "tool" && event.sessionId === sessionId &&
-                event.messageId && event.callId &&
-                (event.tool === "shell" || event.tool === "bash"))
-              rememberShellID(event.metadata?.shellID);
-            if (event.type === "inbox_enqueued") {
-              const inbox = pending.get(event.inboxID) ?? {};
-              if (inbox.item && event.item && (
-                inbox.item.type !== event.item.type || inbox.item.delivery !== event.item.delivery ||
-                inbox.item.shellCompletion?.shellID !== event.item.shellCompletion?.shellID ||
-                inbox.item.shellCompletion?.jobID !== event.item.shellCompletion?.jobID ||
-                inbox.item.shellCompletion?.state !== event.item.shellCompletion?.state))
-                preflightUnsafe = true;
-              pending.set(event.inboxID, { ...inbox, item: event.item ?? inbox.item, enqueued: order });
-            } else if (event.type === "inbox_delivered") {
-              const inbox = pending.get(event.inboxID);
-              if (!inbox || (inbox.enqueued === undefined && !inbox.seeded))
-                preflightUnsafe = true;
-              else inbox.delivered = order;
-            } else if (event.type === "inbox_cancelled" || event.type === "inbox_delivery_changed") {
-              const inbox = pending.get(event.inboxID);
-              if (shellCompletionFor(inbox?.item)) preflightUnsafe = true;
-              if (event.type === "inbox_cancelled") pending.delete(event.inboxID);
-            } else if (event.type === "execution_started") {
-              if (activeExecutionOrder !== undefined && activeExecutionOrder > sessionBootstrapCursor)
-                preflightUnsafe = true;
-              activeExecutionOrder = order;
-            } else if (event.type === "execution_terminal") {
-              activeExecutionOrder = undefined;
-              permissions.clear();
-              for (const inbox of pending.values())
-                if (inbox.delivered !== undefined && inbox.delivered < order) inbox.completed = true;
-            } else if (event.type === "permission" && event.action === "asked" && event.permissionId) {
-              permissions.set(`${event.sessionId}\u0000${event.permissionId}`, { event, order });
-            }
-            const unresolved = [...pending.values()].filter((inbox) => !inbox.completed);
-            const ownedJobs = [...pending.values()].flatMap((inbox) => {
-              const completion = shellCompletionFor(inbox.item);
-              return completion ? [completion.shellID] : [];
-            });
-            if (new Set(ownedJobs).size !== ownedJobs.length) preflightUnsafe = true;
-            const ownedDeliveries = unresolved.flatMap((inbox) =>
-              shellCompletionFor(inbox.item) && inbox.delivered !== undefined ? [inbox.delivered] : [],
-            );
-            if (preflightUnsafe || activeExecutionOrder === undefined || ownedDeliveries.length === 0 ||
-                unresolved.some((inbox) => !shellCompletionFor(inbox.item))) return;
-            for (const [key, permission] of permissions) {
-              if (permission.order <= Math.min(...ownedDeliveries)) continue;
-              permissions.delete(key);
-              if (!permissionObservedAt.has(key)) permissionObservedAt.set(key, Date.now());
-              await replyToPermission(permission.event);
-            }
-          };
-          let replaying = true;
-          let observerChain = Promise.resolve();
-          preflightPermissionObserver = (envelope) => {
-            if (replaying) return;
-            const current = observerChain.then(() => observePreflightPermission(envelope));
-            observerChain = current.catch(() => undefined);
-            return current;
-          };
-          if (bootstrapHistory.coverageComplete)
-            for (const envelope of [...bootstrapHistory.events].sort((left, right) =>
-              (left.cursor ?? -Infinity) - (right.cursor ?? -Infinity)))
-              await observePreflightPermission(envelope);
-          let replayed = 0;
-          while (replayed < preflightEnvelopes.length) {
-            const batch = preflightEnvelopes.slice(replayed);
-            replayed += batch.length;
-            for (const envelope of batch) await observePreflightPermission(envelope);
-          }
-          replaying = false;
-          if (transport.getPendingPermissions)
-            for (const envelope of await transport.getPendingPermissions(sessionId, directory, operationSignal))
-              await observeSubscriptionEnvelope(envelope);
+      // Establish and start consuming durable coverage before waiting. The
+      // cursor remains the one captured above; the post-wait log below adds
+      // evidence instead of moving the subscription past it.
+      const subscription = await transport.subscribeToEvents(
+        sessionId,
+        directory,
+        streamSignal,
+        bootstrapCursor,
+      );
+      if (
+        typeof subscription.cursor !== "number" ||
+        !Number.isSafeInteger(subscription.cursor) ||
+        subscription.cursor < bootstrapCursor ||
+        subscription.coverageComplete !== true
+      ) {
+        await subscription.close?.();
+        throw new Error(
+          "OpenCode v2 history is unavailable or incomplete; refusing to dispatch without a certifiable event cursor",
+        );
+      }
+      const certifiedSubscriptionCursor = subscription.cursor!;
+      preflightCursor = subscription.cursor;
+      const initialEvents = subscription.initialEvents ?? [];
+      initialSubscriptionEnvelopes = new Set(initialEvents);
+      preflightEnvelopes.push(...initialEvents);
+      streamDrain = this.consumeTransportEvents(
+        subscription,
+        (envelope) => observeSubscriptionEnvelope(envelope),
+        streamSignal,
+      );
+      void streamDrain.then(() => {
+        v2StreamEnded = true;
+        wakePreflightWaiter?.();
+        wakeLifecycleWaiters();
+      });
+
+      let preWaitLog: OpenCodeSessionLog;
+      try {
+        preWaitLog = await transport.readSessionLog(
+          sessionId,
+          bootstrapCursor,
+          operationSignal,
+        );
+      } catch (error) {
+        if (operationSignal?.aborted || isAbortError(error)) throw error;
+        throw new Error(
+          `OpenCode v2 history is unavailable before waiting for the session: ${getErrorMessage(error)}`,
+          { cause: error },
+        );
+      }
+      if (
+        !hasSafeV2LogWatermark(bootstrapCursor, preWaitLog) ||
+        preWaitLog.cursor! < certifiedSubscriptionCursor
+      ) {
+        throw new Error(
+          "OpenCode v2 history watermark is unavailable before waiting for the session; refusing to dispatch without certifiable event coverage",
+        );
+      }
+      await waitForV2StreamCoverage(
+        preWaitLog.cursor!,
+        "before waiting for the session",
+      );
+      const pendingBeforeIdle = await transport.listPendingInboxes(sessionId, operationSignal);
+      if (promptOptions.autoApprovePermissions) {
+        try {
+          rememberShellIDsFromMessages(
+            await transport.getSessionMessages(sessionId, operationSignal),
+          );
+        } catch (error) {
+          if (operationSignal?.aborted || isAbortError(error)) throw error;
+          warnIfVerbose(
+            "[adapter] Could not capture shell ownership before the idle wait; preflight permission replies will remain held",
+            error,
+          );
         }
+      }
+
+      if (promptOptions.autoApprovePermissions) {
+        const pending = new Map<string, {
+          item?: OpenCodeInboxItem;
+          seeded?: boolean;
+          enqueued?: number;
+          delivered?: number;
+          completed?: boolean;
+        }>();
+        let preflightUnsafe = false;
+        for (const inbox of pendingBeforeIdle) {
+          if (inbox.sessionID !== sessionId) preflightUnsafe = true;
+          pending.set(inbox.id, { item: inbox.item, seeded: true });
+        }
+        let activeExecutionOrder: number | undefined;
+        let lastPreflightOrder = 0;
+        const seenCursors = new Set<number>();
+        const permissions = new Map<string, { event: StreamEvent; order: number }>();
+        const observePreflightPermission = async (
+          envelope: OpenCodeTransportEventEnvelope,
+        ) => {
+          if (preflightCoverageGap || envelope.coverageGap) return;
+          if (envelope.cursor !== undefined) {
+            if (seenCursors.has(envelope.cursor)) return;
+            seenCursors.add(envelope.cursor);
+          }
+          const order = envelope.cursor ?? lastPreflightOrder + 1;
+          lastPreflightOrder = Math.max(lastPreflightOrder, order);
+          const event = envelope.event;
+          if (!event) return;
+          if (event.type === "tool" && event.sessionId === sessionId &&
+              event.messageId && event.callId &&
+              event.tool === "shell")
+            rememberShellID(event.metadata?.shellID);
+          if (event.type === "inbox_enqueued") {
+            const inbox = pending.get(event.inboxID) ?? {};
+            if (inbox.item && event.item && (
+              inbox.item.type !== event.item.type || inbox.item.delivery !== event.item.delivery ||
+              inbox.item.shellCompletion?.shellID !== event.item.shellCompletion?.shellID ||
+              inbox.item.shellCompletion?.jobID !== event.item.shellCompletion?.jobID ||
+              inbox.item.shellCompletion?.state !== event.item.shellCompletion?.state))
+              preflightUnsafe = true;
+            pending.set(event.inboxID, { ...inbox, item: event.item ?? inbox.item, enqueued: order });
+          } else if (event.type === "inbox_delivered") {
+            const inbox = pending.get(event.inboxID);
+            if (!inbox || (inbox.enqueued === undefined && !inbox.seeded))
+              preflightUnsafe = true;
+            else inbox.delivered = order;
+          } else if (event.type === "inbox_cancelled" || event.type === "inbox_delivery_changed") {
+            const inbox = pending.get(event.inboxID);
+            if (shellCompletionFor(inbox?.item)) preflightUnsafe = true;
+            if (event.type === "inbox_cancelled") pending.delete(event.inboxID);
+          } else if (event.type === "execution_started") {
+            if (activeExecutionOrder !== undefined && activeExecutionOrder > bootstrapCursor)
+              preflightUnsafe = true;
+            activeExecutionOrder = order;
+          } else if (event.type === "execution_terminal") {
+            activeExecutionOrder = undefined;
+            permissions.clear();
+            for (const inbox of pending.values())
+              if (inbox.delivered !== undefined && inbox.delivered < order) inbox.completed = true;
+          } else if (event.type === "permission" && event.action === "asked" && event.permissionId) {
+            permissions.set(`${event.sessionId}\u0000${event.permissionId}`, { event, order });
+          }
+          const unresolved = [...pending.values()].filter((inbox) => !inbox.completed);
+          const ownedJobs = [...pending.values()].flatMap((inbox) => {
+            const completion = shellCompletionFor(inbox.item);
+            return completion ? [completion.shellID] : [];
+          });
+          if (new Set(ownedJobs).size !== ownedJobs.length) preflightUnsafe = true;
+          const ownedDeliveries = unresolved.flatMap((inbox) =>
+            shellCompletionFor(inbox.item) && inbox.delivered !== undefined ? [inbox.delivered] : [],
+          );
+          if (preflightUnsafe || activeExecutionOrder === undefined || ownedDeliveries.length === 0 ||
+              unresolved.some((inbox) => !shellCompletionFor(inbox.item))) return;
+          for (const [key, permission] of permissions) {
+            if (permission.order <= Math.min(...ownedDeliveries)) continue;
+            permissions.delete(key);
+            if (!permissionObservedAt.has(key)) permissionObservedAt.set(key, Date.now());
+            await replyToPermission(permission.event);
+          }
+        };
+        let replaying = true;
+        let observerChain = Promise.resolve();
+        preflightPermissionObserver = (envelope) => {
+          if (replaying) return;
+          const current = observerChain.then(() => observePreflightPermission(envelope));
+          observerChain = current.catch(() => undefined);
+          return current;
+        };
+        if (bootstrapHistory.coverageComplete)
+          for (const envelope of [...bootstrapHistory.events].sort((left, right) =>
+            (left.cursor ?? -Infinity) - (right.cursor ?? -Infinity)))
+            await observePreflightPermission(envelope);
+        let replayed = 0;
+        while (replayed < preflightEnvelopes.length) {
+          const batch = preflightEnvelopes.slice(replayed);
+          replayed += batch.length;
+          for (const envelope of batch) await observePreflightPermission(envelope);
+        }
+        replaying = false;
+        for (const envelope of await transport.getPendingPermissions(sessionId, directory, operationSignal))
+          await observeSubscriptionEnvelope(envelope);
       }
       operation = "waiting for the session to become idle before sending the prompt";
       await waitForPreflightIdle();
-      if (transport.protocol === "v2") {
-        operation = "checking session history after the idle wait";
-        try {
-          idleLog = await transport.readSessionLog(
-            sessionId,
-            bootstrapCursor,
-            operationSignal,
-          );
-        } catch (error) {
-          if (operationSignal?.aborted || isAbortError(error)) throw error;
-          throw new Error(
-            `OpenCode v2 history is unavailable after waiting for the session: ${getErrorMessage(error)}`,
-            { cause: error },
-          );
-        }
-        if (
-          !hasSafeV2LogWatermark(bootstrapCursor!, idleLog) ||
-          idleLog.cursor! < preWaitLog!.cursor!
-        ) {
-          throw new Error(
-            "OpenCode v2 history watermark is unavailable after waiting for the session; refusing to dispatch without certifiable event coverage",
-          );
-        }
-        await waitForV2StreamCoverage(
-          idleLog.cursor!,
-          "after waiting for the session",
-        );
-        operation = "waiting for the session to become idle before sending the prompt";
-        await waitForPreflightIdle();
-        idleBoundaryEstablished = true;
-        operation = "checking pending session work before sending the prompt";
-        pendingAfterIdle = await transport.listPendingInboxes!(
-          sessionId,
-          directory,
-          operationSignal,
-        );
-      }
-      if (promptOptions.permission && transport.protocol === "v1") {
-        operation = "applying OpenCode session permissions";
-        try {
-          await transport.updateSession(
-            sessionId,
-            directory,
-            { permission: promptOptions.permission },
-            operationSignal,
-          );
-        } catch (error) {
-          if (isAbortError(error) || operationSignal?.aborted) throw error;
-          throw new Error(
-            `Failed to apply OpenCode session permissions: ${getErrorMessage(error)}. ` +
-              "Session permission updates require a current OpenCode server; upgrade OpenCode, then restart LoopTroop (`looptroop restart`) or the OpenCode server it uses.",
-            { cause: error },
-          );
-        }
-      }
-
-      if (transport.protocol === "v1") {
-        operation = "opening the OpenCode response stream";
-        subscription = await transport.subscribeToEvents(
-          sessionId,
-          directory,
-          streamSignal,
-          promptOptions.stepFinishSafetyMs,
-        );
-      }
-      const idleCursor =
-        transport.protocol === "v2" ? idleLog!.cursor! : undefined;
-      const safeBaselineCursor = idleCursor;
-      let baselineMessages: Message[] = [];
-      let snapshotBaselineIds: Set<string> | undefined;
+      operation = "checking session history after the idle wait";
+      let idleLog: OpenCodeSessionLog;
       try {
-        operation = "reading session messages before sending the prompt";
-        baselineMessages = await transport.getSessionMessages(
+        idleLog = await transport.readSessionLog(
           sessionId,
-          directory,
+          bootstrapCursor,
           operationSignal,
-        );
-        snapshotBaselineIds = new Set(
-          baselineMessages.map((message) => message.id).filter(Boolean),
         );
       } catch (error) {
-        if (
-          transport.protocol === "v2" ||
-          operationSignal?.aborted ||
-          isAbortError(error)
-        )
-          throw error;
-        warnIfVerbose(
-          "[adapter] Could not capture a v1 assistant-message baseline; echo recovery will use streamed text only",
-          error,
+        if (operationSignal?.aborted || isAbortError(error)) throw error;
+        throw new Error(
+          `OpenCode v2 history is unavailable after waiting for the session: ${getErrorMessage(error)}`,
+          { cause: error },
         );
       }
+      if (
+        !hasSafeV2LogWatermark(bootstrapCursor, idleLog) ||
+        idleLog.cursor! < preWaitLog.cursor!
+      ) {
+        throw new Error(
+          "OpenCode v2 history watermark is unavailable after waiting for the session; refusing to dispatch without certifiable event coverage",
+        );
+      }
+      await waitForV2StreamCoverage(
+        idleLog.cursor!,
+        "after waiting for the session",
+      );
+      operation = "waiting for the session to become idle before sending the prompt";
+      await waitForPreflightIdle();
+      idleBoundaryEstablished = true;
+      operation = "checking pending session work before sending the prompt";
+      const pendingAfterIdle = await transport.listPendingInboxes(sessionId, operationSignal);
+      const safeBaselineCursor = idleLog.cursor!;
+      operation = "reading session messages before sending the prompt";
+      const baselineMessages = await transport.getSessionMessages(sessionId, operationSignal);
       const baselineMessageIds = new Set(
         baselineMessages.map((message) => message.id).filter(Boolean),
       );
@@ -1119,76 +1007,8 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             );
         }
       }
-      let lastCursor =
-        transport.protocol === "v2" ? bootstrapCursor : undefined;
-      const streamedTextByMessage = new Map<string, Map<string, string>>();
-      const streamedTextMessageUpdateOrder: string[] = [];
-      const streamedTextPartIndex = new Map<string, string>();
-      const markStreamedTextMessageUpdated = (messageId: string) => {
-        const orderIndex =
-          streamedTextMessageUpdateOrder.lastIndexOf(messageId);
-        if (orderIndex >= 0)
-          streamedTextMessageUpdateOrder.splice(orderIndex, 1);
-        streamedTextMessageUpdateOrder.push(messageId);
-      };
+      let lastCursor = bootstrapCursor;
       let latestSessionErrorEvent: SessionErrorStreamEvent | undefined;
-      const rememberStreamText = (event: StreamEvent) => {
-        if (event.type === "session_error") {
-          latestSessionErrorEvent = event;
-          return;
-        }
-        if (event.type === "text") {
-          const messageId = event.messageId ?? "__stream__";
-          if (transport.protocol === "v2" && baselineMessageIds.has(messageId))
-            return;
-          const partId = event.partId ?? `${messageId}:text`;
-          let messageParts = streamedTextByMessage.get(messageId);
-          if (!messageParts) {
-            messageParts = new Map<string, string>();
-            streamedTextByMessage.set(messageId, messageParts);
-          }
-          messageParts.set(partId, event.text);
-          markStreamedTextMessageUpdated(messageId);
-          streamedTextPartIndex.set(partId, messageId);
-          return;
-        }
-        if (event.type === "part_removed" && event.partId) {
-          const messageId = streamedTextPartIndex.get(event.partId);
-          if (!messageId) return;
-          const messageParts = streamedTextByMessage.get(messageId);
-          if (!messageParts) return;
-          messageParts.delete(event.partId);
-          streamedTextPartIndex.delete(event.partId);
-          if (messageParts.size > 0) {
-            markStreamedTextMessageUpdated(messageId);
-            return;
-          }
-          streamedTextByMessage.delete(messageId);
-          const orderIndex =
-            streamedTextMessageUpdateOrder.lastIndexOf(messageId);
-          if (orderIndex >= 0)
-            streamedTextMessageUpdateOrder.splice(orderIndex, 1);
-        }
-      };
-      const buildStreamedTextResponse = (): string => {
-        const messageId =
-          streamedTextMessageUpdateOrder[
-            streamedTextMessageUpdateOrder.length - 1
-          ];
-        if (!messageId) return "";
-        const messageParts = streamedTextByMessage.get(messageId);
-        return messageParts
-          ? Array.from(messageParts.values()).join("").trim()
-          : "";
-      };
-      let streamDoneObserved = false;
-      let resolveStreamDoneResponse:
-        | ((value: string | null) => void)
-        | undefined;
-      const streamDoneResponse = new Promise<string | null>((resolve) => {
-        resolveStreamDoneResponse = resolve;
-      });
-      let v2DispatchStarted = false;
       const checkedUnclassifiedShellInboxIDs = new Set<string>();
 
       type InboxLifecycle = {
@@ -1370,10 +1190,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         >,
         startedOrder?: number,
       ) => {
-        if (
-          (safeBaselineCursor === undefined || order > safeBaselineCursor) &&
-          unclassifiedShellInboxIDs().length > 0
-        ) {
+        if (order > safeBaselineCursor && unclassifiedShellInboxIDs().length > 0) {
           lifecycle.pendingTerminal = { order, terminal, startedOrder };
           return;
         }
@@ -1396,15 +1213,14 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
                 const validOldLifecycle =
                   enqueuedDuringOrBeforeExecution &&
                   enqueuedOrder < startedOrder &&
-                  (safeBaselineCursor === undefined ||
-                    order <= safeBaselineCursor ||
+                  (order <= safeBaselineCursor ||
                     enqueuedOrder > safeBaselineCursor);
                 const validOwnedContinuation =
                   inbox.ownedShellCompletion !== undefined &&
                   enqueuedDuringOrBeforeExecution;
                 const validSeededPending =
                   inbox.seededPending &&
-                  inbox.deliveredOrder > (bootstrapCursor ?? -Infinity);
+                  inbox.deliveredOrder > bootstrapCursor;
                 return (
                   validOldLifecycle ||
                   validOwnedContinuation ||
@@ -1436,7 +1252,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             inbox.terminal = terminal;
           }
           lifecycle.executions.push({ order, terminal, inboxIDs });
-        } else if (safeBaselineCursor === undefined || order > safeBaselineCursor) {
+        } else if (order > safeBaselineCursor) {
           lifecycle.unsafeEvidence ??=
             "OpenCode v2 observed an execution terminal without its inbox lifecycle; refusing to attribute work across the event boundary.";
         }
@@ -1522,9 +1338,8 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         } else if (event.type === "execution_started") {
           if (
             lifecycle.startedOrder !== undefined &&
-            (safeBaselineCursor === undefined ||
-              (lifecycle.startedOrder > safeBaselineCursor &&
-                order > safeBaselineCursor))
+            lifecycle.startedOrder > safeBaselineCursor &&
+            order > safeBaselineCursor
           ) {
             lifecycle.unsafeEvidence ??=
               "OpenCode v2 started a second execution before the first reached a terminal event; refusing to attribute work across the event boundary.";
@@ -1536,15 +1351,11 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
               inbox.completedOrder === undefined &&
               ((inbox.enqueuedOrder !== undefined &&
                 inbox.enqueuedOrder < order &&
-                (safeBaselineCursor === undefined ||
-                  order <= safeBaselineCursor ||
+                (order <= safeBaselineCursor ||
                   inbox.enqueuedOrder > safeBaselineCursor)) ||
                 inbox.seededPending === true),
           );
-          if (
-            !hasEnqueuedWork &&
-            (safeBaselineCursor === undefined || order > safeBaselineCursor)
-          )
+          if (!hasEnqueuedWork && order > safeBaselineCursor)
             lifecycle.unsafeEvidence ??=
               "OpenCode v2 observed execution without a certified inbox enqueue; refusing to attribute work across the event boundary.";
         } else if (event.type === "execution_terminal") {
@@ -1559,7 +1370,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         lifecycle.pendingTerminal = undefined;
         completeExecutionTerminal(pending.order, pending.terminal, pending.startedOrder);
       };
-      const hasUnsafeCompetingInbox = (beforeOrder?: number) =>
+      const hasUnsafeCompetingInbox = () =>
         [...lifecycle.inboxes.entries()].some(([inboxID, inbox]) => {
           if (inboxID === lifecycle.receiptID) return false;
           if (inbox.ownedShellCompletion) return false;
@@ -1573,11 +1384,10 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             inbox.completedOrder ?? Infinity,
             inbox.cancelledOrder ?? Infinity,
           );
-          const baseline = beforeOrder ?? -Infinity;
           return (
-            appearedOrder > baseline ||
-            (Number.isFinite(resolvedOrder) && resolvedOrder > baseline) ||
-            (inbox.lastOrder ?? appearedOrder) > baseline
+            appearedOrder > safeBaselineCursor ||
+            (Number.isFinite(resolvedOrder) && resolvedOrder > safeBaselineCursor) ||
+            (inbox.lastOrder ?? appearedOrder) > safeBaselineCursor
           );
         });
       const checkLifecycle = () => {
@@ -1592,7 +1402,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         )
           return;
         if (lifecycle.receiptID) {
-          if (hasUnsafeCompetingInbox(safeBaselineCursor)) {
+          if (hasUnsafeCompetingInbox()) {
             lifecycle.failure =
               "Another prompt entered the OpenCode session during result attribution; the response cannot be attributed safely.";
             finishLifecycle({ kind: "conflict", error: lifecycle.failure });
@@ -1608,11 +1418,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         const inboxIDs = unclassifiedShellInboxIDs();
         if (inboxIDs.length === 0) return;
         try {
-          const messages = await transport.getSessionMessages(
-            sessionId,
-            directory,
-            operationSignal,
-          );
+          const messages = await transport.getSessionMessages(sessionId, operationSignal);
           rememberShellIDsFromMessages(messages);
           for (const [inboxID, inbox] of lifecycle.inboxes)
             if (inbox.item) setInboxItem(inboxID, inbox.item);
@@ -1651,13 +1457,12 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       };
       const reconcilePendingPermissionEvents = async () => {
         if (
-          transport.protocol !== "v2" ||
           lifecycle.failure ||
           unclassifiedShellInboxIDs().length > 0
         )
           return;
         checkLifecycle();
-        if (lifecycle.failure || hasUnsafeCompetingInbox(safeBaselineCursor)) return;
+        if (lifecycle.failure || hasUnsafeCompetingInbox()) return;
         const receiptBoundary = !lifecycle.settled && lifecycle.receiptID
           ? lifecycle.inboxes.get(lifecycle.receiptID)?.enqueuedOrder
           : undefined;
@@ -1676,20 +1481,16 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       const observeEnvelope = async (
         envelope: OpenCodeTransportEventEnvelope,
       ) => {
-        if (transport.protocol === "v2" && envelope.coverageGap) {
+        if (envelope.coverageGap) {
           lifecycle.failure =
             "OpenCode v2 event history has an unaccounted durable sequence gap; the response cannot be attributed safely.";
           finishLifecycle({ kind: "conflict", error: lifecycle.failure });
           wakeLifecycleWaiters();
           return;
         }
-        if (
-          transport.protocol === "v2" &&
-          typeof envelope.cursor === "number"
-        ) {
-          if (lastCursor !== undefined && envelope.cursor <= lastCursor) return;
+        if (typeof envelope.cursor === "number") {
+          if (envelope.cursor <= lastCursor) return;
           if (
-            lastCursor !== undefined &&
             envelope.cursor !== lastCursor + 1 &&
             envelope.observedAfter !== lastCursor
           ) {
@@ -1699,11 +1500,6 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             wakeLifecycleWaiters();
             return;
           }
-          lastCursor = envelope.cursor;
-        } else if (
-          typeof envelope.cursor === "number" &&
-          (lastCursor === undefined || envelope.cursor > lastCursor)
-        ) {
           lastCursor = envelope.cursor;
         }
         if (!envelope.event) return;
@@ -1722,7 +1518,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             streamEvent.sessionId === sessionId &&
             streamEvent.messageId &&
             streamEvent.callId &&
-            (streamEvent.tool === "shell" || streamEvent.tool === "bash") &&
+            streamEvent.tool === "shell" &&
             typeof streamEvent.metadata?.shellID === "string" &&
             streamEvent.metadata.shellID.length > 0
           ) {
@@ -1732,54 +1528,10 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             }
             reconcilePendingTerminal();
           }
-          const beforeV2Dispatch =
-            transport.protocol === "v2" && !v2DispatchStarted;
-          if (!beforeV2Dispatch) {
-            rememberStreamText(streamEvent);
+          if (attempt.dispatchStarted) {
+            if (streamEvent.type === "session_error")
+              latestSessionErrorEvent = streamEvent;
             promptOptions.onEvent?.(streamEvent);
-            if (
-              transport.protocol === "v1" &&
-              streamEvent.type === "done" &&
-              !streamDoneObserved
-            ) {
-              streamDoneObserved = true;
-              if (snapshotBaselineIds) {
-                void this.readAssistantSnapshotWithRetry(
-                  sessionId,
-                  undefined,
-                  4,
-                  75,
-                  operationSignal,
-                  snapshotBaselineIds,
-                  directory,
-                  transport,
-                )
-                  .then((snapshot) =>
-                    resolveStreamDoneResponse?.(
-                      snapshot.responseText ||
-                        buildStreamedTextResponse() ||
-                        null,
-                    ),
-                  )
-                  .catch((error) => {
-                    if (isAbortError(error)) {
-                      resolveStreamDoneResponse?.(null);
-                      return;
-                    }
-                    warnIfVerbose(
-                      "[adapter] Snapshot retry failed after stream done, falling back to streamed text",
-                      error,
-                    );
-                    resolveStreamDoneResponse?.(
-                      buildStreamedTextResponse() || null,
-                    );
-                  });
-              } else {
-                resolveStreamDoneResponse?.(
-                  buildStreamedTextResponse() || null,
-                );
-              }
-            }
           }
           if (
             streamEvent.type === "permission" &&
@@ -1791,14 +1543,10 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
           ) {
             const observedKey = `${streamEvent.sessionId}\u0000${streamEvent.permissionId}`;
             if (!permissionObservedAt.has(observedKey)) permissionObservedAt.set(observedKey, Date.now());
-            if (transport.protocol === "v2" || beforeV2Dispatch) {
-              pendingPermissionEvents.set(`${streamEvent.sessionId}\u0000${streamEvent.permissionId}`, {
-                event: streamEvent,
-                order: eventOrder,
-              });
-            } else {
-              await replyToPermission(streamEvent);
-            }
+            pendingPermissionEvents.set(observedKey, {
+              event: streamEvent,
+              order: eventOrder,
+            });
           }
         }
         if (
@@ -1810,13 +1558,8 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         await reconcilePendingPermissionEvents();
         wakeLifecycleWaiters();
       };
-      let bootstrapLifecycleRecorded = false;
       const activateV2SubscriptionObserver = async () => {
-        if (transport.protocol !== "v2") return;
-        if (
-          !bootstrapLifecycleRecorded &&
-          bootstrapHistory?.coverageComplete === true
-        ) {
+        if (bootstrapHistory.coverageComplete === true) {
           const historicalLifecycle = [...bootstrapHistory.events].sort(
             (left, right) =>
               (left.cursor ?? -Infinity) - (right.cursor ?? -Infinity),
@@ -1833,7 +1576,6 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
               recordLifecycleEvent(envelope.event, envelope.cursor);
             }
           }
-          bootstrapLifecycleRecorded = true;
           checkLifecycle();
         }
         preflightLifecycleActive = true;
@@ -1889,14 +1631,10 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       };
       const syncV2LifecycleLog = async (after: number, purpose: string) => {
         const log = await readCertifiedV2Log(after, purpose);
-        if (
-          !preflightCoverageGap &&
-          lastCursor !== undefined &&
-          lastCursor >= log.cursor!
-        ) {
+        if (!preflightCoverageGap && lastCursor >= log.cursor!) {
           preflightCursor = Math.max(preflightCursor ?? -Infinity, lastCursor);
         }
-        if ((lastCursor ?? -Infinity) < log.cursor!) {
+        if (lastCursor < log.cursor!) {
           try {
             await waitForV2StreamCoverage(log.cursor!, purpose);
           } catch (error) {
@@ -1912,7 +1650,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
                 preflightCursor ?? -Infinity,
                 log.cursor,
               );
-              lastCursor = Math.max(lastCursor ?? -Infinity, log.cursor);
+              lastCursor = Math.max(lastCursor, log.cursor);
             }
           }
         }
@@ -1968,19 +1706,12 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
           if (!hasUnresolvedOwnedShellNotification()) return undefined;
 
           if (v2StreamEnded) {
-            const cursor = lastCursor;
-            if (cursor === undefined) {
-              throw new Error(
-                "OpenCode v2 history is unavailable; an owned shell continuation cannot be attributed without a durable event cursor",
-              );
-            }
             await syncV2LifecycleLog(
-              cursor,
+              lastCursor,
               "while following an owned shell completion",
             );
-            if (transport.getPendingPermissions)
-              for (const envelope of await transport.getPendingPermissions(sessionId, directory, operationSignal))
-                await observeEnvelope(envelope);
+            for (const envelope of await transport.getPendingPermissions(sessionId, directory, operationSignal))
+              await observeEnvelope(envelope);
             if (
               !lifecycle.failure &&
               !findOwnedExecutionAfter(order) &&
@@ -2025,96 +1756,65 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         }
       };
 
-      if (transport.protocol === "v2") {
-        await activateV2SubscriptionObserver();
-        await syncV2LifecycleLog(
-          lastCursor ?? safeBaselineCursor!,
-          "while capturing the post-idle message baseline",
-        );
-        if (preflightCoverageGap) {
-          throw new Error(
-            "OpenCode v2 event history has an unaccounted durable sequence gap; the response cannot be attributed safely.",
-          );
-        }
-        checkLifecycle();
-        if (lifecycle.failure) throw new Error(lifecycle.failure);
-        if (hasUnsafeCompetingInbox(safeBaselineCursor)) {
-          throw new Error(
-            "Another OpenCode inbox remains uncompleted after the prior turn; refusing to dispatch into a session with competing work.",
-          );
-        }
-      }
-      if (transport.protocol === "v1") {
-        liveSubscriptionObserver = observeEnvelope;
-        streamDrain = this.consumeTransportEvents(
-          subscription,
-          (envelope) => observeSubscriptionEnvelope(envelope),
-          streamSignal,
-          transport.protocol,
-          sessionId,
+      await activateV2SubscriptionObserver();
+      await syncV2LifecycleLog(
+        lastCursor,
+        "while capturing the post-idle message baseline",
+      );
+      if (preflightCoverageGap) {
+        throw new Error(
+          "OpenCode v2 event history has an unaccounted durable sequence gap; the response cannot be attributed safely.",
         );
       }
-
+      checkLifecycle();
+      if (lifecycle.failure) throw new Error(lifecycle.failure);
+      if (hasUnsafeCompetingInbox()) {
+        throw new Error(
+          "Another OpenCode inbox remains uncompleted after the prior turn; refusing to dispatch into a session with competing work.",
+        );
+      }
       const reconcileAcceptedPromptAfterSnapshot = async () => {
-        if (transport.protocol !== "v2" || !lifecycle.receiptID) return;
         if (lifecycle.failure) throw new Error(lifecycle.failure);
-        const cursor = lastCursor;
-        if (cursor === undefined) {
-          throw new Error(
-            "OpenCode v2 history is unavailable; the accepted prompt snapshot cannot be attributed without a durable event cursor",
-          );
-        }
-
         await syncV2LifecycleLog(
-          cursor,
+          lastCursor,
           "while certifying the accepted prompt snapshot",
         );
         if (lifecycle.failure) throw new Error(lifecycle.failure);
       };
 
-      if (promptOptions.permission && transport.protocol === "v2") {
+      if (promptOptions.permission) {
         operation = "applying OpenCode session permissions";
         try {
           await transport.updateSession(
             sessionId,
-            directory,
             { permission: promptOptions.permission },
             operationSignal,
           );
         } catch (error) {
           if (isAbortError(error) || operationSignal?.aborted) throw error;
           throw new Error(
-            `Failed to apply OpenCode session permissions: ${getErrorMessage(error)}. ` +
-              "Session permission updates require a current OpenCode server; upgrade OpenCode, then restart LoopTroop (`looptroop restart`) or the OpenCode server it uses.",
+            `Failed to apply OpenCode session permissions: ${getErrorMessage(error)}`,
             { cause: error },
           );
         }
       }
-      if (transport.protocol === "v2") {
-        operation = "checking session history before sending the prompt";
-        if (lastCursor === undefined) {
-          throw new Error(
-            "OpenCode v2 history is unavailable; refusing to dispatch without a durable event cursor",
-          );
-        }
-        await syncV2LifecycleLog(lastCursor, "before dispatch");
-        if (preflightCoverageGap) {
-          throw new Error(
-            "OpenCode v2 event history has an unaccounted durable sequence gap; the response cannot be attributed safely.",
-          );
-        }
-        if (hasUnsafeCompetingInbox(safeBaselineCursor)) {
-          throw new Error(
-            "Another prompt entered the OpenCode session before dispatch; the response cannot be attributed safely.",
-          );
-        }
+      operation = "checking session history before sending the prompt";
+      await syncV2LifecycleLog(lastCursor, "before dispatch");
+      if (preflightCoverageGap) {
+        throw new Error(
+          "OpenCode v2 event history has an unaccounted durable sequence gap; the response cannot be attributed safely.",
+        );
+      }
+      if (hasUnsafeCompetingInbox()) {
+        throw new Error(
+          "Another prompt entered the OpenCode session before dispatch; the response cannot be attributed safely.",
+        );
       }
       if (permissionReplyFailure) throw permissionReplyFailure;
       if (lifecycle.failure) throw new Error(lifecycle.failure);
 
       const dispatchRequest: OpenCodePromptRequest = {
         sessionId,
-        directory,
         parts,
         ...(model ? { model } : {}),
         ...(promptOptions.agent ? { agent: promptOptions.agent } : {}),
@@ -2123,104 +1823,57 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         ...(typeof promptOptions.noReply === "boolean"
           ? { noReply: promptOptions.noReply }
           : {}),
-        ...("tools" in promptOptions && promptOptions.tools
-          ? { tools: promptOptions.tools as Record<string, boolean> }
-          : {}),
       };
       attempt.dispatchStarted = true;
-      if (transport.protocol === "v2") v2DispatchStarted = true;
-      operation = transport.protocol === "v1"
-        ? "sending the prompt or waiting for its response"
-        : "sending the prompt and confirming its receipt";
+      operation = "sending the prompt and confirming its receipt";
       serverOperation = false;
-      const dispatchPromise = transport.dispatchPrompt(
+      // The transport marks a failed prompt POST as receipt-unknown. Let its
+      // bounded, signal-aware request settle so that ambiguity cannot be
+      // mistaken for a definite cancellation and retried blindly.
+      const { inboxID } = await transport.dispatchPrompt(
         dispatchRequest,
         dispatchSignal,
       );
-      let dispatched: PromptDispatch | undefined;
-      let responseText = "";
-      let acceptedResponseTerminalOrder: number | undefined;
-      if (transport.protocol === "v1") {
-        const firstResult = await Promise.race([
-          this.raceWithSignal(dispatchPromise, dispatchSignal).then(
-            (value) => ({ kind: "dispatched" as const, value }),
-          ),
-          streamDoneResponse.then((value) => ({
-            kind: "stream" as const,
-            value,
-          })),
-        ]);
-        if (firstResult.kind === "stream" && firstResult.value) {
-          responseText = firstResult.value;
-          dispatchAbortController.abort();
-          void dispatchPromise.catch(() => undefined);
-        } else if (firstResult.kind === "dispatched") {
-          dispatched = firstResult.value;
-        } else {
-          dispatched = await this.raceWithSignal(
-            dispatchPromise,
-            dispatchSignal,
-          );
-        }
-      } else {
-        // The v2 transport marks a failed prompt POST as receipt-unknown. Let
-        // its bounded, signal-aware request settle so that ambiguity cannot be
-        // mistaken for a definite cancellation and retried blindly.
-        dispatched = await dispatchPromise;
-      }
       if (permissionReplyPending) await permissionReplyPending;
       if (permissionReplyFailure) throw permissionReplyFailure;
-      if (transport.protocol === "v1") {
-        await this.waitForStreamDrain(streamDrain);
-        streamDrainWaited = true;
-        if (permissionReplyFailure) throw permissionReplyFailure;
+      if (promptOptions.noReply === true) return "";
+      operation = "waiting for the accepted prompt to finish";
+      lifecycle.receiptID = inboxID;
+      checkLifecycle();
+      await reconcilePendingPermissionEvents();
+      const terminal = await this.waitForAcceptedPrompt(
+        transport,
+        sessionId,
+        lifecycleResult,
+        streamDrain,
+        observeEnvelope,
+        () => lastCursor,
+        directory,
+        operationSignal,
+      );
+      throwForExecutionFailure(terminal);
+      operation = "collecting the completed response";
+      const acceptedTerminalOrder =
+        lifecycle.inboxes.get(inboxID)?.completedOrder;
+      if (acceptedTerminalOrder === undefined) {
+        throw new Error(
+          "OpenCode v2 completed the accepted prompt without a certified terminal cursor",
+        );
       }
-      if (dispatched?.kind === "accepted") {
-        if (promptOptions.noReply === true) return "";
-        operation = "waiting for the accepted prompt to finish";
-        lifecycle.receiptID = dispatched.receipt.inboxID;
-        checkLifecycle();
-        await reconcilePendingPermissionEvents();
-        const terminal = await this.waitForAcceptedPrompt(
-          transport,
-          sessionId,
-          dispatched,
-          lifecycleResult,
-          streamDrain!,
-          observeEnvelope,
-          () => lastCursor,
-          directory,
-          operationSignal,
-        );
-        throwForExecutionFailure(terminal);
-        operation = "collecting the completed response";
-        const acceptedInbox = lifecycle.inboxes.get(
-          dispatched.receipt.inboxID,
-        );
-        const acceptedTerminalOrder = acceptedInbox?.completedOrder;
-        if (acceptedTerminalOrder === undefined) {
-          throw new Error(
-            "OpenCode v2 completed the accepted prompt without a certified terminal cursor",
-          );
-        }
-        let terminalOrder: number = acceptedTerminalOrder;
+      let terminalOrder: number = acceptedTerminalOrder;
+      const readSettledResponse = async (attempts: number): Promise<string> => {
         while (true) {
           const snapshot = await this.readAssistantSnapshotWithRetry(
-            sessionId,
-            undefined,
-            4,
-            75,
-            operationSignal,
-            snapshotBaselineIds,
-            directory,
             transport,
+            sessionId,
+            baselineMessageIds,
+            attempts,
+            operationSignal,
           );
           // Reconcile durable events after the snapshot too: a dropped SSE stream
           // can hide another inbox while the newest assistant message changes.
           await reconcileAcceptedPromptAfterSnapshot();
-          const ownedContinuation = transport.protocol === "v2"
-            ? await waitForOwnedContinuationAfter(terminalOrder)
-            : undefined;
+          const ownedContinuation = await waitForOwnedContinuationAfter(terminalOrder);
           if (ownedContinuation) {
             throwForExecutionFailure(ownedContinuation.terminal);
             terminalOrder = ownedContinuation.order;
@@ -2242,47 +1895,10 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
             error.name = "OpenCodeSessionError";
             throw error;
           }
-          responseText = snapshot.responseText;
-          acceptedResponseTerminalOrder = terminalOrder;
-          break;
+          return snapshot.responseText;
         }
-      } else if (dispatched) {
-        operation = "collecting the completed response";
-        const completedMessage = dispatched.message;
-        if (
-          !completedMessage.id ||
-          !baselineMessageIds.has(completedMessage.id)
-        ) {
-          responseText = completedMessage.content?.trim() ?? "";
-        }
-        if (!responseText) {
-          if (snapshotBaselineIds) {
-            try {
-              const snapshot = await this.readAssistantSnapshotWithRetry(
-                sessionId,
-                completedMessage.id || undefined,
-                4,
-                75,
-                operationSignal,
-                snapshotBaselineIds,
-                directory,
-                transport,
-              );
-              responseText = snapshot.responseText;
-            } catch (error) {
-              if (isAbortError(error)) throw error;
-              warnIfVerbose(
-                "[adapter] Snapshot read failed after prompt, falling back to streamed text",
-                error,
-              );
-              responseText = buildStreamedTextResponse();
-            }
-          } else {
-            responseText = buildStreamedTextResponse();
-          }
-        }
-        if (!responseText) responseText = buildStreamedTextResponse();
-      }
+      };
+      let responseText = await readSettledResponse(4);
 
       if (!responseText && latestSessionErrorEvent) {
         const summary = summarizeModelErrorForLog(
@@ -2298,100 +1914,9 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         error.name = "OpenCodeSessionError";
         throw error;
       }
-      if (responseText && looksLikePromptEcho(responseText)) {
-        if (transport.protocol === "v1" && !snapshotBaselineIds) {
-          const streamedResponse = buildStreamedTextResponse();
-          responseText =
-            streamedResponse && !looksLikePromptEcho(streamedResponse)
-              ? streamedResponse
-              : "";
-        } else if (transport.protocol === "v1" && !streamDoneObserved) {
-          const streamClose = await this.raceWithSignal(
-            Promise.race([
-              streamDoneResponse.then((value) => ({
-                kind: "done" as const,
-                value,
-              })),
-              streamDrain!.then(() => ({ kind: "closed" as const })),
-            ]),
-            operationSignal,
-          );
-          const terminalText =
-            streamClose.kind === "done"
-              ? streamClose.value
-              : streamDoneObserved
-                ? await this.raceWithSignal(streamDoneResponse, operationSignal)
-                : await this.readAssistantSnapshotWithRetry(
-                    sessionId,
-                    undefined,
-                    2,
-                    75,
-                    operationSignal,
-                    snapshotBaselineIds,
-                    directory,
-                    transport,
-                  )
-                    .then(
-                      (snapshot) =>
-                        snapshot.responseText ||
-                        buildStreamedTextResponse() ||
-                        null,
-                    )
-                    .catch((error) => {
-                      if (operationSignal?.aborted || isAbortError(error))
-                        throw error;
-                      warnIfVerbose(
-                        "[adapter] Snapshot retry failed during v1 echo recovery, falling back to streamed text",
-                        error,
-                      );
-                      return buildStreamedTextResponse() || null;
-                    });
-          if (terminalText) responseText = terminalText;
-        } else {
-          while (true) {
-            const snapshot = await this.readAssistantSnapshotWithRetry(
-              sessionId,
-              undefined,
-              2,
-              75,
-              operationSignal,
-              snapshotBaselineIds,
-              directory,
-              transport,
-            );
-            await reconcileAcceptedPromptAfterSnapshot();
-            const ownedContinuation = transport.protocol === "v2" &&
-              acceptedResponseTerminalOrder !== undefined
-              ? await waitForOwnedContinuationAfter(
-                  acceptedResponseTerminalOrder,
-                )
-              : undefined;
-            if (ownedContinuation) {
-              throwForExecutionFailure(ownedContinuation.terminal);
-              acceptedResponseTerminalOrder = ownedContinuation.order;
-              continue;
-            }
-            if (snapshot.responseMeta.latestAssistantWasStale) {
-              throw new Error(
-                "OpenCode completed the accepted prompt but the newest assistant snapshot is stale",
-              );
-            }
-            if (snapshot.responseMeta.latestAssistantHasError) {
-              const error = new Error(
-                snapshot.responseMeta.latestAssistantError ??
-                  "OpenCode assistant response failed",
-              );
-              Object.assign(error, {
-                details: snapshot.responseMeta.latestAssistantErrorInfo,
-              });
-              error.name = "OpenCodeSessionError";
-              throw error;
-            }
-            if (snapshot.responseText) responseText = snapshot.responseText;
-            break;
-          }
-        }
-      }
+      // An echoed prompt usually means the reply had not reached the message list yet.
+      if (responseText && looksLikePromptEcho(responseText))
+        responseText = (await readSettledResponse(2)) || responseText;
       if (!responseText)
         warnIfVerbose(
           `[adapter] promptSession: OpenCode returned empty response for session=${sessionId}`,
@@ -2467,8 +1992,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       streamAbortController?.abort();
       if (permissionReplyFailure && permissionReplyPending)
         await permissionReplyPending.catch(() => undefined);
-      if (streamDrain !== undefined && !streamDrainWaited)
-        await this.waitForStreamDrain(streamDrain);
+      await this.waitForStreamDrain(streamDrain);
       this.activePromptSessions.delete(sessionId);
       endPromptActivity?.();
     }
@@ -2481,12 +2005,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
   async listAllSessionIds(
     signal?: AbortSignal,
   ): Promise<ReadonlySet<string> | null> {
-    const transport = await this.getTransport(signal);
-    // v1 lists only the server's own project and does not page, so it cannot
-    // say which sessions are gone.
-    return transport.listAllSessionIds
-      ? await transport.listAllSessionIds(signal)
-      : null;
+    return await (await this.getTransport(signal)).listAllSessionIds(signal);
   }
 
   async getSession(
@@ -2513,9 +2032,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     } catch (err) {
       if (isAbortError(err)) throw err;
       // A textual "404" or "session not found" is not enough to prove that
-      // the remote session is gone. SDK transport errors often preserve the
-      // server's message while losing its HTTP status; only the exact status
-      // is safe to treat as an already-stopped session.
+      // the remote session is gone; only the exact HTTP status is.
       if (this.isConfirmedSessionNotFoundError(err)) return null;
       throw err;
     }
@@ -2525,28 +2042,20 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     sessionId: string,
     signal?: AbortSignal,
   ): Promise<Message[]> {
-    const transport = await this.getTransport(signal);
-    const directory = await this.resolveSessionDirectory(
-      sessionId,
-      signal,
-      transport,
-    );
     return await this.getSessionMessagesWithTransport(
       sessionId,
-      directory,
       signal,
-      transport,
+      await this.getTransport(signal),
     );
   }
 
   private async getSessionMessagesWithTransport(
     sessionId: string,
-    directory: string | undefined,
     signal: AbortSignal | undefined,
     transport: OpenCodeTransport,
   ): Promise<Message[]> {
     try {
-      return await transport.getSessionMessages(sessionId, directory, signal);
+      return await transport.getSessionMessages(sessionId, signal);
     } catch (err) {
       // `[]` has to mean "the list succeeded and was empty". Swallowing a
       // cancellation or a 5xx here made a failed read look like a completed
@@ -2567,20 +2076,13 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     sessionId?: string,
   ): Promise<OpenCodeQuestionRequest[]> {
     const transport = await this.getTransport(signal);
-    const directory = sessionId
-      ? await this.requireSessionDirectory(sessionId, signal, transport)
-      : projectPath;
     const requests = await transport.listPendingQuestions(
       projectPath,
       sessionId,
-      directory,
       signal,
     );
-    for (const request of requests) {
+    for (const request of requests)
       this.questionSessions.set(request.id, request.sessionID);
-      if (sessionId && directory)
-        this.questionDirectories.set(request.id, directory);
-    }
     return requests;
   }
 
@@ -2591,26 +2093,14 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     signal?: AbortSignal,
     sessionId?: string,
   ): Promise<void> {
-    const transport = await this.getTransport(signal);
-    const directory = await this.resolveQuestionDirectory(
-      requestId,
-      sessionId,
-      signal,
-      transport,
-    );
-    const ownerSessionId = sessionId ?? this.questionSessions.get(requestId);
-    if (!ownerSessionId)
-      throw new Error(
-        `OpenCode question ${requestId} has no trusted session owner`,
-      );
-    await transport.replyQuestion(
+    const ownerSessionId = this.requireQuestionOwner(requestId, sessionId);
+    await (await this.getTransport(signal)).replyQuestion(
       ownerSessionId,
       requestId,
       answers,
-      directory,
       signal,
     );
-    this.forgetQuestion(requestId);
+    this.questionSessions.delete(requestId);
   }
 
   async rejectQuestion(
@@ -2619,25 +2109,13 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     signal?: AbortSignal,
     sessionId?: string,
   ): Promise<void> {
-    const transport = await this.getTransport(signal);
-    const directory = await this.resolveQuestionDirectory(
-      requestId,
-      sessionId,
-      signal,
-      transport,
-    );
-    const ownerSessionId = sessionId ?? this.questionSessions.get(requestId);
-    if (!ownerSessionId)
-      throw new Error(
-        `OpenCode question ${requestId} has no trusted session owner`,
-      );
-    await transport.rejectQuestion(
+    const ownerSessionId = this.requireQuestionOwner(requestId, sessionId);
+    await (await this.getTransport(signal)).rejectQuestion(
       ownerSessionId,
       requestId,
-      directory,
       signal,
     );
-    this.forgetQuestion(requestId);
+    this.questionSessions.delete(requestId);
   }
 
   async abortSession(
@@ -2646,27 +2124,30 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
   ): Promise<boolean> {
     try {
       const transport = await this.getTransport();
-      // A session may have been removed by OpenCode between the prompt and
-      // cleanup. A confirmed 404 is already the desired terminal state; an
-      // unavailable lookup, an untrusted directory, or any other failure is
-      // not evidence that the remote session stopped.
-      let directory = this.sessionDirectories.get(sessionId);
-      if (!directory) {
-        const session = await this.getSessionWithTransport(
-          sessionId,
-          undefined,
-          transport,
-        );
-        if (!session) {
-          this.forgetSessionDirectory(sessionId);
-          return true;
+      // A confirmed 404 is already the desired terminal state; any other
+      // failure is not evidence that the remote session stopped.
+      let stopped: boolean;
+      if (options?.retire) {
+        // Retirement also stops child sessions and task commands, so it starts
+        // from the session's trusted worktree.
+        let directory = this.sessionDirectories.get(sessionId);
+        if (!directory) {
+          const session = await this.getSessionWithTransport(
+            sessionId,
+            undefined,
+            transport,
+          );
+          if (!session) {
+            this.forgetSessionDirectory(sessionId);
+            return true;
+          }
+          directory = session.directory;
+          if (!directory) return false;
         }
-        directory = session.directory;
-        if (!directory) return false;
+        stopped = await transport.retireSession(sessionId, directory);
+      } else {
+        stopped = await transport.interruptSession(sessionId);
       }
-      const stopped = options?.retire && transport.protocol === "v2"
-        ? await transport.retireSession?.(sessionId, directory) ?? false
-        : await transport.interruptSession(sessionId, directory);
       if (stopped) this.forgetSessionDirectory(sessionId);
       return stopped;
     } catch (error) {
@@ -2680,33 +2161,20 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
   }
 
   async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
-    const transport = await this.getTransport(signal);
-    let directory = this.sessionDirectories.get(sessionId);
-    if (!directory) {
-      const session = await this.getSessionWithTransport(sessionId, signal, transport);
-      if (!session) {
-        this.forgetSessionDirectory(sessionId);
-        return;
-      }
-      directory = session.directory;
-      if (!directory)
-        throw new Error(`OpenCode session ${sessionId} has no trusted worktree directory`);
-    }
-    await transport.deleteSession(sessionId, directory, signal);
+    await (await this.getTransport(signal)).deleteSession(sessionId, signal);
     this.forgetSessionDirectory(sessionId);
   }
 
   forgetSessionDirectory(sessionId: string): void {
     this.sessionDirectories.delete(sessionId);
     for (const [requestId, ownerSessionId] of this.questionSessions) {
-      if (ownerSessionId === sessionId) this.forgetQuestion(requestId);
+      if (ownerSessionId === sessionId) this.questionSessions.delete(requestId);
     }
   }
 
   async *subscribeToEvents(
     sessionId: string,
     signal?: AbortSignal,
-    stepFinishSafetyMs?: number,
   ): AsyncGenerator<StreamEvent> {
     const transport = await this.getTransport(signal);
     const directory = await this.resolveSessionDirectory(
@@ -2718,7 +2186,6 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       sessionId,
       directory,
       signal,
-      stepFinishSafetyMs,
     );
     for await (const envelope of subscription.events) {
       if (!envelope.event) continue;
@@ -2909,7 +2376,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
   }
 
   async checkHealth(signal?: AbortSignal): Promise<HealthStatus> {
-    const timeoutSignal = AbortSignal.timeout(SDK_OPERATION_TIMEOUT_MS);
+    const timeoutSignal = AbortSignal.timeout(OPENCODE_OPERATION_TIMEOUT_MS);
     const operationSignal = signal
       ? AbortSignal.any([signal, timeoutSignal])
       : timeoutSignal;
@@ -3003,14 +2470,11 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
   }
 
   private async readAssistantSnapshotWithRetry(
+    transport: OpenCodeTransport,
     sessionId: string,
-    preferredMessageId?: string,
-    maxAttempts = 4,
-    delayMs = 75,
+    baselineMessageIds: ReadonlySet<string>,
+    maxAttempts: number,
     signal?: AbortSignal,
-    baselineMessageIds?: ReadonlySet<string>,
-    directory?: string,
-    transport?: OpenCodeTransport,
   ): Promise<ReturnType<typeof analyzeAssistantMessages>> {
     // A read that fails is retried like an empty one, but if every attempt
     // fails the failure is surfaced rather than reported as a completed turn
@@ -3024,31 +2488,24 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       }
       let messages: Message[];
       try {
-        messages = transport
-          ? await this.getSessionMessagesWithTransport(
-              sessionId,
-              directory,
-              signal,
-              transport,
-            )
-          : await this.getSessionMessages(sessionId, signal);
+        messages = await this.getSessionMessagesWithTransport(
+          sessionId,
+          signal,
+          transport,
+        );
         lastReadError = null;
       } catch (err) {
         if (isAbortError(err)) throw err;
         lastReadError = err;
         if (attempt >= maxAttempts) break;
-        await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+        await new Promise<void>((resolve) => setTimeout(resolve, 75));
         continue;
       }
-      const relevantMessages = baselineMessageIds
-        ? messages.filter(
-            (message) =>
-              Boolean(message.id) && !baselineMessageIds.has(message.id),
-          )
-        : messages;
       const analysis = analyzeAssistantMessages(
-        relevantMessages,
-        preferredMessageId,
+        messages.filter(
+          (message) =>
+            Boolean(message.id) && !baselineMessageIds.has(message.id),
+        ),
       );
       if (
         analysis.responseText ||
@@ -3058,7 +2515,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         return analysis;
       }
       if (attempt >= maxAttempts) break;
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      await new Promise<void>((resolve) => setTimeout(resolve, 75));
     }
     if (lastReadError) throw lastReadError;
 
@@ -3075,8 +2532,8 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
 
   private async resolveSessionDirectory(
     sessionId: string,
-    signal?: AbortSignal,
-    transport?: OpenCodeTransport,
+    signal: AbortSignal | undefined,
+    transport: OpenCodeTransport,
   ): Promise<string | undefined> {
     if (signal?.aborted) {
       throw signal.reason instanceof Error
@@ -3087,9 +2544,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     if (cached) return cached;
 
     try {
-      const session = transport
-        ? await this.getSessionWithTransport(sessionId, signal, transport)
-        : await this.getSession(sessionId, signal);
+      const session = await this.getSessionWithTransport(sessionId, signal, transport);
       return session?.directory;
     } catch (error) {
       if (signal?.aborted || isAbortError(error)) throw error;
@@ -3097,73 +2552,14 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     }
   }
 
-  private async requireSessionDirectory(
-    sessionId: string,
-    signal?: AbortSignal,
-    transport?: OpenCodeTransport,
-  ): Promise<string> {
-    const directory = await this.resolveSessionDirectory(
-      sessionId,
-      signal,
-      transport,
-    );
-    if (!directory)
-      throw new Error(
-        `OpenCode session ${sessionId} has no trusted worktree directory`,
-      );
-    return directory;
-  }
-
-  private rememberQuestion(
-    requestId: string,
-    sessionId: string,
-    directory?: string,
-  ): void {
-    this.questionSessions.set(requestId, sessionId);
-    const trustedDirectory =
-      directory ?? this.sessionDirectories.get(sessionId);
-    if (trustedDirectory)
-      this.questionDirectories.set(requestId, trustedDirectory);
-  }
-
-  private forgetQuestion(requestId: string): void {
-    this.questionSessions.delete(requestId);
-    this.questionDirectories.delete(requestId);
-  }
-
-  private async resolveQuestionDirectory(
+  private requireQuestionOwner(
     requestId: string,
     sessionId: string | undefined,
-    signal?: AbortSignal,
-    transport?: OpenCodeTransport,
-  ): Promise<string> {
-    if (sessionId) {
-      const directory = await this.requireSessionDirectory(
-        sessionId,
-        signal,
-        transport,
-      );
-      this.rememberQuestion(requestId, sessionId, directory);
-      return directory;
-    }
-
-    const cachedDirectory = this.questionDirectories.get(requestId);
-    if (cachedDirectory) return cachedDirectory;
-
-    const ownerSessionId = this.questionSessions.get(requestId);
-    if (ownerSessionId) {
-      const directory = await this.requireSessionDirectory(
-        ownerSessionId,
-        signal,
-        transport,
-      );
-      this.questionDirectories.set(requestId, directory);
-      return directory;
-    }
-
-    throw new Error(
-      `OpenCode question ${requestId} has no trusted session directory`,
-    );
+  ): string {
+    const owner = sessionId ?? this.questionSessions.get(requestId);
+    if (!owner)
+      throw new Error(`OpenCode question ${requestId} has no trusted session owner`);
+    return owner;
   }
 
   private isTransportLifecycleEvent(
@@ -3185,32 +2581,15 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       envelope: OpenCodeTransportEventEnvelope,
     ) => void | Promise<void>,
     signal: AbortSignal,
-    protocol: "v1" | "v2",
-    sessionId: string,
   ): Promise<{ ended: boolean; error?: unknown }> {
     try {
       for await (const envelope of subscription.events) {
         if (signal.aborted) return { ended: true };
         await onEnvelope(envelope);
-        if (protocol === "v1" && envelope.event?.type === "done") break;
       }
       return { ended: true };
     } catch (error) {
       if (signal.aborted || isAbortError(error)) return { ended: true };
-      if (protocol === "v1") {
-        try {
-          await onEnvelope({
-            event: {
-              type: "session_error",
-              sessionId,
-              error: getErrorMessage(error),
-              details: error,
-            },
-          });
-        } catch {
-          // Keep the original stream failure as the drain result.
-        }
-      }
       return { ended: true, error };
     }
   }
@@ -3218,13 +2597,12 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
   private async waitForAcceptedPrompt(
     transport: OpenCodeTransport,
     sessionId: string,
-    _dispatch: Extract<PromptDispatch, { kind: "accepted" }>,
     lifecycleResult: Promise<AcceptedPromptLifecycleResult>,
     streamDrain: Promise<{ ended: boolean; error?: unknown }>,
     observeEnvelope: (
       envelope: OpenCodeTransportEventEnvelope,
     ) => void | Promise<void>,
-    getCursor: () => number | undefined,
+    getCursor: () => number,
     directory?: string,
     signal?: AbortSignal,
   ): Promise<AcceptedPromptTerminal> {
@@ -3246,18 +2624,7 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
         first.result.error,
       );
     }
-    if (transport.protocol !== "v2") {
-      throw new Error(
-        "OpenCode event stream ended before the accepted prompt completed",
-      );
-    }
-
     let cursor = getCursor();
-    if (cursor === undefined) {
-      throw new Error(
-        "OpenCode v2 history is unavailable; the accepted prompt cannot be attributed without a durable cursor for recovery",
-      );
-    }
     while (true) {
       if (signal?.aborted) {
         throw signal.reason instanceof Error
@@ -3295,14 +2662,12 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
       }
       if (typeof log.cursor === "number" && log.cursor > cursor)
         cursor = log.cursor;
-      if (transport.getPendingPermissions) {
-        for (const envelope of await transport.getPendingPermissions(
-          sessionId,
-          directory,
-          signal,
-        ))
-          await observeEnvelope(envelope);
-      }
+      for (const envelope of await transport.getPendingPermissions(
+        sessionId,
+        directory,
+        signal,
+      ))
+        await observeEnvelope(envelope);
 
       const outcome = await Promise.race([
         lifecycleResult,
@@ -3376,26 +2741,14 @@ export class OpenCodeSDKAdapter implements OpenCodeAdapter {
     const record = this.getRecord(error);
     // An unreadable error response cannot prove that the remote session is gone.
     if (record?.name === "V2OpenCodeHttpError" && record.body === undefined && Object.hasOwn(record, "cause")) return false;
-    const response = this.getRecord(record?.response);
-    const status = this.readHttpStatus(response) ?? this.readHttpStatus(record);
-    return status === 404;
+    return record?.status === 404;
   }
 
   private isConfirmedPermissionNotFoundError(error: unknown): boolean {
     const record = this.getRecord(error);
-    const response = this.getRecord(record?.response);
-    const body = this.getRecord(record?.body) ?? this.getRecord(response?.body);
-    const status = this.readHttpStatus(response) ?? this.readHttpStatus(record);
-    return status === 404 && (body?._tag === "PermissionNotFoundError"
+    const body = this.getRecord(record?.body);
+    return record?.status === 404 && (body?._tag === "PermissionNotFoundError"
       || /permission request not found/i.test(typeof record?.message === "string" ? record.message : ""));
-  }
-
-  private readHttpStatus(
-    value: Record<string, unknown> | null | undefined,
-  ): number | undefined {
-    if (typeof value?.status === "number") return value.status;
-    if (typeof value?.statusCode === "number") return value.statusCode;
-    return undefined;
   }
 
   private getRecord(value: unknown): Record<string, unknown> | null {

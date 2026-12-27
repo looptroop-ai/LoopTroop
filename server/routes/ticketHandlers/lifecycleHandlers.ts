@@ -30,14 +30,11 @@ import { readTicketMetaForMutation, TicketMetadataFormatError } from '../../tick
 import { withCommandLoggingAsync } from '../../log/commandLogger'
 import { validateModelSelection } from '../../opencode/modelValidation'
 import {
-  needsOpenRouterRoutingConfig,
   openRouterRoutingModelsWouldChangeConfig,
   registerOpenRouterRoutingModels,
 } from '../../opencode/openRouterRoutingConfig'
 import { withProviderCatalogReload } from '../../opencode/providerCatalog'
 import { ProviderCatalogBusyError } from '../../opencode/providerCatalogReload'
-import { getOpenCodeConnection } from '../../opencode/connection'
-import { getOpenCodeBaseUrl } from '../../opencode/runtimeConfig'
 import {
   replaceActivePhaseAttempts,
   buildTicketRef,
@@ -176,18 +173,14 @@ export async function handleStartTicket(c: Context) {
   }
 
   try {
-    if (needsOpenRouterRoutingConfig(modelSelection.councilMembers)) {
-      const connection = await getOpenCodeConnection(getOpenCodeBaseUrl())
-      if (openRouterRoutingModelsWouldChangeConfig(modelSelection.councilMembers, connection.protocol)) {
-        const registered = await withProviderCatalogReload(async (connection, refresh) => {
-          if (!openRouterRoutingModelsWouldChangeConfig(modelSelection.councilMembers, connection.protocol)) return false
-          if (!registerOpenRouterRoutingModels(modelSelection.councilMembers, connection.protocol)) return false
-          await refresh()
-          return true
-        })
-        if (registered) {
-          emitRoutePhaseLog(ticketId, startPhase, 'info', 'Registered selected OpenRouter routing variants with OpenCode.')
-        }
+    if (openRouterRoutingModelsWouldChangeConfig(modelSelection.councilMembers)) {
+      const registered = await withProviderCatalogReload(async (refresh) => {
+        if (!registerOpenRouterRoutingModels(modelSelection.councilMembers)) return false
+        await refresh()
+        return true
+      })
+      if (registered) {
+        emitRoutePhaseLog(ticketId, startPhase, 'info', 'Registered selected OpenRouter routing variants with OpenCode.')
       }
     }
   } catch (err) {

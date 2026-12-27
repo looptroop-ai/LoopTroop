@@ -51,7 +51,6 @@ describe('doctor command', () => {
     process.env.LOOPTROOP_OPENCODE_MODE = 'mock'
     writeFileSync(join(dir, 'tool-versions.json'), JSON.stringify({
       lastAttemptAt: new Date().toISOString(),
-      opencodeSource: null,
       // The line the cached `node` answer is for: another one is looked up again.
       nodeLine: Number(process.versions.node.split('.')[0]),
       versions: { node: '24.0.0', npm: '11.0.0', gh: '2.75.0', git: '2.50.0' },
@@ -70,14 +69,13 @@ describe('doctor command', () => {
   /**
    * An `opencode` the resolver will run, in `dir`. Without it a case that needs
    * a launchable CLI passes only on a machine that has OpenCode installed —
-   * this one does, CI runners do not. 9.9.9 maps to no package source, so the
-   * cached latest-version answer stays valid and nothing is fetched.
+   * this one does, CI runners do not.
    */
-  function fakeOpenCode(dir: string): void {
+  function fakeOpenCode(dir: string, version = '2.6.7'): void {
     const opencode = join(dir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode')
     writeFileSync(opencode, process.platform === 'win32'
-      ? '@echo off\r\necho 9.9.9\r\nexit /b 0\r\n'
-      : '#!/bin/sh\necho 9.9.9\n')
+      ? `@echo off\r\necho ${version}\r\nexit /b 0\r\n`
+      : `#!/bin/sh\necho ${version}\n`)
     if (process.platform !== 'win32') chmodSync(opencode, 0o700)
   }
 
@@ -690,14 +688,14 @@ describe('doctor command', () => {
     useConfigDir()
     process.env.LOOPTROOP_OPENCODE_MODE = 'real'
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
-      JSON.stringify({ version: '2.0.15', pid: 812 }),
+      JSON.stringify({ version: '2.6.7', pid: 812 }),
       { status: 200, headers: { 'content-type': 'application/json' } },
     ))
 
     const opencode = (await runChecks()).find((check) => check.name === 'opencode')
 
     expect(opencode?.status).toBe('ok')
-    expect(opencode?.detail).toContain('(v2, 2.0.15)')
+    expect(opencode?.detail).toContain('(OpenCode 2.6.7)')
     expect(fetchMock).toHaveBeenCalledWith(expect.stringMatching(/\/api\/info$/), expect.objectContaining({ redirect: 'manual' }))
   })
 
@@ -765,7 +763,7 @@ describe('doctor command', () => {
         return new Response(JSON.stringify({ instanceId: 'actual-opencode-daemon' }), { status: 200 })
       }
       if (String(input).endsWith('/api/health/opencode')) {
-        return new Response(JSON.stringify({ status: 'ok', protocol: 'v2', version: '2.0.16' }), { status: 200 })
+        return new Response(JSON.stringify({ status: 'ok', version: '2.6.7' }), { status: 200 })
       }
       return new Response('{}', { status: 200 })
     })
@@ -858,8 +856,10 @@ describe('doctor command', () => {
     expect(cli?.status).toBe('ok')
   })
 
-  it('uses one detected OpenCode version to choose and render the matching latest package', async () => {
+  it('probes the OpenCode version once and renders it against the latest @opencode/cli', async () => {
     const configDir = useConfigDir()
+    // No cached answer, so the latest versions are looked up.
+    rmSync(join(configDir, 'tool-versions.json'))
     const binDir = mkdtempSync(join(tmpdir(), 'looptroop-doctor-bin-'))
     tempDirs.push(binDir)
     const tracePath = join(configDir, 'opencode-probe.txt')
@@ -867,7 +867,7 @@ describe('doctor command', () => {
     const script = [
       "const fs = require('node:fs')",
       "fs.appendFileSync(process.env.OPENCODE_PROBE_TRACE, process.argv.slice(2).join(' ') + '\\n')",
-      "if (process.argv[2] === '--version') { process.stdout.write('OpenCode 2.0.15\\n'); process.exit(0) }",
+      "if (process.argv[2] === '--version') { process.stdout.write('OpenCode 2.6.4\\n'); process.exit(0) }",
       'process.exit(1)',
       '',
     ].join('\n')
@@ -892,13 +892,13 @@ describe('doctor command', () => {
       const url = String(input)
       requested.push(url)
       if (url.endsWith('/api/info')) {
-        return new Response(JSON.stringify({ version: '2.0.15', pid: 4319 }), {
+        return new Response(JSON.stringify({ version: '2.6.4', pid: 4319 }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         })
       }
       const body = url.endsWith('/@opencode/cli/latest')
-        ? { version: '2.0.16' }
+        ? { version: '2.6.7' }
         : url.endsWith('/repos/cli/cli/releases/latest')
           ? { tag_name: 'v2.83.0' }
           : url.endsWith('/repos/git/git/tags?per_page=100')
@@ -915,13 +915,12 @@ describe('doctor command', () => {
     const { checks } = JSON.parse(stdout.text()) as { checks: Awaited<ReturnType<typeof runChecks>> }
     const cli = checks.find((check) => check.name === 'opencode cli')
 
-    expect(cli?.detail).toBe('2.0.15 (latest 2.0.16)')
+    expect(cli?.detail).toBe('2.6.4 (latest 2.6.7)')
     const expectedNote = `Resolved executable: ${join(binDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode')}`
     expect(process.platform === 'win32' ? cli?.note?.toLowerCase() : cli?.note)
       .toBe(process.platform === 'win32' ? expectedNote.toLowerCase() : expectedNote)
     expect(cli).not.toHaveProperty('opencodeMajor')
     expect(requested).toContain('https://registry.npmjs.org/@opencode/cli/latest')
-    expect(requested).not.toContain('https://registry.npmjs.org/opencode-ai/latest')
     expect(readFileSync(tracePath, 'utf8').trim().split('\n')).toEqual(['--version'])
   })
 
@@ -1114,13 +1113,14 @@ describe('doctor command', () => {
       }
     }
 
-    it('treats a timed-out version probe as launchable, and a missing binary as not', () => {
-      // Both report `warn`. Only one of them means the binary is not there, and
-      // keying on `status === 'ok'` made a slow probe say `opencode` cannot be
-      // launched.
+    it('treats a timed-out version probe as launchable, and a missing or too old binary as not', () => {
+      // A timeout and a missing binary both report `warn`. Only the second means
+      // the binary is not there, and keying on `status === 'ok'` made a slow
+      // probe say `opencode` cannot be started.
       expect(isOpenCodeCliLaunchable({ name: 'opencode cli', status: 'ok', detail: '1.2.3' })).toBe(true)
       expect(isOpenCodeCliLaunchable({ name: 'opencode cli', status: 'warn', detail: 'timed out' })).toBe(true)
       expect(isOpenCodeCliLaunchable({ name: 'opencode cli', status: 'warn', missing: true, detail: 'not found on PATH' })).toBe(false)
+      expect(isOpenCodeCliLaunchable({ name: 'opencode cli', status: 'fail', detail: '1.19.6' })).toBe(false)
     })
 
     it('fails when nothing is running and nothing could start one', () => {
@@ -1276,7 +1276,7 @@ describe('doctor command', () => {
       it('says where the running server went instead', () => {
         const movedTo = 'http://127.0.0.1:4098'
         const check = judgeOpenCode(
-          { kind: 'ok', protocol: 'v2', version: '2.0.22', url: movedTo },
+          { kind: 'ok', version: '2.6.7', url: movedTo },
           {
             baseUrl,
             daemon: daemonWith({
@@ -1293,7 +1293,7 @@ describe('doctor command', () => {
 
         expect(check).toMatchObject({
           status: 'ok',
-          detail: `reachable at ${movedTo} (v2, 2.0.22). ${baseUrl} could not be used when LoopTroop started: `
+          detail: `reachable at ${movedTo} (OpenCode 2.6.7). ${baseUrl} could not be used when LoopTroop started: `
             + NOT_CONFIGURED,
         })
       })
@@ -1369,10 +1369,52 @@ describe('doctor command', () => {
         detail: `${selectedPath}: exited with code 1: Error: OpenCode postinstall did not run.`,
       })
       expect(cli?.remedy).toContain('Repair this OpenCode installation')
-      expect(cli?.remedy).not.toContain('Install it from')
+      expect(cli?.remedy).not.toContain('Install OpenCode')
       const service = checks.find((check) => check.name === 'opencode')
       expect(service).toMatchObject({ status: 'fail', remedy: cli?.remedy })
-      expect(service?.detail).toContain('cannot be launched')
+      expect(service?.detail).toContain('LoopTroop cannot start `opencode`')
+    })
+
+    it.each([
+      ['1.19.6', 'Run `opencode upgrade --major`, or uninstall OpenCode 1 and run `npm install -g @opencode/cli`.'],
+      ['2.2.5', 'Older releases allow remote code execution (GHSA-6rrh-crf8-pfvx); run `opencode upgrade`.'],
+    ])('fails the OpenCode %s CLI, which LoopTroop cannot start', async (version, advice) => {
+      const root = useConfigDir()
+      fakeOpenCode(root, version)
+      vi.stubEnv('LOOPTROOP_OPENCODE_MODE', 'real')
+      vi.stubEnv('LOOPTROOP_OPENCODE_BASE_URL', 'http://127.0.0.1:1')
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }))
+
+      const checks = await runChecks()
+
+      expect(checks.find((check) => check.name === 'opencode cli')).toMatchObject({
+        status: 'fail',
+        detail: expect.stringContaining(version),
+        remedy: `LoopTroop needs OpenCode 2.2.6 or newer. ${advice}`,
+      })
+      expect(checks.find((check) => check.name === 'opencode')).toMatchObject({
+        status: 'fail',
+        detail: expect.stringContaining('LoopTroop cannot start `opencode`'),
+      })
+    })
+
+    it('only warns about an old CLI when a supported server someone else runs is reachable', async () => {
+      const root = useConfigDir()
+      fakeOpenCode(root, '1.19.6')
+      vi.stubEnv('LOOPTROOP_OPENCODE_MODE', 'real')
+      vi.stubEnv('LOOPTROOP_OPENCODE_BASE_URL', 'http://127.0.0.1:1')
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+        JSON.stringify({ version: '2.6.7', pid: 812 }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ))
+
+      const checks = await runChecks()
+
+      expect(checks.find((check) => check.name === 'opencode')).toMatchObject({ status: 'ok' })
+      expect(checks.find((check) => check.name === 'opencode cli')).toMatchObject({
+        status: 'warn',
+        remedy: expect.stringContaining('opencode upgrade --major'),
+      })
     })
 
     it('reports missing tools when no executables resolve from PATH', async () => {

@@ -28,12 +28,10 @@ const ENV_NAMES = [
   'LOOPTROOP_API_TOKEN',
   'LOOPTROOP_DEV_EVENT_TOKEN',
   'LOOPTROOP_OPENCODE_BASE_URL',
+  'LOOPTROOP_OPENCODE_LOGS',
   'LOOPTROOP_OPENCODE_MODE',
-  'LOOPTROOP_OPENCODE_PERMISSION_MODE',
-  'OPENCODE_PERMISSION',
   'OPENCODE_PASSWORD',
   'OPENCODE_SERVER_PASSWORD',
-  'OPENCODE_ENABLE_EXA',
 ] as const
 
 function fakeChild() {
@@ -50,17 +48,15 @@ describe('development OpenCode launch environment', () => {
     vi.restoreAllMocks()
   })
 
-  it('filters daemon credentials at the actual spawn while retaining managed OpenCode settings', async () => {
+  it('filters daemon credentials at the actual spawn and passes the password to OpenCode', async () => {
     const previous = Object.fromEntries(ENV_NAMES.map((name) => [name, process.env[name]]))
     delete process.env.OPENCODE_PASSWORD
+    delete process.env.LOOPTROOP_OPENCODE_LOGS
     Object.assign(process.env, {
       LOOPTROOP_API_TOKEN: 'ambient-daemon-token',
       LOOPTROOP_DEV_EVENT_TOKEN: 'ambient-dev-event-token',
       LOOPTROOP_OPENCODE_BASE_URL: 'https://opencode.example.test:4096',
-      LOOPTROOP_OPENCODE_PERMISSION_MODE: 'inherit',
-      OPENCODE_PERMISSION: '{"bash":"ask"}',
       OPENCODE_SERVER_PASSWORD: 'provider-password',
-      OPENCODE_ENABLE_EXA: '0',
     })
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     const child = fakeChild()
@@ -71,21 +67,48 @@ describe('development OpenCode launch environment', () => {
       await import('../scripts/dev-opencode')
 
       const options = spawnMock.mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv } | undefined
+      // A password set only through the alias also reaches OpenCode's first choice.
       expect(options?.env).toMatchObject({
-        OPENCODE_PERMISSION: '{"bash":"ask"}',
         OPENCODE_PASSWORD: 'provider-password',
         OPENCODE_SERVER_PASSWORD: 'provider-password',
-        OPENCODE_ENABLE_EXA: '1',
       })
       expect(options?.env?.LOOPTROOP_API_TOKEN).toBeUndefined()
       expect(options?.env?.LOOPTROOP_DEV_EVENT_TOKEN).toBeUndefined()
       expect(process.env.LOOPTROOP_API_TOKEN).toBe('ambient-daemon-token')
       expect(process.env.LOOPTROOP_DEV_EVENT_TOKEN).toBe('ambient-dev-event-token')
       expect(log.mock.calls.flat().join('\n')).not.toContain('provider-password')
-      expect(launchToolMock).toHaveBeenCalledWith(
+      expect(launchToolMock).toHaveBeenCalledExactlyOnceWith(
         'opencode',
-        expect.arrayContaining(['serve']),
+        ['serve', '--log-level', 'debug', '--hostname', '127.0.0.1', '--port', '4096'],
         expect.objectContaining({ env: options?.env }),
+      )
+    } finally {
+      for (const name of ENV_NAMES) {
+        const value = previous[name]
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+  })
+
+  it('asks OpenCode to print its logs in all-log mode', async () => {
+    const previous = Object.fromEntries(ENV_NAMES.map((name) => [name, process.env[name]]))
+    Object.assign(process.env, {
+      LOOPTROOP_OPENCODE_BASE_URL: 'http://127.0.0.1:4096',
+      LOOPTROOP_OPENCODE_LOGS: 'all',
+      OPENCODE_PASSWORD: 'set-password',
+    })
+    vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    spawnMock.mockReturnValue(fakeChild())
+
+    try {
+      vi.resetModules()
+      await import('../scripts/dev-opencode')
+
+      expect(launchToolMock).toHaveBeenCalledExactlyOnceWith(
+        'opencode',
+        ['serve', '--print-logs', '--log-level', 'debug', '--hostname', '127.0.0.1', '--port', '4096'],
+        expect.anything(),
       )
     } finally {
       for (const name of ENV_NAMES) {
@@ -113,7 +136,6 @@ describe('development OpenCode launch environment', () => {
       const options = spawnMock.mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv } | undefined
       const password = options?.env?.OPENCODE_PASSWORD
       expect(password).toMatch(/^[A-Za-z0-9_-]{40,}$/)
-      expect(options?.env?.OPENCODE_SERVER_PASSWORD).toBe(password)
       expect(log.mock.calls.flat().join('\n')).toContain(
         `[dev-opencode] Generated OpenCode password for the LoopTroop backend: ${password}`,
       )

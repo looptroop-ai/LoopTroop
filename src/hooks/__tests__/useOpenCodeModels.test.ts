@@ -5,20 +5,15 @@ import { act, render, renderHook, waitFor } from '@testing-library/react'
 import { createTestQueryClient } from '@/test/renderHelpers'
 import { MODEL_FETCH_RETRY_COUNT, MODEL_FETCH_RETRY_DELAY_MS, MODEL_FETCH_TIMEOUT_MS, MODEL_REFRESH_TIMEOUT_MS } from '@/lib/constants'
 import {
-  ALL_OPENCODE_MODELS_QUERY_KEY,
   invalidateOpenCodeModelsQuery,
-  fetchAllModelsApi,
   fetchModelsApi,
   OPENCODE_MODELS_QUERY_KEY,
   refreshOpenCodeModelsQuery,
-  useOpenCodeModelCatalog,
-  useAllOpenCodeModels,
   useOpenCodeModels,
 } from '../useOpenCodeModels'
 
 function Probe() {
   useOpenCodeModels()
-  useAllOpenCodeModels()
   return createElement('div')
 }
 
@@ -38,7 +33,6 @@ describe('useOpenCodeModels', () => {
         models: [{ fullId: 'openai/gpt-5.3-codex' }],
         connectedProviders: ['openai'],
         defaultModels: {},
-        catalogScope: 'connected',
       }),
     }))
   })
@@ -47,7 +41,7 @@ describe('useOpenCodeModels', () => {
     vi.unstubAllGlobals()
   })
 
-  it('fetches connected models without requesting the full catalog', async () => {
+  it('fetches the model catalog with a single request', async () => {
     const queryClient = createTestQueryClient()
 
     render(
@@ -63,38 +57,11 @@ describe('useOpenCodeModels', () => {
         models: [{ fullId: 'openai/gpt-5.3-codex' }],
         connectedProviders: ['openai'],
         defaultModels: {},
-        catalogScope: 'connected',
       })
     })
 
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(fetch).toHaveBeenCalledWith('/api/models', { method: 'GET', signal: expect.any(AbortSignal) })
-    expect(queryClient.getQueryData(ALL_OPENCODE_MODELS_QUERY_KEY)).toBeUndefined()
-  })
-
-  it('requests the full catalog from its separate endpoint scope', async () => {
-    await fetchAllModelsApi()
-
-    expect(fetch).toHaveBeenCalledWith('/api/models?scope=all', {
-      method: 'GET',
-      signal: expect.any(AbortSignal),
-    })
-  })
-
-  it('exposes the available-only scope from the catalog response', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      json: () => Promise.resolve({
-        models: [{ fullId: 'openai/gpt-5.3-codex' }],
-        connectedProviders: ['openai'],
-        defaultModels: {},
-        catalogScope: 'available',
-      }),
-    }))
-    const queryClient = createTestQueryClient()
-    const { result } = renderHook(() => useOpenCodeModelCatalog(), { wrapper: queryWrapper(queryClient) })
-
-    await waitFor(() => expect(result.current.data?.catalogScope).toBe('available'))
   })
 
   it('treats a response with a message field as an error (opencode not ready)', async () => {
@@ -232,7 +199,7 @@ describe('useOpenCodeModels', () => {
         })
         return stage === 'fetch' ? pending : Promise.resolve({ ok: true, json: () => pending })
       }))
-      const request = fetchAllModelsApi().catch((error: unknown) => error)
+      const request = fetchModelsApi().catch((error: unknown) => error)
 
       await vi.advanceTimersByTimeAsync(MODEL_FETCH_TIMEOUT_MS)
 
@@ -388,11 +355,10 @@ describe('useOpenCodeModels', () => {
       expect(queryClient.getQueryState(OPENCODE_MODELS_QUERY_KEY)?.status).toBe(outcome === 'timeout' ? 'error' : 'success')
     })
 
-    it('keeps timeout retry budgets separate for each scope and resets them for new loads', async () => {
-      const attempts = new Map<string, number>()
-      const fetchMock = vi.fn((path: string) => {
-        const attempt = (attempts.get(path) ?? 0) + 1
-        attempts.set(path, attempt)
+    it('gives each new load its own timeout retry', async () => {
+      let attempt = 0
+      const fetchMock = vi.fn(() => {
+        attempt += 1
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve(attempt % 2 === 1
@@ -402,14 +368,10 @@ describe('useOpenCodeModels', () => {
       })
       vi.stubGlobal('fetch', fetchMock)
       const queryClient = createTestQueryClient()
-      renderHook(() => {
-        useOpenCodeModels()
-        useAllOpenCodeModels(true)
-      }, { wrapper: queryWrapper(queryClient) })
+      renderHook(() => useOpenCodeModels(), { wrapper: queryWrapper(queryClient) })
 
       await act(async () => { await vi.advanceTimersByTimeAsync(MODEL_FETCH_RETRY_DELAY_MS) })
-      expect(attempts.get('/api/models')).toBe(2)
-      expect(attempts.get('/api/models?scope=all')).toBe(2)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
 
       const reload = queryClient.refetchQueries({ queryKey: ['opencode-models'] })
       await act(async () => {
@@ -417,10 +379,8 @@ describe('useOpenCodeModels', () => {
         await reload
       })
 
-      expect(attempts.get('/api/models')).toBe(4)
-      expect(attempts.get('/api/models?scope=all')).toBe(4)
+      expect(fetchMock).toHaveBeenCalledTimes(4)
       expect(queryClient.getQueryState(OPENCODE_MODELS_QUERY_KEY)?.status).toBe('success')
-      expect(queryClient.getQueryState(ALL_OPENCODE_MODELS_QUERY_KEY)?.status).toBe('success')
     })
 
     it('allows a healthy provider reload to take longer than thirty seconds', async () => {
@@ -710,11 +670,8 @@ describe('useOpenCodeModels', () => {
       models: [{ fullId: 'openai/old-model' }],
       connectedProviders: ['openai'],
       defaultModels: {},
-      catalogScope: 'connected',
     }
-    const cachedAllModels = { models: [{ fullId: 'openai/old-all-model' }] }
     queryClient.setQueryData(OPENCODE_MODELS_QUERY_KEY, cachedModels)
-    queryClient.setQueryData(ALL_OPENCODE_MODELS_QUERY_KEY, cachedAllModels)
 
     await refreshOpenCodeModelsQuery(queryClient)
 
@@ -726,8 +683,6 @@ describe('useOpenCodeModels', () => {
     expect(queryClient.getQueryData(OPENCODE_MODELS_QUERY_KEY)).toEqual(expect.objectContaining({
       connectedProviders: ['openai'],
     }))
-    expect(queryClient.getQueryData(ALL_OPENCODE_MODELS_QUERY_KEY)).toEqual(cachedAllModels)
-    expect(queryClient.getQueryState(ALL_OPENCODE_MODELS_QUERY_KEY)?.isInvalidated).toBe(true)
   })
 
   it('accepts an empty refreshed catalog and reads it again when configuration reopens', async () => {
@@ -738,7 +693,6 @@ describe('useOpenCodeModels', () => {
       models: [],
       connectedProviders: [],
       defaultModels: {},
-      catalogScope: 'connected',
     })))
 
     await act(async () => { await refreshOpenCodeModelsQuery(queryClient) })
@@ -753,19 +707,17 @@ describe('useOpenCodeModels', () => {
     expect(fetch).toHaveBeenLastCalledWith('/api/models', { method: 'GET', signal: expect.any(AbortSignal) })
   })
 
-  it.each([409, 503])('restarts a cancelled first full-catalog read after HTTP %s without refetching cached connected models', async (status) => {
-    const cachedModels = { models: [{ fullId: 'openai/connected-model' }] }
-    const recoveredModels = [{ fullId: 'anthropic/all-model' }]
-    let allReads = 0
+  it.each([409, 503])('restarts a cancelled first catalog read after HTTP %s', async (status) => {
+    const recoveredModels = [{ fullId: 'anthropic/recovered-model' }]
+    let reads = 0
     let initialSignal: AbortSignal | undefined
-    const fetchMock = vi.fn((path: string, { method, signal }: { method: string; signal: AbortSignal }) => {
+    const fetchMock = vi.fn((_path: string, { method, signal }: { method: string; signal: AbortSignal }) => {
       if (method === 'POST') {
         return Promise.resolve(new Response(JSON.stringify(status === 409
           ? { code: 'OPENCODE_BUSY', message: 'OpenCode has active work.' }
           : { error: 'OpenCode is unavailable.' }), { status }))
       }
-      expect(path).toBe('/api/models?scope=all')
-      if (++allReads === 1) {
+      if (++reads === 1) {
         initialSignal = signal
         return new Promise<Response>((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true })
@@ -775,11 +727,8 @@ describe('useOpenCodeModels', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
     const queryClient = createTestQueryClient()
-    queryClient.setQueryData(OPENCODE_MODELS_QUERY_KEY, cachedModels)
-    const { result } = renderHook(() => ({ connected: useOpenCodeModels(), all: useAllOpenCodeModels(true) }), {
-      wrapper: queryWrapper(queryClient),
-    })
-    expect(result.current.all.isLoading).toBe(true)
+    const { result } = renderHook(() => useOpenCodeModels(), { wrapper: queryWrapper(queryClient) })
+    expect(result.current.isLoading).toBe(true)
 
     await act(async () => {
       await expect(refreshOpenCodeModelsQuery(queryClient)).rejects.toThrow(status === 409
@@ -788,13 +737,11 @@ describe('useOpenCodeModels', () => {
     })
 
     expect(initialSignal?.aborted).toBe(true)
-    await waitFor(() => expect(result.current.all.data).toEqual(recoveredModels))
-    expect(result.current.connected.data).toEqual(cachedModels.models)
-    expect(queryClient.getQueryState(OPENCODE_MODELS_QUERY_KEY)?.isInvalidated).toBe(false)
+    await waitFor(() => expect(result.current.data).toEqual(recoveredModels))
     expect(fetchMock.mock.calls.map(([path, options]) => [path, options.method])).toEqual([
-      ['/api/models?scope=all', 'GET'],
+      ['/api/models', 'GET'],
       ['/api/models/refresh', 'POST'],
-      ['/api/models?scope=all', 'GET'],
+      ['/api/models', 'GET'],
     ])
   })
 
@@ -806,9 +753,7 @@ describe('useOpenCodeModels', () => {
     vi.stubGlobal('fetch', fetchMock)
     const queryClient = createTestQueryClient()
     const cachedModels = { models: [{ fullId: 'openai/gpt-5.3-codex' }] }
-    const cachedAllModels = { models: [{ fullId: 'openai/all-model' }] }
     queryClient.setQueryData(OPENCODE_MODELS_QUERY_KEY, cachedModels)
-    queryClient.setQueryData(ALL_OPENCODE_MODELS_QUERY_KEY, cachedAllModels)
 
     await expect(refreshOpenCodeModelsQuery(queryClient)).rejects.toMatchObject({
       name: 'OpenCodeModelsError',
@@ -821,8 +766,6 @@ describe('useOpenCodeModels', () => {
       signal: expect.any(AbortSignal),
     })
     expect(queryClient.getQueryData(OPENCODE_MODELS_QUERY_KEY)).toEqual(cachedModels)
-    expect(queryClient.getQueryData(ALL_OPENCODE_MODELS_QUERY_KEY)).toEqual(cachedAllModels)
-    expect(queryClient.getQueryState(ALL_OPENCODE_MODELS_QUERY_KEY)?.isInvalidated).toBe(false)
   })
 
   it('cancels catalog reads and an earlier refresh before reloading providers', async () => {
@@ -841,10 +784,6 @@ describe('useOpenCodeModels', () => {
       queryKey: OPENCODE_MODELS_QUERY_KEY,
       queryFn: ({ signal }) => fetchModelsApi(signal),
     }).catch(() => undefined)
-    const all = queryClient.fetchQuery({
-      queryKey: ALL_OPENCODE_MODELS_QUERY_KEY,
-      queryFn: ({ signal }) => fetchAllModelsApi(signal),
-    }).catch(() => undefined)
     const earlierRefresh = queryClient.fetchQuery({
       queryKey: ['opencode-models', 'refresh'],
       queryFn: ({ signal }) => new Promise((_resolve, reject) => {
@@ -856,10 +795,10 @@ describe('useOpenCodeModels', () => {
     }).catch(() => undefined)
 
     await refreshOpenCodeModelsQuery(queryClient)
-    await Promise.all([connected, all, earlierRefresh])
+    await Promise.all([connected, earlierRefresh])
 
-    expect(cancelled).toEqual(['/api/models', '/api/models?scope=all', 'earlier refresh'])
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(cancelled).toEqual(['/api/models', 'earlier refresh'])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock).toHaveBeenLastCalledWith('/api/models/refresh', {
       method: 'POST',
       signal: expect.any(AbortSignal),

@@ -327,7 +327,7 @@ describe('filesRouter GET /files/:ticketId/logs', () => {
     const logDir = join(repoDir, 'native-logs')
     mkdirSync(logDir)
     const nativePath = join(logDir, 'native.log')
-    const line = 'timestamp=2026-09-25T07:46:43.645Z level=ERROR service=llm session.id=ses-native message="request failed" error={"apiKey":"opaque-native-secret","url":"https://api.example.com/request?api_key=opaque-url-secret","statusCode":401,"message":"login expired"}\n'
+    const line = 'timestamp=2026-09-25T07:46:43.645Z level=ERROR sessionID=ses-native message="request failed" error={"apiKey":"opaque-native-secret","url":"https://api.example.com/request?api_key=opaque-url-secret","statusCode":401,"message":"login expired"}\n'
     writeFileSync(nativePath, line)
     const actual = await vi.importActual<typeof import('../../opencode/logDiagnostics')>('../../opencode/logDiagnostics')
     readOpenCodeNativeLogsMock.mockImplementation(sessionIds => actual.readOpenCodeNativeLogs(sessionIds, { logDirs: [logDir] }))
@@ -339,7 +339,7 @@ describe('filesRouter GET /files/:ticketId/logs', () => {
     expect(native?.timestamp).toBe('2026-09-25T07:46:43.645Z')
     expect(native?.data?.rawLine).toContain('"apiKey":"[redacted]"')
     expect(native?.data?.rawLine).toContain('"statusCode":401')
-    expect(native?.content).toBe('[DEBUG] [ERROR] [opencode:llm] request failed')
+    expect(native?.content).toBe('[DEBUG] [ERROR] [opencode] request failed')
     expect(JSON.stringify(payload)).not.toContain('opaque-native-secret')
     expect(JSON.stringify(payload)).not.toContain('opaque-url-secret')
     expect(payload.map(entry => entry.content)).toContain('ordinary text https://example.com/search?q=keep')

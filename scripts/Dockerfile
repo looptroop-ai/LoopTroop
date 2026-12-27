@@ -31,8 +31,10 @@
 # a port — a half-started daemon that cannot run a single coding operation is
 # worse than one that refuses. So every run needs one of:
 #
-#   -e LOOPTROOP_OPENCODE_BASE_URL=http://host.docker.internal:4096
-#       Point it at a server you run. This is the real configuration.
+#   -e LOOPTROOP_OPENCODE_BASE_URL=http://host.docker.internal:4096 -e OPENCODE_PASSWORD
+#       Point it at a server you run. This is the real configuration. OpenCode
+#       always asks for a password: start the server with OPENCODE_PASSWORD set,
+#       and `-e OPENCODE_PASSWORD` passes the same value from your shell.
 #
 #   -e LOOPTROOP_OPENCODE_MODE=mock
 #       No OpenCode at all. Enough to look around the interface and to run
@@ -54,6 +56,7 @@
 #   1. Share the host's network namespace, keeping the loopback boundary real:
 #        docker run --network host \
 #          -e LOOPTROOP_OPENCODE_BASE_URL=http://127.0.0.1:4096 \
+#          -e OPENCODE_PASSWORD \
 #          -v looptroop-config:/home/node/.looptroop looptroop
 #
 #      Linux only. On Docker Desktop for Mac and Windows the containers run in a
@@ -67,6 +70,7 @@
 #          -e LOOPTROOP_BACKEND_HOST=0.0.0.0 \
 #          -e LOOPTROOP_API_TOKEN="$(openssl rand -hex 32)" \
 #          -e LOOPTROOP_OPENCODE_BASE_URL=http://host.docker.internal:4096 \
+#          -e OPENCODE_PASSWORD \
 #          -v looptroop-config:/home/node/.looptroop looptroop
 #
 #      `-p 127.0.0.1:3000:3000`, not `-p 3000:3000`: the short form publishes on
@@ -90,6 +94,7 @@
 # outside this container has to be able to open that exact string.
 #   docker run --network host \
 #     -e LOOPTROOP_OPENCODE_BASE_URL=http://127.0.0.1:4096 \
+#     -e OPENCODE_PASSWORD \
 #     -v looptroop-config:/home/node/.looptroop \
 #     -v "$PROJECT":"$PROJECT" -w "$PROJECT" \
 #     looptroop
@@ -103,6 +108,7 @@
 #     -e HOME=/tmp \
 #     -e LOOPTROOP_CONFIG_DIR=/workspace/.looptroop \
 #     -e LOOPTROOP_OPENCODE_BASE_URL=http://127.0.0.1:4096 \
+#     -e OPENCODE_PASSWORD \
 #     -v "$PROJECT":"$PROJECT" -w "$PROJECT" \
 #     -v "$HOME/.looptroop:/workspace/.looptroop" \
 #     looptroop

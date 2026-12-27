@@ -2,18 +2,17 @@ import { Hono } from 'hono'
 import { getOpenCodeAdapter } from '../opencode/factory'
 import { fetchProviderCatalog, flattenCatalogModels, refreshProviderCatalog } from '../opencode/providerCatalog'
 import { ProviderCatalogBusyError } from '../opencode/providerCatalogReload'
-import type { OpenCodeCatalogReloadState, OpenCodeCatalogResponse, OpenCodeCatalogScope } from '../../shared/opencodeCatalog'
+import type { OpenCodeCatalogReloadState, OpenCodeCatalogResponse } from '../../shared/opencodeCatalog'
 import { credentialsWereSent, openCodeAuthAdvice } from '../opencode/connection'
 import { warnIfVerbose } from '../runtime'
 
 const modelsRouter = new Hono()
 
-function serializeCatalog(catalog: OpenCodeCatalogResponse, scope: 'connected' | 'all') {
+function serializeCatalog(catalog: OpenCodeCatalogResponse) {
   return {
-    models: flattenCatalogModels(catalog, scope),
+    models: flattenCatalogModels(catalog),
     connectedProviders: catalog.connected,
     defaultModels: catalog.default,
-    catalogScope: catalog.supportsAllModels ? scope : 'available' as OpenCodeCatalogScope,
   }
 }
 
@@ -50,8 +49,7 @@ async function modelDiscoveryFailure(error: unknown, signal: AbortSignal) {
 
 modelsRouter.get('/models', async (c) => {
   try {
-    const scope = c.req.query('scope') === 'all' ? 'all' : 'connected'
-    return c.json(serializeCatalog(await fetchProviderCatalog(c.req.raw.signal, scope), scope))
+    return c.json(serializeCatalog(await fetchProviderCatalog(c.req.raw.signal)))
   } catch (error) {
     return c.json(await modelDiscoveryFailure(error, c.req.raw.signal))
   }
@@ -61,7 +59,7 @@ modelsRouter.post('/models/refresh', async (c) => {
   let reloadState: OpenCodeCatalogReloadState = 'not_started'
   try {
     const catalog = await refreshProviderCatalog(c.req.raw.signal, (state) => { reloadState = state })
-    return c.json(serializeCatalog(catalog, 'connected'))
+    return c.json(serializeCatalog(catalog))
   } catch (error) {
     c.req.raw.signal.throwIfAborted()
     if (error instanceof ProviderCatalogBusyError) {

@@ -270,8 +270,3 @@ export function formatStreamEventDuration(durationMs: number): string {
   const totalSeconds = Math.round(durationMs / 1000)
   return `${Math.floor(totalSeconds / 60)}m ${totalSeconds % 60}s`
 }
-
-export function formatTimestamp(value: number): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString()
-}

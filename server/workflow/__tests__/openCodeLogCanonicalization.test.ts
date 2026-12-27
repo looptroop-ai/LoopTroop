@@ -333,7 +333,7 @@ describe('OpenCode log canonicalization', () => {
       sessionId: 'ses-loop',
       messageId: 'msg-progress',
       partId: 'part-tool',
-      tool: 'bash',
+      tool: 'shell',
       callId: 'call-tool',
       status: 'completed',
       output: 'lint passed',
@@ -590,12 +590,6 @@ describe('OpenCode log canonicalization', () => {
           content: '<RESULT>done</RESULT>',
           parts: [
             {
-              id: 'step-start-1',
-              sessionID: 'ses-snapshot',
-              messageID: 'msg-snapshot',
-              type: 'step-start',
-            },
-            {
               id: 'reasoning-1',
               sessionID: 'ses-snapshot',
               messageID: 'msg-snapshot',
@@ -608,7 +602,7 @@ describe('OpenCode log canonicalization', () => {
               messageID: 'msg-snapshot',
               type: 'tool',
               callID: 'call-1',
-              tool: 'bash',
+              tool: 'shell',
               state: {
                 status: 'completed',
                 title: 'List source',
@@ -639,12 +633,6 @@ describe('OpenCode log canonicalization', () => {
     const aiEntries = getAiPersistedEntries()
     expect(aiEntries).toEqual(expect.arrayContaining([
       expect.objectContaining({
-        entryId: 'ses-snapshot:step-start-1',
-        kind: 'step',
-        op: 'append',
-        content: 'Step started.',
-      }),
-      expect.objectContaining({
         entryId: 'ses-snapshot:reasoning-1',
         kind: 'reasoning',
         op: 'finalize',
@@ -654,7 +642,7 @@ describe('OpenCode log canonicalization', () => {
         entryId: 'ses-snapshot:tool-1',
         kind: 'tool',
         op: 'finalize',
-        content: expect.stringContaining('[TOOL] bash completed: List source'),
+        content: expect.stringContaining('[TOOL] shell completed: List source'),
       }),
       expect.objectContaining({
         entryId: 'ses-snapshot:step-finish-1',
@@ -702,7 +690,7 @@ describe('OpenCode log canonicalization', () => {
               messageID: 'msg-previous-assistant',
               type: 'tool',
               callID: 'call-previous-tool',
-              tool: 'bash',
+              tool: 'shell',
               state: {
                 status: 'completed',
                 title: 'Previous command',
@@ -728,12 +716,6 @@ describe('OpenCode log canonicalization', () => {
               messageID: 'msg-tool-turn',
               type: 'text',
               text: 'I will inspect the theme variables before answering.',
-            },
-            {
-              id: 'tool-turn-step-start',
-              sessionID: 'ses-tools',
-              messageID: 'msg-tool-turn',
-              type: 'step-start',
             },
             {
               id: 'tool-turn-reasoning',
@@ -827,7 +809,7 @@ describe('OpenCode log canonicalization', () => {
       sessionId: 'ses-live',
       messageId: 'msg-live',
       partId: 'part-tool',
-      tool: 'bash',
+      tool: 'shell',
       callId: 'call-live',
       status: 'completed',
       title: 'Run tests',
@@ -856,7 +838,7 @@ describe('OpenCode log canonicalization', () => {
               messageID: 'msg-live',
               type: 'tool',
               callID: 'call-live',
-              tool: 'bash',
+              tool: 'shell',
               state: {
                 status: 'completed',
                 title: 'Run tests',
@@ -1207,7 +1189,7 @@ describe('OpenCode log canonicalization', () => {
       sessionId: 'ses-tool',
       messageId: 'msg-tool',
       partId: 'part-tool',
-      tool: 'bash',
+      tool: 'shell',
       callId: 'call-1',
       status: 'error',
       title: 'Run tests',
@@ -1218,7 +1200,6 @@ describe('OpenCode log canonicalization', () => {
       output: 'stdout line',
       error: 'stderr line',
       durationMs: 1250,
-      compactedAt: Date.UTC(2026, 6, 23, 10, 0, 0),
       attachments: [
         { filename: 'results.json', mime: 'application/json' },
         { mime: 'text/plain' },
@@ -1233,7 +1214,7 @@ describe('OpenCode log canonicalization', () => {
         modelId: 'openai/gpt-5.4',
         beadId: 'bead-1',
         kind: 'tool',
-        content: expect.stringContaining('[TOOL] bash error (1.25s): Run tests'),
+        content: expect.stringContaining('[TOOL] shell error (1.25s): Run tests'),
       }),
     ]))
 
@@ -1244,48 +1225,6 @@ describe('OpenCode log canonicalization', () => {
     expect(toolEntry?.content).toContain('Error:\nstderr line')
     expect(toolEntry?.content).toContain('Attachments: 2')
     expect(toolEntry?.content).toContain('- results.json (application/json)')
-    expect(toolEntry?.content).toContain('Compacted: 2026-07-23T10:00:00.000Z')
-  })
-
-  it('removes live text parts and clears orphaned or emptied messages', () => {
-    const state = createOpenCodeStreamState()
-    const base = [TEST.ticketId, TEST.externalId, 'CODING', TEST.model, 'ses-remove'] as const
-
-    emitOpenCodeStreamEvent(...base, {
-      type: 'text', sessionId: 'ses-remove', messageId: 'msg-keep', partId: 'part-a',
-      text: 'discarded', streaming: true, complete: false,
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'text', sessionId: 'ses-remove', messageId: 'msg-keep', partId: 'part-b',
-      text: 'kept', streaming: true, complete: false,
-    }, state)
-    emitOpenCodeStreamEvent(...base, { type: 'part_removed', sessionId: 'ses-remove' }, state)
-    state.textPartToMessageIds.set('orphan-part', 'missing-message')
-    emitOpenCodeStreamEvent(...base, {
-      type: 'part_removed', sessionId: 'ses-remove', partId: 'orphan-part',
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'text', sessionId: 'ses-remove', messageId: 'msg-drop', partId: 'part-drop',
-      text: 'removed entirely', streaming: true, complete: false,
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'part_removed', sessionId: 'ses-remove', partId: 'part-a',
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'part_removed', sessionId: 'ses-remove', partId: 'part-drop',
-    }, state)
-    emitOpenCodeStreamEvent(...base, { type: 'done', sessionId: 'ses-remove' }, state)
-
-    expect(state.liveTextMessages.size).toBe(0)
-    expect(state.textPartToMessageIds.size).toBe(0)
-    expect(getPersistedTextEntries()).toContainEqual(expect.objectContaining({
-      entryId: 'ses-remove:msg-keep:text',
-      content: 'kept',
-      op: 'finalize',
-    }))
-    expect(getPersistedTextEntries()).not.toContainEqual(expect.objectContaining({
-      entryId: 'ses-remove:msg-drop:text',
-    }))
   })
 
   it('finalizes reasoning, steps, and pending text when the session becomes idle', () => {
@@ -1413,27 +1352,10 @@ describe('OpenCode log canonicalization', () => {
     }
   })
 
-  it('records todo transitions, part summaries, edited files, debug errors, and permission details', () => {
+  it('records debug errors and permission details', () => {
     const state = createOpenCodeStreamState()
     const base = [TEST.ticketId, TEST.externalId, 'CODING', TEST.model, 'ses-events'] as const
 
-    emitOpenCodeStreamEvent(...base, {
-      type: 'todo', sessionId: 'ses-events', todos: [{ content: 'Add coverage', status: 'pending', priority: 'medium' }],
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'todo', sessionId: 'ses-events', todos: [{ content: 'Add coverage', status: 'completed', priority: 'medium' }],
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'part_summary', sessionId: 'ses-events', partType: 'file', partId: 'file-info',
-      summary: 'Read package metadata', severity: 'info', complete: true,
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'part_summary', sessionId: 'ses-events', partType: 'patch', partId: 'patch-error',
-      summary: 'Patch failed', severity: 'error', details: { path: 'src/app.ts' }, complete: true,
-    }, state)
-    emitOpenCodeStreamEvent(...base, {
-      type: 'file_edited', sessionId: 'ses-events', file: 'src/app.ts',
-    }, state)
     emitOpenCodeStreamEvent(...base, {
       type: 'debug_event', sessionId: 'ses-events', eventName: 'provider.failed', summary: 'Provider failed', severity: 'debug',
     }, state)
@@ -1445,13 +1367,9 @@ describe('OpenCode log canonicalization', () => {
       permission: 'read', title: 'Read source', patterns: ['src/**'],
     }, state)
 
-    expect(getPersistedEntries()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ content: '[TASK] 1 completed: completed: Add coverage' }),
-      expect.objectContaining({ entryId: 'ses-events:file-info', content: 'Read package metadata', type: 'info', kind: 'session' }),
-      expect.objectContaining({ entryId: 'ses-events:patch-error', content: 'Patch failed', type: 'error', kind: 'error', data: { details: { path: 'src/app.ts' } } }),
-      expect.objectContaining({ entryId: 'ses-events:file-edited:src/app.ts', content: '[TOOL] File edited: src/app.ts' }),
-      expect.objectContaining({ entryId: 'ses-events:opencode:provider.error:error', content: '[ERROR] Request rejected', source: 'error', audience: 'debug' }),
-    ]))
+    expect(getPersistedEntries()).toContainEqual(expect.objectContaining({
+      entryId: 'ses-events:opencode:provider.error:error', content: '[ERROR] Request rejected', source: 'error', audience: 'debug',
+    }))
     const debugEntries = getPersistedEntries().filter((entry) => entry.type === 'debug')
     expect(debugEntries.some((entry) => String(entry.content).includes('opencode.provider.failed'))).toBe(true)
     expect(debugEntries.some((entry) => String(entry.content).includes('opencode.permission') && String(entry.content).includes('perm-1'))).toBe(true)

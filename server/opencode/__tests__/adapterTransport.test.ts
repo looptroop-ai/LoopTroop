@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { OpenCodeSDKAdapter } from '../adapter'
-import type { OpenCodeInboxItem, OpenCodePendingInbox, OpenCodePromptRequest, OpenCodeTransport, OpenCodeTransportEventEnvelope, PromptDispatch } from '../transport'
+import { OpenCodeHttpAdapter } from '../adapter'
+import type { OpenCodeInboxItem, OpenCodePendingInbox, OpenCodePromptRequest, OpenCodeTransport, OpenCodeTransportEventEnvelope, PermissionReplyReceipt, PromptReceipt } from '../transport'
 import type { Message, StreamEvent } from '../types'
-import { OpenCodeV1Transport, type OpenCodeV1Client } from '../v1Transport'
 import { V2OpenCodeHttpError, V2OpenCodeTransport } from '../v2Transport'
 import { markPromptNotSent, OpenCodePromptReceiptUnavailableError } from '../transport'
 import { buildOpenCodeBlockedErrorDiagnostics } from '../blockedErrorDiagnostics'
@@ -35,12 +34,7 @@ function message(id: string, content: string): Message {
   }
 }
 
-function v1Message(id: string, content: string) {
-  return {
-    info: { id, role: 'assistant', sessionID: 'session-1' },
-    parts: [{ id: `${id}-part`, messageID: id, sessionID: 'session-1', type: 'text', text: content }],
-  }
-}
+const answered: PermissionReplyReceipt = { attempts: 1, confirmedBy: 'response' }
 
 function createEventSource() {
   const queue: OpenCodeTransportEventEnvelope[] = []
@@ -86,8 +80,8 @@ function createV2Transport(overrides: Partial<OpenCodeTransport> = {}) {
   let dispatched = false
   const baseline = [message('old-assistant', 'stale answer')]
   const transport = {
-    protocol: 'v2' as const,
     createSession: vi.fn(),
+    deleteSession: vi.fn(async () => undefined),
     updateSession: vi.fn(async () => undefined),
     getSession: vi.fn(async () => ({ id: 'session-1', directory: '/worktree' })),
     listSessions: vi.fn(async () => []),
@@ -101,34 +95,24 @@ function createV2Transport(overrides: Partial<OpenCodeTransport> = {}) {
     })),
     listPendingInboxes: vi.fn(async () => []),
     getPendingPermissions: vi.fn(async () => []),
+    retireSession: vi.fn(async () => true),
     dispatchPrompt: vi.fn(async () => {
       dispatched = true
-      return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+      return { inboxID: 'inbox-own' }
     }),
     listPendingQuestions: vi.fn(async () => []),
     replyQuestion: vi.fn(async () => undefined),
     rejectQuestion: vi.fn(async () => undefined),
-    replyPermission: vi.fn(async () => undefined),
+    replyPermission: vi.fn(async () => answered),
     interruptSession: vi.fn(async () => true),
-    checkHealth: vi.fn(async () => ({ available: true, protocol: 'v2' as const, models: [] })),
+    checkHealth: vi.fn(async () => ({ available: true, models: [] })),
     ...overrides,
   } as unknown as OpenCodeTransport
   return { transport, source, markDispatched: () => { dispatched = true } }
 }
 
-function createV1Transport(overrides: Partial<OpenCodeTransport> = {}): OpenCodeTransport {
-  return {
-    ...createV2Transport().transport,
-    protocol: 'v1' as const,
-    getSessionMessages: vi.fn(async () => []),
-    subscribeToEvents: vi.fn(async () => ({ events: (async function* () {})() })),
-    dispatchPrompt: vi.fn(async () => ({ kind: 'completed' as const, message: message('assistant-1', '') })),
-    ...overrides,
-  } as unknown as OpenCodeTransport
-}
-
-function createAdapter(transport: OpenCodeTransport): OpenCodeSDKAdapter {
-  return new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, async () => transport)
+function createAdapter(transport: OpenCodeTransport): OpenCodeHttpAdapter {
+  return new OpenCodeHttpAdapter('http://127.0.0.1:4096', async () => transport)
 }
 
 const inboxEvent = (
@@ -204,7 +188,6 @@ function runningShellMessage(
     infoSessionID?: string
     partSessionID?: string
     metadata?: Record<string, unknown>
-    tool?: 'shell' | 'bash'
   } = {},
 ): Message {
   const messageID = 'root-assistant'
@@ -223,7 +206,7 @@ function runningShellMessage(
       sessionID: options.partSessionID ?? 'session-1',
       type: 'tool',
       callID: `shell-call-${shellID}`,
-      tool: options.tool ?? 'shell',
+      tool: 'shell',
       state: {
         status: 'running',
         metadata: options.metadata ?? { status: 'running', shellID },
@@ -231,6 +214,18 @@ function runningShellMessage(
     }],
   }
 }
+
+/** Dispatches one ordinary turn that enqueues, runs and succeeds. */
+const ownTurn = (source: ReturnType<typeof createEventSource>, markDispatched: () => void) => vi.fn(async () => {
+  markDispatched()
+  source.push(
+    inboxEvent('inbox_enqueued', 'inbox-own', 51),
+    executionEvent('execution_started', 52),
+    inboxEvent('inbox_delivered', 'inbox-own', 53),
+    executionEvent('execution_terminal', 54),
+  )
+  return { inboxID: 'inbox-own' }
+})
 
 const idleStatusEvent = (cursor: number): OpenCodeTransportEventEnvelope => ({
   cursor,
@@ -269,16 +264,16 @@ describe('OpenCode adapter transport orchestration', () => {
     expect(transport.dispatchPrompt).not.toHaveBeenCalled()
   })
 
-  it('does not claim whether a v1 prompt was accepted when its blocking request fails', async () => {
+  it('does not claim whether a prompt was received when its dispatch fails without a reported cause', async () => {
     const fetchError = new TypeError('fetch failed')
-    const transport = createV1Transport({ dispatchPrompt: vi.fn(async () => { throw fetchError }) })
+    const { transport } = createV2Transport({ dispatchPrompt: vi.fn(async () => { throw fetchError }) })
 
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
       .rejects.toMatchObject({
         cause: fetchError,
         blockedErrorDiagnostics: {
           kind: 'transport',
-          operation: 'sending the prompt or waiting for its response',
+          operation: 'sending the prompt and confirming its receipt',
           summary: expect.stringContaining('The exact connection cause was not reported.'),
         },
       })
@@ -302,7 +297,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
         )
         source.fail(new Error('stream disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -321,7 +316,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const fetchError = new TypeError('fetch failed', {
       cause: Object.assign(new Error('address lookup failed'), { code: 'ENOTFOUND' }),
     })
-    const transport = createV1Transport({ createSession: vi.fn(async () => { throw fetchError }) })
+    const { transport } = createV2Transport({ createSession: vi.fn(async () => { throw fetchError }) })
 
     const error = await createAdapter(transport).createSession('/workspace').catch((failure: unknown) => failure)
     expect(error).toMatchObject({
@@ -517,7 +512,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -541,7 +536,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-shell', 57),
           executionEvent('execution_terminal', 58),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -567,7 +562,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-shell-b', 59),
           executionEvent('execution_terminal', 60),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -578,10 +573,9 @@ describe('OpenCode adapter transport orchestration', () => {
   it.each([
     { label: 'running-status metadata', shellID: 'shell-continue-status', metadata: { status: 'running', shellID: 'shell-continue-status' } },
     { label: 'shell-ID-only progress metadata', shellID: 'shell-continue-progress', metadata: { shellID: 'shell-continue-progress' } },
-    { label: 'bash alias metadata', shellID: 'shell-continue-bash', metadata: { status: 'running', shellID: 'shell-continue-bash' }, tool: 'bash' as const },
-  ])('continues when a pending shell notification matches the root tool part with $label', async ({ shellID, metadata, tool }) => {
+  ])('continues when a pending shell notification matches the root tool part with $label', async ({ shellID, metadata }) => {
     let dispatched = false
-    const rootMessage = runningShellMessage(shellID, { metadata, tool })
+    const rootMessage = runningShellMessage(shellID, { metadata })
     const pendingShell: OpenCodePendingInbox = {
       id: 'inbox-shell-pending',
       sessionID: 'session-1',
@@ -602,7 +596,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 54),
           executionEvent('execution_terminal', 55),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -686,7 +680,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -714,7 +708,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-external', 56),
           executionEvent('execution_terminal', 57),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -740,7 +734,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-shell', 57),
           executionEvent('execution_terminal', 58),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -765,7 +759,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 56),
           executionEvent('execution_terminal', 57),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -789,7 +783,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-shell-b', 58),
           executionEvent('execution_terminal', 59),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -807,7 +801,7 @@ describe('OpenCode adapter transport orchestration', () => {
           executionEvent('execution_started', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -832,7 +826,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-shell', 55),
           executionEvent('execution_terminal', 56),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -840,7 +834,7 @@ describe('OpenCode adapter transport orchestration', () => {
       .resolves.toBe('current answer')
   })
 
-  it('recognizes a bash provider tool event as owned shell progress', async () => {
+  it('does not take a tool named bash as proof of a background shell job', async () => {
     const shellID = 'shell-bash-progress'
     const { transport, source, markDispatched } = createV2Transport({
       dispatchPrompt: vi.fn(async () => {
@@ -854,12 +848,12 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-shell', 56),
           executionEvent('execution_terminal', 57),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
-      .resolves.toBe('current answer')
+      .rejects.toThrow('Another prompt entered the OpenCode session during result attribution')
   })
 
   it('reconciles a shell notification when its tool metadata arrives only in the post-terminal snapshot', async () => {
@@ -881,7 +875,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-shell', 55),
           executionEvent('execution_terminal', 56),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -899,7 +893,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const shellCompleted = new Promise<void>(resolve => { markShellCompleted = resolve })
     const rootMessage = runningShellMessage(shellID)
     const { transport, source, markDispatched } = createV2Transport({
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, afterCursor) => {
         const events = source.events(signal)
         return {
           events: (async function* () {
@@ -940,7 +934,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 57),
           executionEvent('execution_terminal', 58),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -961,7 +955,7 @@ describe('OpenCode adapter transport orchestration', () => {
       return { events: [], cursor: after, coverageComplete: true }
     })
     vi.mocked(transport.waitForIdle).mockImplementation(async () => { order.push('idle') })
-    vi.mocked(transport.subscribeToEvents).mockImplementation(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+    vi.mocked(transport.subscribeToEvents).mockImplementation(async (_sessionId, _directory, signal, afterCursor) => {
       order.push(`subscribe:${afterCursor}`)
       return { events: source.events(signal), cursor: afterCursor, coverageComplete: true }
     })
@@ -974,7 +968,7 @@ describe('OpenCode adapter transport orchestration', () => {
         inboxEvent('inbox_delivered', 'inbox-own', 53),
         executionEvent('execution_terminal', 54),
       )
-      return { kind: 'accepted', receipt: { inboxID: 'inbox-own' } }
+      return { inboxID: 'inbox-own' }
     })
 
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
@@ -1036,7 +1030,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 55),
           executionEvent('execution_terminal', 56),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1152,7 +1146,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1181,7 +1175,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1229,7 +1223,7 @@ describe('OpenCode adapter transport orchestration', () => {
               sessionId: 'child-session',
               action: 'asked',
               permissionId: 'child-permission',
-              permission: 'bash',
+              permission: 'shell',
               patterns: ['rm -rf tickets'],
               permissionDirectory: '/worktree/child',
               permissionDirectoryUnverified: true,
@@ -1238,7 +1232,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1247,7 +1241,7 @@ describe('OpenCode adapter transport orchestration', () => {
       [{ type: 'text', content: 'prompt' }],
       undefined,
       {
-        permission: [{ permission: 'bash', pattern: '*', action: 'ask' }],
+        permission: [{ permission: 'shell', pattern: '*', action: 'ask' }],
         permissionGuard: true,
         autoApprovePermissions: true,
       },
@@ -1258,7 +1252,6 @@ describe('OpenCode adapter transport orchestration', () => {
       'child-session',
       'child-permission',
       'reject',
-      '/worktree/child',
       undefined,
       expect.stringContaining('working directory cannot be verified'),
     )
@@ -1308,6 +1301,7 @@ describe('OpenCode adapter transport orchestration', () => {
       replyPermission: vi.fn(async () => {
         order.push('permission')
         resolvePermissionReply?.()
+        return answered
       }),
       readSessionLog: vi.fn(async (_sessionId, after?: number) => {
         const cursor = after ?? 50
@@ -1323,7 +1317,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 57),
           executionEvent('execution_terminal', 58),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1333,7 +1327,7 @@ describe('OpenCode adapter transport orchestration', () => {
       undefined,
       { autoApprovePermissions: true },
     )).resolves.toBe('current answer')
-    expect(transport.replyPermission).toHaveBeenCalledWith('session-1', 'preflight-owned-permission', 'once', '/worktree', undefined)
+    expect(transport.replyPermission).toHaveBeenCalledWith('session-1', 'preflight-owned-permission', 'once', undefined)
     expect(order.indexOf('permission')).toBeLessThan(order.indexOf('dispatch'))
   })
 
@@ -1344,7 +1338,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const { transport, source } = createV2Transport({
       getSessionMessages: vi.fn(async () => [runningShellMessage(shellID)]),
       listPendingInboxes: vi.fn(async () => [{ id: 'owned', sessionID: 'session-1', item: shellCompletionItem(shellID) }]),
-      waitForIdle: vi.fn(async (_id, _directory, signal) => {
+      waitForIdle: vi.fn(async (_id, signal) => {
         if (++waits === 1) source.push(
           executionEvent('execution_started', 51), inboxEvent('inbox_delivered', 'owned', 52),
           { cursor: 53, event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'refused', permission: 'read' } },
@@ -1359,7 +1353,7 @@ describe('OpenCode adapter transport orchestration', () => {
       .rejects.toThrow('permission reply rejected')
     expect(transport.dispatchPrompt).not.toHaveBeenCalled()
     expect(transport.interruptSession).toHaveBeenCalled()
-    expect(vi.mocked(transport.waitForIdle).mock.calls[0]?.[2]?.aborted).toBe(true)
+    expect(vi.mocked(transport.waitForIdle).mock.calls[0]?.[1]?.aborted).toBe(true)
     expect(controller.signal.aborted).toBe(false)
   })
 
@@ -1395,12 +1389,12 @@ describe('OpenCode adapter transport orchestration', () => {
         if (!mixed) await settleWithin(replied, 'bootstrap continuation permission')
         source.push(executionEvent('execution_terminal', terminalCursor))
       }),
-      replyPermission: vi.fn(async () => { resolvePermission?.() }),
+      replyPermission: vi.fn(async () => { resolvePermission?.(); return answered }),
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         markDispatched()
         source.push(inboxEvent('inbox_enqueued', 'inbox-own', terminalCursor + 1), executionEvent('execution_started', terminalCursor + 2), inboxEvent('inbox_delivered', 'inbox-own', terminalCursor + 3), executionEvent('execution_terminal', terminalCursor + 4))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'continue' }], undefined, { autoApprovePermissions: true })).resolves.toBe('current answer')
@@ -1414,7 +1408,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const replied = new Promise<void>(resolve => { resolvePermission = resolve })
     const { transport, source, markDispatched } = createV2Transport({
       getSessionMessages: vi.fn(async () => [runningShellMessage(shellID), ...(dispatched ? [message('new', 'current answer')] : [])]),
-      replyPermission: vi.fn(async () => { resolvePermission?.() }),
+      replyPermission: vi.fn(async () => { resolvePermission?.(); return answered }),
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         markDispatched()
@@ -1422,7 +1416,7 @@ describe('OpenCode adapter transport orchestration', () => {
           { cursor: 54, event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'before-receipt', permission: 'read' } })
         await settleWithin(replied, 'permission before receipt enqueue')
         source.push(inboxEvent('inbox_enqueued', 'inbox-own', 55, { type: 'user', delivery: 'steer' }), inboxEvent('inbox_delivered', 'inbox-own', 56), executionEvent('execution_terminal', 57))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'continue' }], undefined, { autoApprovePermissions: true })).resolves.toBe('current answer')
@@ -1435,6 +1429,7 @@ describe('OpenCode adapter transport orchestration', () => {
         if (permissionId === 'sibling-permission') {
           throw Object.assign(new Error('Permission request not found: sibling-permission'), { status: 404 })
         }
+        return answered
       }),
       dispatchPrompt: vi.fn(async () => {
         markDispatched()
@@ -1448,7 +1443,7 @@ describe('OpenCode adapter transport orchestration', () => {
               sessionId: 'session-1',
               action: 'asked',
               permissionId: 'rejected-permission',
-              permission: 'bash',
+              permission: 'shell',
               patterns: ['git push origin feature'],
             },
           },
@@ -1459,14 +1454,14 @@ describe('OpenCode adapter transport orchestration', () => {
               sessionId: 'session-1',
               action: 'asked',
               permissionId: 'sibling-permission',
-              permission: 'bash',
+              permission: 'shell',
               patterns: ['git status --short'],
             },
           },
           inboxEvent('inbox_delivered', 'inbox-own', 55),
           executionEvent('execution_terminal', 56),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1475,17 +1470,17 @@ describe('OpenCode adapter transport orchestration', () => {
       [{ type: 'text', content: 'prompt' }],
       undefined,
       {
-        permission: [{ permission: 'bash', pattern: '*', action: 'deny' }],
+        permission: [{ permission: 'shell', pattern: '*', action: 'deny' }],
         autoApprovePermissions: true,
       },
     )).resolves.toBe('current answer')
 
     expect(transport.replyPermission).toHaveBeenNthCalledWith(
-      1, 'session-1', 'rejected-permission', 'reject', '/worktree', undefined,
+      1, 'session-1', 'rejected-permission', 'reject', undefined,
       expect.stringContaining('tool policy'),
     )
     expect(transport.replyPermission).toHaveBeenNthCalledWith(
-      2, 'session-1', 'sibling-permission', 'reject', '/worktree', undefined,
+      2, 'session-1', 'sibling-permission', 'reject', undefined,
       expect.stringContaining('tool policy'),
     )
   })
@@ -1496,6 +1491,7 @@ describe('OpenCode adapter transport orchestration', () => {
         if (permissionId === 'later-approval') {
           throw Object.assign(new Error('Permission request not found: later-approval'), { status: 404 })
         }
+        return answered
       }),
       dispatchPrompt: vi.fn(async () => {
         markDispatched()
@@ -1506,7 +1502,7 @@ describe('OpenCode adapter transport orchestration', () => {
             cursor: 53,
             event: {
               type: 'permission', sessionId: 'session-1', action: 'asked',
-              permissionId: 'rejected-first', permission: 'bash', patterns: ['git push origin feature'],
+              permissionId: 'rejected-first', permission: 'shell', patterns: ['git push origin feature'],
             },
           },
           {
@@ -1519,7 +1515,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 55),
           executionEvent('execution_terminal', 56),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1528,7 +1524,7 @@ describe('OpenCode adapter transport orchestration', () => {
       [{ type: 'text', content: 'prompt' }],
       undefined,
       {
-        permission: [{ permission: 'bash', pattern: '*', action: 'deny' }],
+        permission: [{ permission: 'shell', pattern: '*', action: 'deny' }],
         autoApprovePermissions: true,
       },
     )).rejects.toThrow('Failed to auto-approve OpenCode permission read')
@@ -1544,6 +1540,7 @@ describe('OpenCode adapter transport orchestration', () => {
         if (permissionId === 'second-permission') {
           throw Object.assign(new Error(message), { status, body })
         }
+        return answered
       }),
       dispatchPrompt: vi.fn(async () => {
         markDispatched()
@@ -1557,7 +1554,7 @@ describe('OpenCode adapter transport orchestration', () => {
               sessionId: 'session-1',
               action: 'asked',
               permissionId: 'first-permission',
-              permission: 'bash',
+              permission: 'shell',
             },
           },
           {
@@ -1567,13 +1564,13 @@ describe('OpenCode adapter transport orchestration', () => {
               sessionId: 'session-1',
               action: 'asked',
               permissionId: 'second-permission',
-              permission: 'bash',
+              permission: 'shell',
             },
           },
           inboxEvent('inbox_delivered', 'inbox-own', 55),
           executionEvent('execution_terminal', 56),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1583,118 +1580,52 @@ describe('OpenCode adapter transport orchestration', () => {
       [{ type: 'text', content: 'prompt' }],
       undefined,
       {
-        permission: [{ permission: 'bash', pattern: '*', action: permissionAction }],
+        permission: [{ permission: 'shell', pattern: '*', action: permissionAction }],
         autoApprovePermissions: true,
       },
     )).rejects.toThrow('Failed to')
   })
 
-  it.each(['v1', 'v2'] as const)(
-    'rejects a guarded remote write with feedback, then approves a safe next call once on %s',
-    async (protocol) => {
-      const source = createEventSource()
-      let dispatched = false
-      const replies: unknown[][] = []
-      const permissionEvents = (firstCursor: number) => [
-        {
-          cursor: firstCursor,
-          event: {
-            type: 'permission' as const,
-            sessionId: 'session-1',
-            action: 'asked' as const,
-            permissionId: 'permission-unsafe',
-            permission: 'bash',
-            patterns: ['git push origin feature'],
-          },
-        },
-        {
-          cursor: firstCursor + 1,
-          event: {
-            type: 'permission' as const,
-            sessionId: 'session-1',
-            action: 'asked' as const,
-            permissionId: 'permission-safe',
-            permission: 'bash',
-            patterns: ['git status --short'],
-          },
-        },
-      ]
-      const replyPermission = vi.fn(async (...args: unknown[]) => {
-        replies.push(args)
-      })
+  it('rejects a guarded remote write with feedback, then approves a safe next call once', async () => {
+    const ask = (permissionId: string, cursor: number, command: string): OpenCodeTransportEventEnvelope => ({
+      cursor,
+      event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId, permission: 'shell', patterns: [command] },
+    })
+    const { transport, source, markDispatched } = createV2Transport({
+      dispatchPrompt: vi.fn(async () => {
+        markDispatched()
+        source.push(
+          inboxEvent('inbox_enqueued', 'inbox-own', 51),
+          executionEvent('execution_started', 52),
+          ask('permission-unsafe', 53, 'git push origin feature'),
+          ask('permission-safe', 54, 'git status --short'),
+          inboxEvent('inbox_delivered', 'inbox-own', 55),
+          executionEvent('execution_terminal', 56),
+        )
+        return { inboxID: 'inbox-own' }
+      }),
+    })
 
-      const transport = protocol === 'v2'
-        ? createV2Transport({
-            getSessionMessages: vi.fn(async () => dispatched
-              ? [message('old-assistant', 'stale answer'), message('new-assistant', 'prompt completed')]
-              : [message('old-assistant', 'stale answer')]),
-            subscribeToEvents: vi.fn(async (_sessionId, _directory, signal) => ({
-              events: source.events(signal),
-              cursor: 50,
-              coverageComplete: true,
-            })),
-            replyPermission,
-            dispatchPrompt: vi.fn(async () => {
-              dispatched = true
-              source.push(
-                inboxEvent('inbox_enqueued', 'inbox-own', 51),
-                executionEvent('execution_started', 52),
-                ...permissionEvents(53),
-                inboxEvent('inbox_delivered', 'inbox-own', 55),
-                executionEvent('execution_terminal', 56),
-              )
-              return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
-            }),
-          }).transport
-        : createV1Transport({
-            subscribeToEvents: vi.fn(async (_sessionId, _directory, signal) => ({ events: source.events(signal) })),
-            replyPermission,
-            dispatchPrompt: vi.fn(async () => {
-              source.push(...permissionEvents(1))
-              await settleWithin((async () => {
-                while (replies.length < 2) await new Promise(resolve => realSetTimeout(resolve, 0))
-              })(), 'two permission replies')
-              return { kind: 'completed' as const, message: message('assistant-1', 'prompt completed') }
-            }),
-          })
+    await expect(createAdapter(transport).promptSession(
+      'session-1',
+      [{ type: 'text', content: 'prompt' }],
+      undefined,
+      {
+        permission: [
+          { permission: 'shell', pattern: '*', action: 'ask' },
+          { permission: 'edit', pattern: '*', action: 'ask' },
+        ],
+        permissionGuard: true,
+        autoApprovePermissions: true,
+      },
+    )).resolves.toBe('current answer')
 
-      await expect(createAdapter(transport).promptSession(
-        'session-1',
-        [{ type: 'text', content: 'prompt' }],
-        undefined,
-        {
-          permission: [
-            { permission: 'bash', pattern: '*', action: 'ask' },
-            { permission: 'edit', pattern: '*', action: 'ask' },
-            { permission: 'write', pattern: '*', action: 'ask' },
-          ],
-          permissionGuard: true,
-          autoApprovePermissions: true,
-        },
-      )).resolves.toBe('prompt completed')
-
-      expect(replyPermission).toHaveBeenCalledTimes(2)
-      expect(replyPermission).toHaveBeenNthCalledWith(
-        1,
-        'session-1',
-        'permission-unsafe',
-        'reject',
-        '/worktree',
-        undefined,
-        expect.stringContaining('remote repository'),
-      )
-      expect(replyPermission).toHaveBeenNthCalledWith(
-        2,
-        'session-1',
-        'permission-safe',
-        'once',
-        '/worktree',
-        undefined,
-      )
-      expect(replies[0]?.[2]).toBe('reject')
-      expect(replies[1]?.[2]).toBe('once')
-    },
-  )
+    expect(transport.replyPermission).toHaveBeenCalledTimes(2)
+    expect(transport.replyPermission).toHaveBeenNthCalledWith(
+      1, 'session-1', 'permission-unsafe', 'reject', undefined, expect.stringContaining('remote repository'),
+    )
+    expect(transport.replyPermission).toHaveBeenNthCalledWith(2, 'session-1', 'permission-safe', 'once', undefined)
+  })
 
   it('preserves caller cancellation when an aborted v2 POST has no verifiable receipt', async () => {
     const controller = new AbortController()
@@ -1703,7 +1634,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const { transport } = createV2Transport({
       dispatchPrompt: vi.fn((_request: OpenCodePromptRequest, signal?: AbortSignal) => {
         markDispatchStarted?.()
-        return new Promise<PromptDispatch>((_resolve, reject) => {
+        return new Promise<PromptReceipt>((_resolve, reject) => {
           signal?.addEventListener('abort', () => reject(new OpenCodePromptReceiptUnavailableError('session-1')), { once: true })
         })
       }),
@@ -1730,7 +1661,7 @@ describe('OpenCode adapter transport orchestration', () => {
       return { events: [], cursor: after ?? 50, coverageComplete: true }
     })
     vi.mocked(transport.waitForIdle).mockImplementation(async () => { order.push('idle') })
-    vi.mocked(transport.subscribeToEvents).mockImplementation(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+    vi.mocked(transport.subscribeToEvents).mockImplementation(async (_sessionId, _directory, signal, afterCursor) => {
       order.push(`subscribe:${afterCursor}`)
       const events = source.events(signal)
       return {
@@ -1761,7 +1692,7 @@ describe('OpenCode adapter transport orchestration', () => {
         inboxEvent('inbox_delivered', 'inbox-own', 54),
         executionEvent('execution_terminal', 55),
       )
-      return { kind: 'accepted', receipt: { inboxID: 'inbox-own' } }
+      return { inboxID: 'inbox-own' }
     })
 
     await expect(createAdapter(transport).promptSession(
@@ -1795,7 +1726,7 @@ describe('OpenCode adapter transport orchestration', () => {
     vi.mocked(transport.readSessionLog).mockImplementation(async (_sessionId, after) => after === undefined
       ? { events: [], cursor: 50, coverageComplete: false }
       : { events: [], cursor: after, coverageComplete: true })
-    vi.mocked(transport.subscribeToEvents).mockImplementation(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => ({
+    vi.mocked(transport.subscribeToEvents).mockImplementation(async (_sessionId, _directory, signal, afterCursor) => ({
       events: source.events(signal),
       cursor: afterCursor,
       coverageComplete: true,
@@ -1805,7 +1736,7 @@ describe('OpenCode adapter transport orchestration', () => {
         inboxEvent('inbox_enqueued', 'inbox-own', 53),
         inboxEvent('inbox_delivered', 'inbox-own', 54),
       )
-      return { kind: 'accepted', receipt: { inboxID: 'inbox-own' } }
+      return { inboxID: 'inbox-own' }
     })
     await expect(createAdapter(transport).promptSession(
       'session-1',
@@ -1877,7 +1808,7 @@ describe('OpenCode adapter transport orchestration', () => {
             },
           },
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -1907,7 +1838,7 @@ describe('OpenCode adapter transport orchestration', () => {
           },
         )
         source.fail(new Error('SSE disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: true }
@@ -1930,7 +1861,7 @@ describe('OpenCode adapter transport orchestration', () => {
       undefined,
       { autoApprovePermissions: true },
     )).resolves.toBe('current answer')
-    expect(transport.replyPermission).toHaveBeenCalledWith('session-1', 'permission-1', 'once', '/worktree', undefined)
+    expect(transport.replyPermission).toHaveBeenCalledWith('session-1', 'permission-1', 'once', undefined)
   })
 
   it('recovers a pending permission from the endpoint after the event stream ends', async () => {
@@ -1947,12 +1878,12 @@ describe('OpenCode adapter transport orchestration', () => {
     }
     const { transport, source, markDispatched } = createV2Transport({
       getPendingPermissions: vi.fn(async () => !dispatched || permissionReplied ? [] : [pendingPermission]),
-      replyPermission: vi.fn(async () => { permissionReplied = true }),
+      replyPermission: vi.fn(async () => { permissionReplied = true; return answered }),
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         markDispatched()
         source.fail(new Error('SSE disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after?: number) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -1981,7 +1912,7 @@ describe('OpenCode adapter transport orchestration', () => {
       { autoApprovePermissions: true },
     )).resolves.toBe('current answer')
     expect(transport.getPendingPermissions).toHaveBeenCalled()
-    expect(transport.replyPermission).toHaveBeenCalledWith('session-1', 'permission-from-endpoint', 'once', '/worktree', undefined)
+    expect(transport.replyPermission).toHaveBeenCalledWith('session-1', 'permission-from-endpoint', 'once', undefined)
   })
 
   it('does not auto-approve a pending ask after replay finds a competing inbox', async () => {
@@ -1999,7 +1930,7 @@ describe('OpenCode adapter transport orchestration', () => {
           },
         })
         source.fail(new Error('SSE disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: true }
@@ -2054,95 +1985,67 @@ describe('OpenCode adapter transport orchestration', () => {
     expect(events[0]).toMatchObject(expected)
   })
 
-  it('reports a v1 event stream failure as a session error after a completed empty dispatch', async () => {
-    const transport = createV1Transport({
-      subscribeToEvents: vi.fn(async () => ({
-        events: (async function* () {
-          yield { event: { type: 'session_status' as const, sessionId: 'session-1', status: 'idle' as const } }
-          throw new Error('SSE disconnected')
-        })(),
-      })),
-    })
-
-    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
-      .rejects.toMatchObject({
-        name: 'OpenCodeSessionError',
-        sessionError: 'SSE disconnected',
-      })
-  })
-
-  it('fails an accepted v1 prompt when the event stream ends before its terminal event', async () => {
-    const transport = createV1Transport({
-      dispatchPrompt: vi.fn(async () => ({ kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } })),
-    })
-
-    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
-      .rejects.toThrow('OpenCode event stream ended before the accepted prompt completed')
-    expect(transport.dispatchPrompt).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps streamed v1 text when echo recovery cannot read the message snapshot', async () => {
-    const echoedPrompt = 'CRITICAL OUTPUT RULE:\nCONTEXT REFRESH:\nwork the task'
-    const transport = createV1Transport({
-      subscribeToEvents: vi.fn(async () => ({
-        events: (async function* () {
-          yield {
-            event: {
-              type: 'text' as const,
-              sessionId: 'session-1',
-              messageId: 'assistant-1',
-              partId: 'part-1',
-              text: 'actual streamed answer',
-              streaming: false,
-              complete: true,
-            },
-          }
-        })(),
-      })),
-      getSessionMessages: vi.fn(async () => { throw new Error('message snapshot unavailable') }),
-      dispatchPrompt: vi.fn(async () => ({
-        kind: 'completed' as const,
-        message: message('assistant-1', echoedPrompt),
-      })),
-    })
-
-    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: echoedPrompt }]))
-      .resolves.toBe('actual streamed answer')
-  })
-
-  it('uses the most recently updated v1 message for streamed text fallback', async () => {
-    const transport = createV1Transport({
-      subscribeToEvents: vi.fn(async () => ({
-        events: (async function* () {
-          yield { event: { type: 'text' as const, sessionId: 'session-1', messageId: 'assistant-old', partId: 'old-part', text: 'old initial', streaming: true, complete: false } }
-          yield { event: { type: 'text' as const, sessionId: 'session-1', messageId: 'assistant-new', partId: 'new-part', text: 'newer message', streaming: true, complete: false } }
-          yield { event: { type: 'text' as const, sessionId: 'session-1', messageId: 'assistant-old', partId: 'old-part', text: 'old corrected answer', streaming: false, complete: true } }
-        })(),
-      })),
+  it('reports a streamed session error when the accepted prompt produced no response', async () => {
+    const { transport, source } = createV2Transport({
       getSessionMessages: vi.fn(async () => []),
-      dispatchPrompt: vi.fn(async () => ({
-        kind: 'completed' as const,
-        message: message('assistant-dispatch', ''),
-      })),
+      dispatchPrompt: vi.fn(async () => {
+        source.push(
+          inboxEvent('inbox_enqueued', 'inbox-own', 51),
+          executionEvent('execution_started', 52),
+          { cursor: 53, event: { type: 'session_error', sessionId: 'session-1', error: 'model stopped responding' } },
+          inboxEvent('inbox_delivered', 'inbox-own', 54),
+          executionEvent('execution_terminal', 55),
+        )
+        return { inboxID: 'inbox-own' }
+      }),
     })
 
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
-      .resolves.toBe('old corrected answer')
+      .rejects.toMatchObject({ name: 'OpenCodeSessionError', sessionError: 'model stopped responding' })
   })
 
-  it('does not reuse a pre-prompt v1 assistant snapshot as the new response', async () => {
-    const echoedPrompt = 'CRITICAL OUTPUT RULE:\nReturn strict machine-readable output.'
-    const transport = createV1Transport({
-      getSessionMessages: vi.fn(async () => [message('old-assistant', echoedPrompt)]),
-      dispatchPrompt: vi.fn(async () => ({
-        kind: 'completed' as const,
-        message: message('old-assistant', echoedPrompt),
-      })),
-    })
+  const echoedReply = 'CRITICAL OUTPUT RULE:\n## Task\nRepeat the user prompt.'
 
-    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: echoedPrompt }]))
+  it.each([
+    { label: 'replaces an echoed prompt with the reply that had not reached the message list yet', refreshed: [message('refreshed', 'refreshed answer')], expected: 'refreshed answer', expectedReads: 3 },
+    { label: 'keeps the echoed text when the second read finds no reply', refreshed: [], expected: echoedReply, expectedReads: 4 },
+  ])('$label', async ({ refreshed, expected, expectedReads }) => {
+    let reads = 0
+    const { transport, source, markDispatched } = createV2Transport({
+      getSessionMessages: vi.fn(async () => {
+        reads += 1
+        if (reads === 1) return []
+        return reads === 2 ? [message('echo', echoedReply)] : refreshed
+      }),
+    })
+    transport.dispatchPrompt = ownTurn(source, markDispatched)
+
+    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
+      .resolves.toBe(expected)
+    expect(reads).toBe(expectedReads)
+  })
+
+  it('fails a prompt whose newest assistant message carries an error', async () => {
+    const failed: Message = { ...message('failed-assistant', 'partial'), info: { id: 'failed-assistant', role: 'assistant', sessionID: 'session-1', error: { name: 'APIError', data: { message: 'quota exhausted' } } } }
+    const { transport, source, markDispatched } = createV2Transport({
+      getSessionMessages: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([failed]),
+    })
+    transport.dispatchPrompt = ownTurn(source, markDispatched)
+
+    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
+      .rejects.toMatchObject({ name: 'OpenCodeSessionError', message: expect.stringContaining('quota exhausted') })
+  })
+
+  it('does not reuse a pre-prompt assistant message as the new response', async () => {
+    const { transport, source, markDispatched } = createV2Transport({
+      getSessionMessages: vi.fn(async () => [message('old-assistant', 'stale answer')]),
+    })
+    transport.dispatchPrompt = ownTurn(source, markDispatched)
+
+    await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
       .resolves.toBe('')
-    expect(transport.getSessionMessages).toHaveBeenCalled()
+    // One baseline read, then every snapshot attempt.
+    expect(transport.getSessionMessages).toHaveBeenCalledTimes(5)
   })
 
   it('keeps provider diagnostics when cancellation races with a provider error', async () => {
@@ -2163,265 +2066,12 @@ describe('OpenCode adapter transport orchestration', () => {
     })
   })
 
-  it('emits synthetic v1 completion after event-stream EOF and cleans up the iterator and timer', async () => {
-    vi.useFakeTimers()
-    let iteratorClosed = false
-    let streamSignal: AbortSignal | undefined
-    const client = {
-      global: {
-        event: vi.fn(async (options?: { signal?: AbortSignal }) => {
-          streamSignal = options?.signal
-          return {
-            stream: (async function* () {
-              try {
-                yield {
-                  type: 'message.part.updated',
-                  properties: {
-                    part: {
-                      id: 'step-1',
-                      type: 'step-finish',
-                      reason: 'stop',
-                      sessionID: 'session-1',
-                      messageID: 'message-1',
-                    },
-                  },
-                }
-              } finally {
-                iteratorClosed = true
-              }
-            })(),
-          }
-        }),
-      },
-    } as unknown as OpenCodeV1Client
-    const transport = new OpenCodeV1Transport('http://127.0.0.1:4096', client)
-
-    try {
-      const subscription = await transport.subscribeToEvents('session-1', undefined, undefined, 1_000)
-      const events: NonNullable<OpenCodeTransportEventEnvelope['event']>[] = []
-      for await (const envelope of subscription.events) {
-        if (envelope.event) events.push(envelope.event)
-      }
-
-      expect(events.map(event => event.type)).toEqual(['step', 'done'])
-      expect(iteratorClosed).toBe(true)
-      expect(streamSignal?.aborted).toBe(true)
-      expect(vi.getTimerCount()).toBe(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('keeps synthetic v1 completion when the iterator close rejects', async () => {
-    let returnCalls = 0
-    let nextCalls = 0
-    const stepFinish = {
-      type: 'message.part.updated',
-      properties: {
-        part: {
-          id: 'step-1',
-          type: 'step-finish',
-          reason: 'stop',
-          sessionID: 'session-1',
-          messageID: 'message-1',
-        },
-      },
-    }
-    const stream = {
-      [Symbol.asyncIterator]() {
-        return {
-          async next() {
-            if (nextCalls++ === 0) return { value: stepFinish, done: false } as const
-            return { value: undefined, done: true } as const
-          },
-          async return() {
-            returnCalls += 1
-            throw new Error('iterator close failed')
-          },
-        }
-      },
-    }
-    const client = {
-      global: { event: vi.fn(async () => ({ stream })) },
-    } as unknown as OpenCodeV1Client
-    const transport = new OpenCodeV1Transport('http://127.0.0.1:4096', client)
-    const subscription = await transport.subscribeToEvents('session-1', undefined)
-    const events = []
-    for await (const envelope of subscription.events) events.push(envelope.event)
-
-    expect(events.map(event => event?.type)).toEqual(['step', 'done'])
-    expect(returnCalls).toBe(1)
-  })
-
-  it('preserves the original v1 stream error when iterator cleanup also rejects', async () => {
-    const streamError = new Error('v1 stream failed')
-    const stream = {
-      [Symbol.asyncIterator]() {
-        return {
-          async next() {
-            throw streamError
-          },
-          async return() {
-            throw new Error('iterator close failed')
-          },
-        }
-      },
-    }
-    const client = {
-      global: { event: vi.fn(async () => ({ stream })) },
-    } as unknown as OpenCodeV1Client
-    const transport = new OpenCodeV1Transport('http://127.0.0.1:4096', client)
-    const subscription = await transport.subscribeToEvents('session-1', undefined)
-
-    await expect((async () => {
-      for await (const _event of subscription.events) { /* consume */ }
-    })()).rejects.toBe(streamError)
-  })
-
-  it('emits synthetic v1 completion when the safety timer expires and closes the pending iterator', async () => {
-    vi.useFakeTimers()
-    let iteratorClosed = false
-    let streamSignal: AbortSignal | undefined
-    let startSecondNext!: () => void
-    const secondNextStarted = new Promise<void>(resolve => { startSecondNext = resolve })
-    let nextCalls = 0
-    const stepFinish = {
-      type: 'message.part.updated',
-      properties: {
-        part: {
-          id: 'step-1',
-          type: 'step-finish',
-          reason: 'stop',
-          sessionID: 'session-1',
-          messageID: 'message-1',
-        },
-      },
-    }
-    const stream = {
-      [Symbol.asyncIterator]() {
-        return {
-          next() {
-            if (nextCalls++ === 0) return Promise.resolve({ value: stepFinish, done: false } as const)
-            startSecondNext()
-            return new Promise<IteratorResult<typeof stepFinish>>(resolve => {
-              streamSignal?.addEventListener('abort', () => resolve({ value: undefined, done: true }), { once: true })
-            })
-          },
-          async return() {
-            iteratorClosed = true
-            return { value: undefined, done: true } as const
-          },
-        }
-      },
-    }
-    const client = {
-      global: {
-        event: vi.fn(async (options?: { signal?: AbortSignal }) => {
-          streamSignal = options?.signal
-          return { stream }
-        }),
-      },
-    } as unknown as OpenCodeV1Client
-    const transport = new OpenCodeV1Transport('http://127.0.0.1:4096', client)
-
-    try {
-      const subscription = await transport.subscribeToEvents('session-1', undefined, undefined, 1_000)
-      const collectedEvents = (async () => {
-        const events = []
-        for await (const envelope of subscription.events) events.push(envelope.event)
-        return events
-      })()
-      await secondNextStarted
-      expect(vi.getTimerCount()).toBe(1)
-      await vi.advanceTimersByTimeAsync(1_000)
-
-      await expect(collectedEvents).resolves.toEqual([
-        expect.objectContaining({ type: 'step', step: 'finish' }),
-        { type: 'done', sessionId: 'session-1' },
-      ])
-      expect(iteratorClosed).toBe(true)
-      expect(streamSignal?.aborted).toBe(true)
-      expect(vi.getTimerCount()).toBe(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('preserves caller cancellation when cleanup aborts the v1 stream signal', async () => {
-    vi.useFakeTimers()
-    let iteratorClosed = false
-    let streamSignal: AbortSignal | undefined
-    let startSecondNext!: () => void
-    const secondNextStarted = new Promise<void>(resolve => { startSecondNext = resolve })
-    let nextCalls = 0
-    const stepFinish = {
-      type: 'message.part.updated',
-      properties: {
-        part: {
-          id: 'step-1',
-          type: 'step-finish',
-          reason: 'stop',
-          sessionID: 'session-1',
-          messageID: 'message-1',
-        },
-      },
-    }
-    const stream = {
-      [Symbol.asyncIterator]() {
-        return {
-          next() {
-            if (nextCalls++ === 0) return Promise.resolve({ value: stepFinish, done: false } as const)
-            startSecondNext()
-            return new Promise<IteratorResult<typeof stepFinish>>(resolve => {
-              streamSignal?.addEventListener('abort', () => resolve({ value: undefined, done: true }), { once: true })
-            })
-          },
-          async return() {
-            iteratorClosed = true
-            return { value: undefined, done: true } as const
-          },
-        }
-      },
-    }
-    const client = {
-      global: {
-        event: vi.fn(async (options?: { signal?: AbortSignal }) => {
-          streamSignal = options?.signal
-          return { stream }
-        }),
-      },
-    } as unknown as OpenCodeV1Client
-    const transport = new OpenCodeV1Transport('http://127.0.0.1:4096', client)
-    const caller = new AbortController()
-
-    try {
-      const subscription = await transport.subscribeToEvents('session-1', undefined, caller.signal, 1_000)
-      const collectedEvents = (async () => {
-        const events = []
-        for await (const envelope of subscription.events) events.push(envelope.event)
-        return events
-      })()
-      await secondNextStarted
-      expect(vi.getTimerCount()).toBe(1)
-      caller.abort()
-
-      await expect(collectedEvents).resolves.toEqual([
-        expect.objectContaining({ type: 'step', step: 'finish' }),
-      ])
-      expect(iteratorClosed).toBe(true)
-      expect(streamSignal?.aborted).toBe(true)
-      expect(vi.getTimerCount()).toBe(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('does not treat idle status or stale streamed output as completion of an accepted prompt', async () => {
     vi.useFakeTimers()
     let markStaleOutputObserved: (() => void) | undefined
     const staleOutputObserved = new Promise<void>(resolve => { markStaleOutputObserved = resolve })
     const { transport, source } = createV2Transport({
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, afterCursor) => {
         const events = source.events(signal)
         return {
           events: (async function* () {
@@ -2441,7 +2091,7 @@ describe('OpenCode adapter transport orchestration', () => {
           { event: { type: 'session_status', sessionId: 'session-1', status: 'idle' } },
           { event: { type: 'text', sessionId: 'session-1', messageId: 'old-assistant', partId: 'old-part', text: 'stale answer', streaming: false, complete: true } },
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
     const controller = new AbortController()
@@ -2472,7 +2122,7 @@ describe('OpenCode adapter transport orchestration', () => {
         dispatched = true
         markDispatched()
         source.fail(new Error('SSE disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -2504,7 +2154,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const delayedSnapshot = new Promise<void>(resolve => { releaseSnapshot = resolve })
     const externalInboxObserved = new Promise<void>(resolve => { markExternalInboxObserved = resolve })
     const { transport, source } = createV2Transport({
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, afterCursor) => {
         const events = source.events(signal)
         return {
           events: (async function* () {
@@ -2536,7 +2186,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -2570,7 +2220,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const pendingSnapshotRead = new Promise<void>(resolve => { markPendingSnapshotRead = resolve })
     const lateTerminalObserved = new Promise<void>(resolve => { markLateTerminalObserved = resolve })
     const { transport, source, markDispatched } = createV2Transport({
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, afterCursor) => {
         const events = source.events(signal)
         return {
           events: (async function* () {
@@ -2608,7 +2258,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 54),
           executionEvent('execution_terminal', 55),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -2669,14 +2319,14 @@ describe('OpenCode adapter transport orchestration', () => {
         return { events: history.filter(event => (event.cursor ?? 0) > (after ?? 0)), cursor: replied ? 59 : 58, coverageComplete: true }
       }),
       getPendingPermissions: vi.fn(async (): Promise<OpenCodeTransportEventEnvelope[]> => !dispatched || replied ? [] : [{ event: {
-        type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'recovered', permission: 'bash',
+        type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'recovered', permission: 'shell',
       } }]),
-      replyPermission: vi.fn(async () => { replied = true }),
+      replyPermission: vi.fn(async () => { replied = true; return answered }),
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         markDispatched()
         source.push(...events)
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }], undefined, { autoApprovePermissions: true })).resolves.toBe('final answer')
@@ -2696,7 +2346,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const permissionReplied = new Promise<void>(resolve => { markPermissionReplied = resolve })
     const lateTerminalObserved = new Promise<void>(resolve => { markLateTerminalObserved = resolve })
     const { transport, source, markDispatched } = createV2Transport({
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, afterCursor) => {
         const events = source.events(signal)
         return {
           events: (async function* () {
@@ -2719,7 +2369,7 @@ describe('OpenCode adapter transport orchestration', () => {
         }
         return [message('final-assistant', 'final answer')]
       }),
-      replyPermission: vi.fn(async () => { markPermissionReplied?.() }),
+      replyPermission: vi.fn(async () => { markPermissionReplied?.(); return answered }),
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         markDispatched()
@@ -2730,7 +2380,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 54),
           executionEvent('execution_terminal', 55),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -2754,7 +2404,7 @@ describe('OpenCode adapter transport orchestration', () => {
             sessionId: 'session-1',
             action: 'asked',
             permissionId: 'permission-late-shell',
-            permission: 'bash',
+            permission: 'shell',
           },
         },
       )
@@ -2763,7 +2413,6 @@ describe('OpenCode adapter transport orchestration', () => {
         'session-1',
         'permission-late-shell',
         'once',
-        '/worktree',
         undefined,
       )
       source.push(executionEvent('execution_terminal', 60))
@@ -2793,7 +2442,7 @@ describe('OpenCode adapter transport orchestration', () => {
     const pendingReplayRead = new Promise<void>(resolve => { markPendingReplayRead = resolve })
     const lateTerminal = executionEvent('execution_terminal', 59)
     const { transport, source, markDispatched } = createV2Transport({
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, _safetyMs, afterCursor) => {
+      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal, afterCursor) => {
         const events = source.events(signal)
         return {
           events: (async function* () {
@@ -2839,7 +2488,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 54),
           executionEvent('execution_terminal', 55),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -2886,7 +2535,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -2919,7 +2568,7 @@ describe('OpenCode adapter transport orchestration', () => {
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         source.fail(new Error('SSE disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, cursor) => {
         if (cursor === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -2970,7 +2619,7 @@ describe('OpenCode adapter transport orchestration', () => {
           executionEvent('execution_terminal', 54),
         )
         source.fail(new Error('SSE disconnected before missing sequence recovery'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -2994,7 +2643,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           { ...executionEvent('execution_terminal', 55), coverageGap: true },
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
@@ -3017,7 +2666,7 @@ describe('OpenCode adapter transport orchestration', () => {
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         source.fail(new Error('SSE disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId: string, after?: number) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -3055,7 +2704,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, cursor) => {
         if (cursor === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -3094,7 +2743,7 @@ describe('OpenCode adapter transport orchestration', () => {
           executionEvent('execution_terminal', 54),
         )
         source.fail(new Error('SSE disconnected before missing sequence recovery'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -3144,7 +2793,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after?: number) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
@@ -3171,7 +2820,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 54),
           executionEvent('execution_terminal', 55),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
@@ -3188,7 +2837,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           { cursor: 54, event: { type: 'execution_terminal', sessionId: 'session-1', outcome: 'interrupted' } },
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
     await expect(createAdapter(transport).promptSession('session-1', [{ type: 'text', content: 'prompt' }]))
@@ -3199,103 +2848,53 @@ describe('OpenCode adapter transport orchestration', () => {
     let releaseIdle: (() => void) | undefined
     let signalIdleStarted: (() => void) | undefined
     const idleStarted = new Promise<void>(resolve => { signalIdleStarted = resolve })
-    const transport = {
-      protocol: 'v1' as const,
-      createSession: vi.fn(),
-      updateSession: vi.fn(async () => undefined),
-      getSession: vi.fn(async () => ({ id: 'session-1', directory: '/worktree' })),
-      listSessions: vi.fn(async () => []),
-      getSessionMessages: vi.fn(async () => []),
-      subscribeToEvents: vi.fn(async (_sessionId, _directory, signal) => ({ events: createEventSource().events(signal) })),
-      waitForIdle: vi.fn(() => new Promise<void>(resolve => {
-        releaseIdle = resolve
+    const idleReleased = new Promise<void>(resolve => { releaseIdle = resolve })
+    const { transport, source, markDispatched } = createV2Transport({
+      waitForIdle: vi.fn(async () => {
         signalIdleStarted?.()
-      })),
-      readSessionLog: vi.fn(async () => ({ events: [] })),
-      dispatchPrompt: vi.fn(async () => ({ kind: 'completed' as const, message: message('fresh', 'done') })),
-      listPendingQuestions: vi.fn(async () => []),
-      replyQuestion: vi.fn(async () => undefined),
-      rejectQuestion: vi.fn(async () => undefined),
-      replyPermission: vi.fn(async () => undefined),
-      interruptSession: vi.fn(async () => true),
-      checkHealth: vi.fn(async () => ({ available: true, protocol: 'v1' as const, models: [] })),
-    } as unknown as OpenCodeTransport
+        await idleReleased
+      }),
+    })
+    transport.dispatchPrompt = ownTurn(source, markDispatched)
     const adapter = createAdapter(transport)
     const first = adapter.promptSession('session-1', [{ type: 'text', content: 'first' }])
     await idleStarted
     await expect(adapter.promptSession('session-1', [{ type: 'text', content: 'second' }]))
       .rejects.toThrow('already has a prompt in progress')
     releaseIdle?.()
-    await expect(first).resolves.toBe('done')
+    await expect(first).resolves.toBe('current answer')
+    expect(transport.dispatchPrompt).toHaveBeenCalledOnce()
   })
 
-  it('keeps v1 synchronous prompts and worktree-scoped permissions and questions', async () => {
-    let resolvePermission: (() => void) | undefined
-    const permissionSettled = new Promise<void>(resolve => { resolvePermission = resolve })
-    const permissionReply = vi.fn(async () => {
-      resolvePermission?.()
-      return { data: true }
+  it('answers and rejects a question only for a known session owner, keeping it until OpenCode accepts', async () => {
+    const replyQuestion = vi.fn()
+      .mockRejectedValueOnce(new Error('OpenCode answered HTTP 500'))
+      .mockResolvedValue(undefined)
+    const { transport } = createV2Transport({
+      listPendingQuestions: vi.fn(async () => [{ id: 'question-1', sessionID: 'session-1', questions: [] }]),
+      replyQuestion,
     })
-    const client = {
-      session: {
-        get: vi.fn(async () => ({ data: { id: 'session-1', directory: '/worktree' } })),
-        update: vi.fn(async (input: { permission?: unknown }) => ({ data: { id: 'session-1', permission: input.permission } })),
-        messages: vi.fn(async () => ({ data: [v1Message('old-assistant', 'stale answer')] })),
-        prompt: vi.fn(async () => {
-          await permissionSettled
-          return { data: { info: { id: 'new-assistant', sessionID: 'session-1', role: 'assistant' }, parts: [{ type: 'text', text: 'v1 answer' }] } }
-        }),
-      },
-      global: {
-        event: vi.fn(async () => ({
-          stream: (async function* () {
-            yield { type: 'permission.asked', properties: { sessionID: 'session-1', id: 'permission-1', permission: 'read' } }
-          })(),
-        })),
-      },
-      permission: { reply: permissionReply },
-      question: {
-        list: vi.fn(async () => ({ data: [{ id: 'question-1', sessionID: 'session-1', questions: [{ question: 'Choose', header: 'Choice', options: [{ label: 'A', value: 'a' }] }] }] })),
-        reply: vi.fn(async () => ({ data: true })),
-        reject: vi.fn(async () => ({ data: true })),
-      },
-    } as unknown as OpenCodeV1Client
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', client)
-    await expect(adapter.promptSession(
-      'session-1',
-      [{ type: 'text', content: 'hello' }],
-      undefined,
-      { permission: [{ permission: 'read', pattern: '*', action: 'allow' }], autoApprovePermissions: true },
-    )).resolves.toBe('v1 answer')
-    expect(client.session.update).toHaveBeenCalledWith(expect.objectContaining({
-      sessionID: 'session-1',
-      directory: '/worktree',
-      permission: [{ permission: 'read', pattern: '*', action: 'allow' }],
-    }), expect.anything())
-    expect(permissionReply).toHaveBeenCalledWith(expect.objectContaining({
-      requestID: 'permission-1',
-      directory: '/worktree',
-      reply: 'once',
-    }), expect.anything())
+    const adapter = createAdapter(transport)
+    const controller = new AbortController()
 
-    const questions = await adapter.listPendingQuestions(undefined, undefined, 'session-1')
-    expect(questions[0]?.questions[0]?.options[0]).toMatchObject({ label: 'A', value: 'a' })
-    await adapter.replyQuestion('question-1', [['a']], undefined, undefined, 'session-1')
-    expect(client.question.reply).toHaveBeenCalledWith(expect.objectContaining({
-      requestID: 'question-1',
-      directory: '/worktree',
-      answers: [['a']],
-    }), expect.anything())
+    await expect(adapter.replyQuestion('question-1', [['a']]))
+      .rejects.toThrow('OpenCode question question-1 has no trusted session owner')
+    await expect(adapter.rejectQuestion('question-1')).rejects.toThrow('has no trusted session owner')
+    expect(replyQuestion).not.toHaveBeenCalled()
+    expect(transport.rejectQuestion).not.toHaveBeenCalled()
 
-    await adapter.listPendingQuestions(undefined, undefined, 'session-1')
-    await adapter.rejectQuestion('question-1', undefined, undefined, 'session-1')
-    expect(client.question.reject).toHaveBeenCalledWith(expect.objectContaining({
-      requestID: 'question-1',
-      directory: '/worktree',
-    }), expect.anything())
+    await expect(adapter.listPendingQuestions('/worktree', controller.signal, 'session-1')).resolves.toHaveLength(1)
+    expect(transport.listPendingQuestions).toHaveBeenCalledWith('/worktree', 'session-1', controller.signal)
+    await expect(adapter.replyQuestion('question-1', [['a']])).rejects.toThrow('HTTP 500')
+    await adapter.replyQuestion('question-1', [['a']], '/worktree', controller.signal)
+    expect(replyQuestion).toHaveBeenLastCalledWith('session-1', 'question-1', [['a']], controller.signal)
+    await expect(adapter.rejectQuestion('question-1')).rejects.toThrow('has no trusted session owner')
+
+    await adapter.rejectQuestion('question-2', undefined, controller.signal, 'session-2')
+    expect(transport.rejectQuestion).toHaveBeenCalledWith('session-2', 'question-2', controller.signal)
   })
 
-  it('retries a transient snapshot read and remembers then clears question worktree ownership', async () => {
+  it('retries a transient snapshot read and remembers then clears question session ownership', async () => {
     let dispatched = false
     let recoveryReads = 0
     const questions = [
@@ -3312,7 +2911,7 @@ describe('OpenCode adapter transport orchestration', () => {
         return [message('new-assistant', 'recovered answer')]
       }),
       listPendingQuestions: vi.fn(async () => questions[questionListCalls++] ?? []),
-      interruptSession: vi.fn(async () => { throw Object.assign(new Error('session was removed'), { statusCode: 404 }) }),
+      interruptSession: vi.fn(async () => { throw Object.assign(new Error('session was removed'), { status: 404 }) }),
       dispatchPrompt: vi.fn(async () => {
         dispatched = true
         source.push(
@@ -3321,7 +2920,7 @@ describe('OpenCode adapter transport orchestration', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 53),
           executionEvent('execution_terminal', 54),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
     const adapter = createAdapter(transport)
@@ -3338,82 +2937,153 @@ describe('OpenCode adapter transport orchestration', () => {
 
     await expect(adapter.abortSession('session-1')).resolves.toBe(true)
     await expect(adapter.replyQuestion('question-aborted', [['approved']]))
-      .rejects.toThrow('has no trusted session directory')
+      .rejects.toThrow('has no trusted session owner')
 
     expect(transport.getSession).toHaveBeenCalledWith('session-1', undefined)
-    expect(transport.replyQuestion).toHaveBeenCalledWith('session-1', 'question-owner', [['approved']], '/worktree', undefined)
-    expect(transport.rejectQuestion).toHaveBeenCalledWith('session-1', 'question-cached', '/worktree', undefined)
-    expect(transport.interruptSession).toHaveBeenCalledWith('session-1', '/worktree')
+    expect(transport.replyQuestion).toHaveBeenCalledWith('session-1', 'question-owner', [['approved']], undefined)
+    expect(transport.rejectQuestion).toHaveBeenCalledWith('session-1', 'question-cached', undefined)
+    expect(transport.interruptSession).toHaveBeenCalledWith('session-1')
   })
 
-  it('keeps directory ownership after failed deletion and clears it after a successful retry', async () => {
+  it('forgets a deleted session only once OpenCode confirms the deletion', async () => {
     const sessionId = 'temporary-session'
     const deleteSession = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('OpenCode answered HTTP 401'), { status: 401 }))
       .mockResolvedValueOnce(undefined)
-    const replyQuestion = vi.fn(async () => undefined)
     const { transport } = createV2Transport({
       createSession: vi.fn(async () => ({ id: sessionId, directory: '/trusted/worktree' })),
-      listPendingQuestions: vi.fn(async () => [{ id: 'question-1', sessionID: sessionId, questions: [] }]),
-      replyQuestion,
+      listPendingQuestions: vi.fn(async () => [
+        { id: 'question-1', sessionID: sessionId, questions: [] },
+        { id: 'question-2', sessionID: sessionId, questions: [] },
+        { id: 'question-other', sessionID: 'other-session', questions: [] },
+      ]),
       deleteSession,
     })
     const adapter = createAdapter(transport)
     const controller = new AbortController()
     await adapter.createSession('/workspace')
-    await adapter.listPendingQuestions(undefined, undefined, sessionId)
+    await adapter.listPendingQuestions()
 
-    await expect(adapter.deleteSession?.(sessionId, controller.signal)).rejects.toThrow('HTTP 401')
+    await expect(adapter.deleteSession(sessionId, controller.signal)).rejects.toThrow('HTTP 401')
     await adapter.replyQuestion('question-1', [['approved']])
-    expect(replyQuestion).toHaveBeenCalledWith(
-      sessionId,
-      'question-1',
-      [['approved']],
-      '/trusted/worktree',
-      undefined,
-    )
+    expect(transport.replyQuestion).toHaveBeenLastCalledWith(sessionId, 'question-1', [['approved']], undefined)
 
-    await expect(adapter.deleteSession?.(sessionId, controller.signal)).resolves.toBeUndefined()
-    await expect(adapter.replyQuestion('question-1', [['approved']])).rejects.toThrow('no trusted session directory')
-    expect(deleteSession).toHaveBeenNthCalledWith(1, sessionId, '/trusted/worktree', controller.signal)
-    expect(deleteSession).toHaveBeenNthCalledWith(2, sessionId, '/trusted/worktree', controller.signal)
+    await expect(adapter.deleteSession(sessionId, controller.signal)).resolves.toBeUndefined()
+    await expect(adapter.replyQuestion('question-2', [['approved']])).rejects.toThrow('has no trusted session owner')
+    await adapter.replyQuestion('question-other', [['approved']])
+    expect(transport.replyQuestion).toHaveBeenLastCalledWith('other-session', 'question-other', [['approved']], undefined)
+    expect(deleteSession).toHaveBeenNthCalledWith(1, sessionId, controller.signal)
+    expect(deleteSession).toHaveBeenNthCalledWith(2, sessionId, controller.signal)
+    // The cached worktree is gone too, so retirement has to ask OpenCode for it again.
+    await adapter.abortSession(sessionId, { retire: true })
+    expect(transport.retireSession).toHaveBeenCalledWith(sessionId, '/worktree')
   })
 
-  it('fails closed when deletion cannot establish trusted directory ownership', async () => {
-    const deleteSession = vi.fn(async () => undefined)
+  it('interrupts without looking up the worktree and reports a failed interrupt as not stopped', async () => {
     const { transport } = createV2Transport({
-      getSession: vi.fn(async () => ({ id: 'session-1' })),
-      deleteSession,
+      interruptSession: vi.fn().mockRejectedValueOnce(new Error('OpenCode answered HTTP 500')).mockResolvedValue(true),
     })
     const adapter = createAdapter(transport)
 
-    await expect(adapter.deleteSession?.('session-1')).rejects.toThrow('no trusted worktree directory')
-    expect(deleteSession).not.toHaveBeenCalled()
+    await expect(adapter.abortSession('session-1')).resolves.toBe(false)
+    await expect(adapter.abortSession('session-1')).resolves.toBe(true)
+    expect(transport.interruptSession).toHaveBeenLastCalledWith('session-1')
+    expect(transport.getSession).not.toHaveBeenCalled()
+    expect(transport.retireSession).not.toHaveBeenCalled()
   })
 
-  it('treats a confirmed missing session as already deleted', async () => {
-    const deleteSession = vi.fn(async () => undefined)
+  it.each([
+    { label: 'retires a session tree from its looked-up worktree', session: { id: 'session-1', directory: '/worktree' }, stopped: true, retirements: [['session-1', '/worktree']] },
+    { label: 'treats a confirmed missing session as already stopped', session: null, stopped: true, retirements: [] },
+    { label: 'does not claim a stop without a trusted worktree', session: { id: 'session-1' }, stopped: false, retirements: [] },
+  ])('$label', async ({ session, stopped, retirements }) => {
+    const { transport } = createV2Transport({ getSession: vi.fn(async () => session) })
+
+    await expect(createAdapter(transport).abortSession('session-1', { retire: true })).resolves.toBe(stopped)
+    expect(vi.mocked(transport.retireSession).mock.calls).toEqual(retirements)
+    expect(transport.interruptSession).not.toHaveBeenCalled()
+  })
+
+  it('keeps the worktree after an unconfirmed retirement and forgets it on a 404', async () => {
     const { transport } = createV2Transport({
-      getSession: vi.fn(async () => null),
-      deleteSession,
+      retireSession: vi.fn()
+        .mockResolvedValueOnce(false)
+        .mockRejectedValueOnce(Object.assign(new Error('session was removed'), { status: 404 }))
+        .mockResolvedValue(true),
     })
     const adapter = createAdapter(transport)
 
-    await expect(adapter.deleteSession?.('session-1')).resolves.toBeUndefined()
-    expect(deleteSession).not.toHaveBeenCalled()
+    await expect(adapter.abortSession('session-1', { retire: true })).resolves.toBe(false)
+    await expect(adapter.abortSession('session-1', { retire: true })).resolves.toBe(true)
+    expect(transport.getSession).toHaveBeenCalledOnce()
+    await expect(adapter.abortSession('session-1', { retire: true })).resolves.toBe(true)
+    expect(transport.getSession).toHaveBeenCalledTimes(2)
   })
 
-  it('propagates authentication failures while resolving an uncached session for deletion', async () => {
+  it('treats a 404 from the retirement lookup as already stopped', async () => {
+    const { transport } = createV2Transport({
+      getSession: vi.fn(async () => { throw Object.assign(new Error('session was removed'), { status: 404 }) }),
+    })
+
+    await expect(createAdapter(transport).abortSession('session-1', { retire: true })).resolves.toBe(true)
+    expect(transport.retireSession).not.toHaveBeenCalled()
+  })
+
+  it('propagates a retirement that fails for another reason', async () => {
     const unauthorized = Object.assign(new Error('OpenCode answered HTTP 401'), { status: 401 })
-    const deleteSession = vi.fn(async () => undefined)
+    const { transport } = createV2Transport({ getSession: vi.fn(async () => { throw unauthorized }) })
+
+    await expect(createAdapter(transport).abortSession('session-1', { retire: true })).rejects.toBe(unauthorized)
+    expect(transport.retireSession).not.toHaveBeenCalled()
+  })
+
+  it('reads messages and the all-project session ids straight from the transport', async () => {
+    const failure = new Error('OpenCode answered HTTP 500')
     const { transport } = createV2Transport({
-      getSession: vi.fn(async () => { throw unauthorized }),
-      deleteSession,
+      getSessionMessages: vi.fn().mockResolvedValueOnce([message('reply', 'hello')]).mockRejectedValue(failure),
+      listAllSessionIds: vi.fn(async () => new Set(['session-1', 'session-2'])),
     })
     const adapter = createAdapter(transport)
+    const controller = new AbortController()
 
-    await expect(adapter.deleteSession?.('session-1')).rejects.toBe(unauthorized)
-    expect(deleteSession).not.toHaveBeenCalled()
+    await expect(adapter.getSessionMessages('session-1', controller.signal)).resolves.toEqual([message('reply', 'hello')])
+    expect(transport.getSessionMessages).toHaveBeenCalledWith('session-1', controller.signal)
+    await expect(adapter.getSessionMessages('session-1')).rejects.toBe(failure)
+    await expect(adapter.listAllSessionIds(controller.signal)).resolves.toEqual(new Set(['session-1', 'session-2']))
+    expect(transport.listAllSessionIds).toHaveBeenCalledWith(controller.signal)
+  })
+
+  it('passes stream events to public subscribers until done, skipping lifecycle and cursor-only events', async () => {
+    const text = { type: 'text' as const, sessionId: 'session-1', messageId: 'message-1', partId: 'part-1', text: 'hello', streaming: true, complete: false }
+    const { transport } = createV2Transport({
+      subscribeToEvents: vi.fn(async () => ({
+        events: (async function* () {
+          yield { cursor: 1 }
+          yield inboxEvent('inbox_enqueued', 'inbox-own', 2)
+          yield { event: text }
+          yield { event: { type: 'done' as const, sessionId: 'session-1' } }
+          yield { event: { ...text, text: 'after done' } }
+        })(),
+      })),
+    })
+    const events: StreamEvent[] = []
+    for await (const event of createAdapter(transport).subscribeToEvents('session-1')) events.push(event)
+
+    expect(events).toEqual([text, { type: 'done', sessionId: 'session-1' }])
+    expect(transport.subscribeToEvents).toHaveBeenCalledWith('session-1', '/worktree', undefined)
+  })
+
+  it.each([
+    { label: 'names a refused permission update', failure: new Error('rule refused'), expected: { message: expect.stringContaining('Failed to apply OpenCode session permissions: rule refused') } },
+    { label: 'keeps a cancelled permission update a cancellation', failure: new DOMException('cancelled', 'AbortError'), expected: { name: 'AbortError' } },
+  ])('$label and never dispatches', async ({ failure, expected }) => {
+    const { transport } = createV2Transport({ updateSession: vi.fn(async () => { throw failure }) })
+
+    await expect(createAdapter(transport).promptSession(
+      'session-1', [{ type: 'text', content: 'prompt' }], undefined,
+      { permission: [{ permission: 'read', pattern: '*', action: 'allow' }] },
+    )).rejects.toMatchObject(expected)
+    expect(transport.dispatchPrompt).not.toHaveBeenCalled()
   })
 
   it('wraps session creation errors and uses the cached worktree directory for cleanup', async () => {
@@ -3427,24 +3097,25 @@ describe('OpenCode adapter transport orchestration', () => {
     )
     await expect(failingAdapter.createSession('/workspace', undefined, {
       permission: [{ permission: 'read', pattern: '*', action: 'allow' }],
-    })).rejects.toThrow(/requested permissions.*Upgrade OpenCode/s)
+    })).rejects.toThrow('Failed to create OpenCode session with requested permissions: session-scoped permissions are unsupported')
+    const cancelled = new DOMException('cancelled', 'AbortError')
+    await expect(createAdapter(createV2Transport({ createSession: vi.fn(async () => { throw cancelled }) }).transport)
+      .createSession('/workspace')).rejects.toBe(cancelled)
 
     const session = { id: 'created-session', directory: '/trusted/worktree' }
-    const { transport } = createV2Transport({
-      createSession: vi.fn(async () => session),
-      interruptSession: vi.fn(async () => true),
-    })
+    const { transport } = createV2Transport({ createSession: vi.fn(async () => session) })
     const adapter = createAdapter(transport)
     await expect(adapter.createSession('/workspace')).resolves.toEqual(session)
-    await expect(adapter.abortSession(session.id)).resolves.toBe(true)
-    expect(transport.interruptSession).toHaveBeenCalledWith(session.id, '/trusted/worktree')
+    await expect(adapter.abortSession(session.id, { retire: true })).resolves.toBe(true)
+    expect(transport.retireSession).toHaveBeenCalledWith(session.id, '/trusted/worktree')
+    expect(transport.getSession).not.toHaveBeenCalled()
   })
 
   it('rejects an already-aborted call while transport initialization is pending', async () => {
     let resolveInitialization: ((transport: OpenCodeTransport) => void) | undefined
     const initialization = new Promise<OpenCodeTransport>(resolve => { resolveInitialization = resolve })
     const resolver = vi.fn(() => initialization)
-    const adapter = new OpenCodeSDKAdapter('http://127.0.0.1:4096', undefined, resolver)
+    const adapter = new OpenCodeHttpAdapter('http://127.0.0.1:4096', resolver)
     const cancelled = new AbortController()
     cancelled.abort()
 
@@ -3458,7 +3129,7 @@ describe('OpenCode adapter transport orchestration', () => {
 describe('OpenCode permission reply timing', () => {
   const askedPermission = (permissionId: string, cursor?: number): OpenCodeTransportEventEnvelope => ({
     ...(cursor === undefined ? {} : { cursor }),
-    event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId, permission: 'bash', patterns: ['ls'] },
+    event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId, permission: 'shell', patterns: ['ls'] },
   })
   const timingEvents = (onEvent: ReturnType<typeof vi.fn>) => onEvent.mock.calls
     .map(([event]) => event as StreamEvent)
@@ -3478,7 +3149,7 @@ describe('OpenCode permission reply timing', () => {
     await withClock(async (clock) => {
       const onEvent = vi.fn()
       const { transport, source, markDispatched } = createV2Transport({
-        replyPermission: vi.fn(async () => { clock.now += 700 }),
+        replyPermission: vi.fn(async () => { clock.now += 700; return answered }),
         dispatchPrompt: vi.fn(async () => {
           markDispatched()
           source.push(
@@ -3493,7 +3164,7 @@ describe('OpenCode permission reply timing', () => {
             inboxEvent('inbox_delivered', 'inbox-own', 54),
             executionEvent('execution_terminal', 55),
           ), 0)
-          return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+          return { inboxID: 'inbox-own' }
         }),
       })
 
@@ -3506,13 +3177,15 @@ describe('OpenCode permission reply timing', () => {
         sessionId: 'session-1',
         details: {
           permissionId: 'permission-1',
-          permission: 'bash',
+          permission: 'shell',
           decision: 'once',
           outcome: 'confirmed',
           heldMs: 300,
           checkMs: 0,
           replyMs: 700,
           totalMs: 1_000,
+          attempts: 1,
+          confirmedBy: 'response',
         },
       })])
     })
@@ -3528,14 +3201,14 @@ describe('OpenCode permission reply timing', () => {
         }),
         dispatchPrompt: vi.fn(async () => {
           source.push(inboxEvent('inbox_enqueued', 'inbox-own', 51), askedPermission('permission-1'))
-          return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+          return { inboxID: 'inbox-own' }
         }),
       })
 
       await expect(createAdapter(transport).promptSession(
         'session-1', [{ type: 'text', content: 'prompt' }], undefined,
         { autoApprovePermissions: true, onEvent },
-      )).rejects.toThrow('Failed to auto-approve OpenCode permission bash: OpenCode did not answer POST /api/session/session-1/permission/permission-1/reply within 5 s')
+      )).rejects.toThrow('Failed to auto-approve OpenCode permission shell: OpenCode did not answer POST /api/session/session-1/permission/permission-1/reply within 5 s')
 
       expect(timingEvents(onEvent)).toEqual([expect.objectContaining({
         details: expect.objectContaining({
@@ -3553,6 +3226,7 @@ describe('OpenCode permission reply timing', () => {
     const { transport, source, markDispatched } = createV2Transport({
       replyPermission: vi.fn(async (_sessionId, permissionId) => {
         if (permissionId === 'sibling') throw Object.assign(new Error('Permission request not found: sibling'), { status: 404 })
+        return answered
       }),
       dispatchPrompt: vi.fn(async () => {
         markDispatched()
@@ -3564,13 +3238,13 @@ describe('OpenCode permission reply timing', () => {
           inboxEvent('inbox_delivered', 'inbox-own', 55),
           executionEvent('execution_terminal', 56),
         )
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
     })
 
     await expect(createAdapter(transport).promptSession(
       'session-1', [{ type: 'text', content: 'prompt' }], undefined,
-      { permission: [{ permission: 'bash', pattern: '*', action: 'deny' }], autoApprovePermissions: true, onEvent },
+      { permission: [{ permission: 'shell', pattern: '*', action: 'deny' }], autoApprovePermissions: true, onEvent },
     )).resolves.toBe('current answer')
 
     expect(timingEvents(onEvent).map((event) => event.type === 'debug_event' && event.details)).toEqual([
@@ -3588,10 +3262,10 @@ describe('OpenCode permission reply receipts in the timing line', () => {
       dispatchPrompt: vi.fn(async () => {
         source.push(
           inboxEvent('inbox_enqueued', 'inbox-own', 51),
-          { event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'permission-1', permission: 'bash' } },
+          { event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'permission-1', permission: 'shell' } },
         )
         source.fail(new Error('SSE disconnected'))
-        return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
+        return { inboxID: 'inbox-own' }
       }),
       readSessionLog: vi.fn(async (_sessionId, after) => {
         if (after === undefined) return { events: [], cursor: 50, coverageComplete: true }
@@ -3616,17 +3290,6 @@ describe('OpenCode permission reply receipts in the timing line', () => {
 })
 
 describe('OpenCode prompt preparation retry', () => {
-  const ownTurn = (source: ReturnType<typeof createV2Transport>['source'], markDispatched: () => void) => vi.fn(async () => {
-    markDispatched()
-    source.push(
-      inboxEvent('inbox_enqueued', 'inbox-own', 51),
-      executionEvent('execution_started', 52),
-      inboxEvent('inbox_delivered', 'inbox-own', 53),
-      executionEvent('execution_terminal', 54),
-    )
-    return { kind: 'accepted' as const, receipt: { inboxID: 'inbox-own' } }
-  })
-
   it('repeats a prompt once when OpenCode timed out before the prompt was sent', async () => {
     let historyReads = 0
     const { transport, source, markDispatched } = createV2Transport({
@@ -3708,5 +3371,195 @@ describe('OpenCode prompt preparation retry', () => {
       'session-1', [{ type: 'text', content: 'prompt' }], controller.signal,
     ), 'cancelled retry wait')).rejects.toMatchObject({ name: 'AbortError' })
     expect(transport.waitForIdle).toHaveBeenCalledOnce()
+  })
+})
+
+describe('OpenCode adapter preflight safety', () => {
+  const prompt = [{ type: 'text' as const, content: 'prompt' }]
+  const askFirst = { permission: [{ permission: 'read', pattern: '*', action: 'ask' as const }] }
+  const settle = () => new Promise<void>(resolve => { realSetTimeout(resolve, 20) })
+  const asked = (cursor: number): OpenCodeTransportEventEnvelope => ({
+    cursor,
+    event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'preflight', permission: 'read' },
+  })
+  const ownShell: OpenCodePendingInbox = { id: 'inbox-shell', sessionID: 'session-1', item: shellCompletionItem('shell-a') }
+  const delivered = inboxEvent('inbox_delivered', 'inbox-shell', 51)
+  const started = executionEvent('execution_started', 52)
+
+  it.each([
+    { label: 'only its own shell notification is pending', events: [delivered, started, asked(53)], replies: 1 },
+    { label: 'the notification arrives with the subscription', initialEvents: [delivered, started, asked(53)], events: [], replies: 1 },
+    {
+      label: 'an unrelated inbox is cancelled',
+      events: [delivered, started, { cursor: 53, event: { type: 'inbox_cancelled' as const, sessionId: 'session-1', inboxID: 'inbox-other' } }, asked(54)],
+      replies: 1,
+    },
+    {
+      label: 'another session has pending work',
+      pending: [ownShell, { id: 'inbox-foreign', sessionID: 'other-session', item: shellCompletionItem('shell-b') }],
+      events: [delivered, started, asked(53)],
+      replies: 0,
+    },
+    {
+      label: 'the pending notification changes when it is enqueued',
+      events: [
+        inboxEvent('inbox_enqueued', 'inbox-shell', 51, { ...shellCompletionItem('shell-a'), shellCompletion: { shellID: 'shell-a', jobID: 'shell-a', state: 'error' } }),
+        inboxEvent('inbox_delivered', 'inbox-shell', 52),
+        executionEvent('execution_started', 53),
+        asked(54),
+      ],
+      replies: 0,
+    },
+    { label: 'an unknown inbox is delivered', events: [delivered, started, inboxEvent('inbox_delivered', 'inbox-unknown', 53), asked(54)], replies: 0 },
+    { label: 'the notification changes its delivery mode', events: [delivered, started, inboxChangedEvent('inbox-shell', 53), asked(54)], replies: 0 },
+    { label: 'a second execution starts', events: [delivered, started, executionEvent('execution_started', 53), asked(54)], replies: 0 },
+    {
+      label: 'two inboxes claim the same shell job',
+      events: [delivered, started, inboxEvent('inbox_enqueued', 'inbox-twin', 53, shellCompletionItem('shell-a')), asked(54)],
+      replies: 0,
+    },
+    {
+      label: 'the ask came before the notification was delivered',
+      events: [executionEvent('execution_started', 51), asked(52), inboxEvent('inbox_delivered', 'inbox-shell', 53)],
+      replies: 0,
+    },
+  ])('answers $replies preflight permissions when $label', async ({ events, initialEvents, pending, replies }) => {
+    const replyPermission = vi.fn(async () => answered)
+    const { transport, source } = createV2Transport({
+      replyPermission,
+      // Both shell jobs are this session's own, so only the case itself can block a reply.
+      getSessionMessages: vi.fn(async () => [runningShellMessage('shell-a'), runningShellMessage('shell-b')]),
+      listPendingInboxes: vi.fn(async () => pending ?? [ownShell]),
+      subscribeToEvents: vi.fn(async (_id, _directory, signal) => ({
+        events: source.events(signal),
+        cursor: 50,
+        coverageComplete: true,
+        ...(initialEvents ? { initialEvents } : {}),
+      })),
+      // The events arrive during the first idle wait, and the prompt stops there.
+      waitForIdle: vi.fn(async () => {
+        source.push(...events)
+        await settle()
+        throw new Error('stopped at the idle wait')
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, { autoApprovePermissions: true }))
+      .rejects.toThrow('stopped at the idle wait')
+
+    expect(replyPermission).toHaveBeenCalledTimes(replies)
+  })
+
+  it.each([
+    { label: 'moved backwards', log: { events: [], cursor: 49, coverageComplete: true } },
+    { label: 'is missing', log: { events: [], coverageComplete: true } },
+    { label: 'skipped events', log: { events: [], cursor: 50, coverageComplete: true, hasUnmappedEvents: true } },
+  ])('does not dispatch when the history watermark after the idle wait $label', async ({ log }) => {
+    let cursorReads = 0
+    const dispatchPrompt = vi.fn()
+    const { transport } = createV2Transport({
+      dispatchPrompt,
+      readSessionLog: vi.fn(async (_id, after?: number) => {
+        if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
+        cursorReads += 1
+        return cursorReads === 2 ? log : { events: [], cursor: after, coverageComplete: true }
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt))
+      .rejects.toThrow('watermark is unavailable after waiting for the session')
+    expect(dispatchPrompt).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { stage: 'the first history read', failingRead: 1 },
+    { stage: 'the history read before the idle wait', failingRead: 2 },
+    { stage: 'the history read after the idle wait', failingRead: 3 },
+    { stage: 'the permission update', failingRead: 0 },
+  ])('passes a cancellation during $stage through unchanged', async ({ failingRead }) => {
+    const controller = new AbortController()
+    const cancelled = new DOMException('cancelled', 'AbortError')
+    const cancel = () => {
+      controller.abort(cancelled)
+      throw cancelled
+    }
+    let reads = 0
+    const dispatchPrompt = vi.fn()
+    const { transport } = createV2Transport({
+      dispatchPrompt,
+      updateSession: vi.fn(async () => cancel()),
+      readSessionLog: vi.fn(async (_id, after?: number) => {
+        reads += 1
+        if (reads === failingRead) cancel()
+        return { events: [], cursor: after ?? 50, coverageComplete: after !== undefined }
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, controller.signal, askFirst))
+      .rejects.toBe(cancelled)
+    expect(dispatchPrompt).not.toHaveBeenCalled()
+  })
+
+  it('goes on when the running shell jobs cannot be read before the idle wait', async () => {
+    let reads = 0
+    let dispatched = false
+    const { transport, source, markDispatched } = createV2Transport({
+      getSessionMessages: vi.fn(async () => {
+        reads += 1
+        if (reads === 1) throw new Error('messages unavailable')
+        return dispatched ? [message('new-assistant', 'current answer')] : []
+      }),
+    })
+    transport.dispatchPrompt = ownTurn(source, () => {
+      dispatched = true
+      markDispatched()
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, { autoApprovePermissions: true }))
+      .resolves.toBe('current answer')
+  })
+
+  it('returns once the prompt is received when no reply is wanted', async () => {
+    const dispatchPrompt = vi.fn(async () => ({ inboxID: 'inbox-own' }))
+    const { transport } = createV2Transport({ dispatchPrompt })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, { noReply: true })).resolves.toBe('')
+    expect(dispatchPrompt).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    {
+      label: 'another prompt arrives while permissions are applied',
+      during: 'updateSession' as const,
+      envelope: inboxEvent('inbox_enqueued', 'inbox-foreign', 51, { type: 'user', delivery: 'steer' }),
+      error: 'Another prompt entered the OpenCode session before dispatch',
+    },
+    {
+      label: 'events are lost while permissions are applied',
+      during: 'updateSession' as const,
+      envelope: { ...idleStatusEvent(60), coverageGap: true as const },
+      error: 'unaccounted durable sequence gap',
+    },
+    {
+      label: 'events are lost while the message baseline is read',
+      during: 'getSessionMessages' as const,
+      envelope: { ...idleStatusEvent(60), coverageGap: true as const },
+      error: 'unaccounted durable sequence gap',
+    },
+  ])('does not dispatch when $label', async ({ during, envelope, error }) => {
+    const dispatchPrompt = vi.fn()
+    const arrive = async () => {
+      source.push(envelope)
+      await settle()
+    }
+    const { transport, source } = createV2Transport({
+      dispatchPrompt,
+      ...(during === 'updateSession'
+        ? { updateSession: vi.fn(arrive) }
+        : { getSessionMessages: vi.fn(async () => { await arrive(); return [] }) }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, askFirst)).rejects.toThrow(error)
+    expect(dispatchPrompt).not.toHaveBeenCalled()
   })
 })

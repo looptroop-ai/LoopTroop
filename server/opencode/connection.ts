@@ -1,16 +1,8 @@
-import { createHash } from 'node:crypto'
-import {
-  getOpenCodeBasicAuthHeader,
-  getOpenCodeV2BasicAuthHeader,
-  hasOpenCodePassword,
-  withOpenCodePasswordAliases,
-} from '../../shared/opencodeAuth'
+import { getOpenCodeBasicAuthHeader, hasOpenCodePassword } from '../../shared/opencodeAuth'
 
-export type OpenCodeProtocol = 'v1' | 'v2'
 export type OpenCodeFailureKind = 'authentication' | 'unsupported_protocol' | 'network'
 
 export interface OpenCodeConnection {
-  protocol: OpenCodeProtocol
   version: string
   headers: Record<string, string>
 }
@@ -36,17 +28,25 @@ export class OpenCodeConnectionError extends Error {
 }
 
 const CONNECTION_TIMEOUT_MS = 2_000
+
+/**
+ * Older OpenCode 2 releases allow remote code execution through `/api/fs/read/`
+ * (GHSA-6rrh-crf8-pfvx), so LoopTroop refuses them.
+ */
+const MINIMUM_VERSION = [2, 2, 6] as const
+export const MINIMUM_OPENCODE_VERSION = MINIMUM_VERSION.join('.')
+
+/** An OpenCode 2 release at or above the minimum; a prerelease counts as its release. */
+export function isSupportedOpenCodeVersion(version: string): boolean {
+  const parsed = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version.trim())
+  if (!parsed) return false
+  const [, major, minor, patch] = parsed.map(Number) as [number, number, number, number]
+  return major === MINIMUM_VERSION[0]
+    && (minor > MINIMUM_VERSION[1] || (minor === MINIMUM_VERSION[1] && patch >= MINIMUM_VERSION[2]))
+}
 const connectionCache = new Map<string, { origin: string; value: OpenCodeConnection }>()
 
-function credentials(env: NodeJS.ProcessEnv = process.env) {
-  const aliasedEnv = withOpenCodePasswordAliases({ ...env })
-  return {
-    v2: getOpenCodeV2BasicAuthHeader(aliasedEnv),
-    v1: getOpenCodeBasicAuthHeader(aliasedEnv),
-  }
-}
-
-function cacheIdentity(baseUrl: string, auth: ReturnType<typeof credentials>) {
+function cacheIdentity(baseUrl: string) {
   let parsed: URL
   try {
     parsed = new URL(baseUrl)
@@ -60,10 +60,7 @@ function cacheIdentity(baseUrl: string, auth: ReturnType<typeof credentials>) {
   let pathEnd = parsed.pathname.length
   while (pathEnd > 0 && parsed.pathname[pathEnd - 1] === '/') pathEnd -= 1
   const base = `${origin}${parsed.pathname.slice(0, pathEnd)}`
-  // Hash the exact wire credentials so cache identity follows protocol-specific
-  // normalization (including v2 passwords that intentionally preserve spaces).
-  const fingerprint = createHash('sha256').update(JSON.stringify({ v1: auth.v1, v2: auth.v2 })).digest('hex')
-  return { origin, base, key: `${base}\u0000${fingerprint}` }
+  return { origin, base }
 }
 
 function requestSignal(signal?: AbortSignal): AbortSignal {
@@ -106,33 +103,6 @@ function responseError(response: Response, kind: OpenCodeFailureKind, descriptio
   return new OpenCodeConnectionError(kind, `${description} (HTTP ${response.status}).`, response.status)
 }
 
-async function jsonResponse(response: Response, description: string): Promise<Record<string, unknown>> {
-  const contentType = response.headers.get('content-type') ?? ''
-  if (!/^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(contentType)) {
-    throw responseError(response, 'unsupported_protocol', `${description} did not return JSON`)
-  }
-  let value: unknown
-  try {
-    value = await response.json()
-  } catch (cause) {
-    throw new OpenCodeConnectionError(
-      'unsupported_protocol',
-      `${description} returned invalid JSON (HTTP ${response.status}).`,
-      response.status,
-      false,
-      { cause },
-    )
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw responseError(response, 'unsupported_protocol', `${description} returned an unexpected response`)
-  }
-  return value as Record<string, unknown>
-}
-
-function majorVersion(value: unknown, major: 1 | 2): value is string {
-  return typeof value === 'string' && new RegExp(`^v?${major}\\.\\d+\\.\\d+(?:[-+].*)?$`).test(value.trim())
-}
-
 /**
  * A 401 or 403. Worded by whether LoopTroop sent a password at all: "rejected
  * the configured credentials" sent people hunting for a configuration they had
@@ -167,120 +137,82 @@ export function credentialsWereSent(health: { credentialsSent?: boolean }): bool
  */
 export function openCodeAuthAdvice(credentialsSent: boolean): string {
   return credentialsSent
-    ? 'OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD for v2, or OPENCODE_SERVER_PASSWORD '
-      + 'and OPENCODE_SERVER_USERNAME for v1, then run `looptroop restart`.'
+    ? 'OpenCode rejected the configured credentials. Check OPENCODE_PASSWORD, then run `looptroop restart`.'
     : 'OpenCode requires a password, and none is configured. Set OPENCODE_PASSWORD to that server\'s password, '
-      + 'and OPENCODE_SERVER_USERNAME too if a v1 server\'s user is not `opencode`, then run `looptroop restart`.'
+      + 'then run `looptroop restart`.'
 }
 
-async function probeV1(
-  base: string,
-  authorization: string | undefined,
-  signal?: AbortSignal,
-  priorResponse?: Response,
-): Promise<OpenCodeConnection> {
-  let response: Response
-  try {
-    response = await request(`${base}/global/health`, authorization, signal)
-  } catch (error) {
-    if (priorResponse && error instanceof OpenCodeConnectionError) {
-      if (priorResponse.status === 401 || priorResponse.status === 403) throw authFailure(priorResponse, authorization !== undefined)
-      throw new OpenCodeConnectionError(error.failureKind, error.message, error.status, false, { cause: error })
-    }
-    throw error
-  }
+/** Anything that is not OpenCode 2 is refused, including OpenCode 1. */
+function requiresOpenCode2(response: Response, cause?: unknown): OpenCodeConnectionError {
+  return new OpenCodeConnectionError(
+    'unsupported_protocol',
+    `LoopTroop requires OpenCode 2, and this server did not answer /api/info as one (HTTP ${response.status}).`,
+    response.status,
+    false,
+    cause === undefined ? undefined : { cause },
+  )
+}
 
-  if (response.status === 401 || response.status === 403) {
-    throw authFailure(priorResponse && (priorResponse.status === 401 || priorResponse.status === 403)
-      ? priorResponse
-      : response, authorization !== undefined)
+async function readVersion(response: Response): Promise<string> {
+  let body: unknown
+  let cause: unknown
+  if (/^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+    try {
+      body = await response.json()
+    } catch (error) {
+      cause = error
+    }
   }
+  const { version, pid } = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
+  if (typeof version !== 'string' || !/^v?2\.\d+\.\d+(?:[-+].*)?$/.test(version.trim())
+    || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    throw requiresOpenCode2(response, cause)
+  }
+  if (!isSupportedOpenCodeVersion(version)) {
+    throw responseError(response, 'unsupported_protocol',
+      `LoopTroop requires OpenCode ${MINIMUM_OPENCODE_VERSION} or newer, and this server is ${version}. `
+      + 'Older releases allow remote code execution (GHSA-6rrh-crf8-pfvx); run `opencode upgrade`')
+  }
+  return version
+}
+
+async function probe(base: string, authorization: string | undefined, signal?: AbortSignal): Promise<OpenCodeConnection> {
+  const response = await request(`${base}/api/info`, authorization, signal)
+  if (response.status === 401 || response.status === 403) throw authFailure(response, authorization !== undefined)
   if (response.status >= 300 && response.status < 400) {
-    throw responseError(response, 'unsupported_protocol', 'OpenCode health probe redirected')
+    throw responseError(response, 'unsupported_protocol', 'OpenCode info probe redirected')
   }
-  if (!response.ok) {
-    const kind = response.status >= 500 ? 'network' : 'unsupported_protocol'
-    throw responseError(response, kind, 'OpenCode v1 health probe failed')
-  }
-  const value = await jsonResponse(response, 'OpenCode v1 health probe')
-  if (!majorVersion(value.version, 1)) {
-    throw responseError(response, 'unsupported_protocol', 'OpenCode v1 health probe returned an unrecognized response')
-  }
-  if (value.healthy !== true) {
-    throw responseError(response, 'network', 'OpenCode v1 server is not healthy')
-  }
+  if (response.status >= 500) throw responseError(response, 'network', 'OpenCode info probe failed')
+  if (!response.ok) throw requiresOpenCode2(response)
   return {
-    protocol: 'v1',
-    version: value.version,
+    version: await readVersion(response),
     headers: authorization ? { Authorization: authorization } : {},
   }
 }
 
-async function probe(base: string, auth: ReturnType<typeof credentials>, signal?: AbortSignal): Promise<OpenCodeConnection> {
-  const v2 = await request(`${base}/api/info`, auth.v2, signal)
-  if (v2.status === 401 || v2.status === 403) {
-    // A v1 server may authenticate before routing and reject v2's fixed-user
-    // attempt. Probe its health route even when both protocol headers match.
-    if (auth.v1) {
-      try {
-        return await probeV1(base, auth.v1, signal, v2)
-      } catch (error) {
-        if (error instanceof OpenCodeConnectionError && error.failureKind === 'unsupported_protocol') {
-          throw authFailure(v2, auth.v2 !== undefined)
-        }
-        throw error
-      }
-    }
-    throw authFailure(v2, auth.v2 !== undefined)
-  }
-  if (v2.status >= 300 && v2.status < 400) {
-    throw responseError(v2, 'unsupported_protocol', 'OpenCode v2 info probe redirected')
-  }
-  if (v2.status === 404 || v2.status === 405) {
-    return probeV1(base, auth.v1, signal, v2)
-  }
-  if (v2.status >= 500) {
-    throw responseError(v2, 'network', 'OpenCode v2 info probe failed')
-  }
-  if (!v2.ok) {
-    throw responseError(v2, 'unsupported_protocol', 'OpenCode v2 info probe failed')
-  }
-  let value: Record<string, unknown>
-  try {
-    value = await jsonResponse(v2, 'OpenCode v2 info probe')
-  } catch (error) {
-    if (!(error instanceof OpenCodeConnectionError) || error.failureKind !== 'unsupported_protocol') throw error
-    return probeV1(base, auth.v1, signal, v2)
-  }
-  if (!majorVersion(value.version, 2) || typeof value.pid !== 'number' || !Number.isInteger(value.pid) || value.pid <= 0) {
-    return probeV1(base, auth.v1, signal, v2)
-  }
-  return {
-    protocol: 'v2',
-    version: value.version,
-    headers: auth.v2 ? { Authorization: auth.v2 } : {},
-  }
-}
-
-/** Resolves the server protocol once per origin and credential set. */
+/** Verifies the OpenCode server once per address, and again when the credential changes. */
 export async function getOpenCodeConnection(baseUrl: string, signal?: AbortSignal): Promise<OpenCodeConnection> {
   if (signal?.aborted) throw signal.reason
-  const auth = credentials()
-  const identity = cacheIdentity(baseUrl, auth)
-  const cached = connectionCache.get(identity.key)
-  if (cached) return { ...cached.value, headers: { ...cached.value.headers } }
-  const value = await probe(identity.base, auth, signal)
-  connectionCache.set(identity.key, { origin: identity.origin, value })
+  const authorization = getOpenCodeBasicAuthHeader()
+  const { origin, base } = cacheIdentity(baseUrl)
+  const cached = connectionCache.get(base)
+  // The cached headers hold the credential that was verified, so the key needs neither
+  // it nor a digest of it. Compared exactly: OpenCode preserves spaces in a password.
+  if (cached && cached.value.headers.Authorization === authorization) {
+    return { ...cached.value, headers: { ...cached.value.headers } }
+  }
+  const value = await probe(base, authorization, signal)
+  connectionCache.set(base, { origin, value })
   return { ...value, headers: { ...value.headers } }
 }
 
-/** A live probe that must not mistake a cached protocol selection for current health. */
+/** A live probe that must not mistake a cached answer for current health. */
 export async function probeOpenCodeConnection(baseUrl: string, signal?: AbortSignal): Promise<OpenCodeConnection> {
   invalidateOpenCodeConnection(baseUrl)
   return getOpenCodeConnection(baseUrl, signal)
 }
 
-/** Forget a resolved protocol when settings change or an owned server restarts. */
+/** Forget a verified server when settings change or an owned server restarts. */
 export function invalidateOpenCodeConnection(baseUrl?: string): void {
   if (baseUrl === undefined) {
     connectionCache.clear()

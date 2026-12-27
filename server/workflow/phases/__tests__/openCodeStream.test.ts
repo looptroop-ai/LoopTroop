@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { createOpenCodeStreamState, formatToolState } from '../openCodeStream'
-import { formatTodoTransitionSummary } from '../todoSummary'
 import type { StreamEvent } from '../../../opencode/types'
 
 type ToolEvent = Extract<StreamEvent, { type: 'tool' }>
-type TodoEvent = Extract<StreamEvent, { type: 'todo' }>
 
 function toolEvent(overrides: Partial<ToolEvent> = {}): ToolEvent {
   return { type: 'tool', ...overrides } as ToolEvent
@@ -27,9 +25,7 @@ describe('createOpenCodeStreamState', () => {
     expect(state.liveKinds.size).toBe(0)
     expect(state.liveContents.size).toBe(0)
     expect(state.liveStreamEmissions.size).toBe(0)
-    expect(state.todoStatuses.size).toBe(0)
     expect(state.liveTextMessages.size).toBe(0)
-    expect(state.textPartToMessageIds.size).toBe(0)
     expect(state.finalizedTextEntryIds.size).toBe(0)
     expect(state.finalizedDetailEntryIds.size).toBe(0)
   })
@@ -39,18 +35,18 @@ describe('createOpenCodeStreamState', () => {
     const first = createOpenCodeStreamState()
     const second = createOpenCodeStreamState()
 
-    first.todoStatuses.set('task', 'in_progress')
+    first.liveContents.set('part-1', 'output')
     first.finalizedTextEntryIds.add('entry-1')
 
-    expect(second.todoStatuses.size).toBe(0)
+    expect(second.liveContents.size).toBe(0)
     expect(second.finalizedTextEntryIds.size).toBe(0)
   })
 })
 
 describe('formatToolState', () => {
   it('names the tool and its status, and ends a bare line with a full stop', () => {
-    expect(formatToolState(toolEvent({ tool: 'bash', status: 'completed' }), limits))
-      .toBe('[TOOL] bash completed.')
+    expect(formatToolState(toolEvent({ tool: 'shell', status: 'completed' }), limits))
+      .toBe('[TOOL] shell completed.')
   })
 
   it('falls back for a tool and a status the event did not carry', () => {
@@ -67,20 +63,20 @@ describe('formatToolState', () => {
     ['a duration that is not a number', Number.NaN],
     ['an infinite duration', Number.POSITIVE_INFINITY],
   ])('omits %s rather than rendering it', (_, durationMs) => {
-    expect(formatToolState(toolEvent({ tool: 'bash', status: 'completed', durationMs }), limits))
-      .toBe('[TOOL] bash completed.')
+    expect(formatToolState(toolEvent({ tool: 'shell', status: 'completed', durationMs }), limits))
+      .toBe('[TOOL] shell completed.')
   })
 
   it('renders a duration it can trust, zero included', () => {
-    expect(formatToolState(toolEvent({ tool: 'bash', status: 'completed', durationMs: 0 }), limits))
-      .toBe('[TOOL] bash completed (0ms).')
-    expect(formatToolState(toolEvent({ tool: 'bash', status: 'completed', durationMs: 2350 }), limits))
-      .toBe('[TOOL] bash completed (2.35s).')
+    expect(formatToolState(toolEvent({ tool: 'shell', status: 'completed', durationMs: 0 }), limits))
+      .toBe('[TOOL] shell completed (0ms).')
+    expect(formatToolState(toolEvent({ tool: 'shell', status: 'completed', durationMs: 2350 }), limits))
+      .toBe('[TOOL] shell completed (2.35s).')
   })
 
   it('sections input, output and error, in that order', () => {
     const rendered = formatToolState(toolEvent({
-      tool: 'bash',
+      tool: 'shell',
       status: 'error',
       input: { command: 'ls' },
       output: 'nothing',
@@ -88,7 +84,7 @@ describe('formatToolState', () => {
     }), limits)
 
     expect(rendered).toBe([
-      '[TOOL] bash error',
+      '[TOOL] shell error',
       'Input:',
       '{\n  "command": "ls"\n}',
       'Output:',
@@ -101,13 +97,13 @@ describe('formatToolState', () => {
   it('omits an input object with no keys', () => {
     // `{}` is what a no-argument tool reports; an "Input:" heading over an
     // empty object reads as a tool that was called wrongly.
-    expect(formatToolState(toolEvent({ tool: 'bash', status: 'completed', input: {} }), limits))
-      .toBe('[TOOL] bash completed.')
+    expect(formatToolState(toolEvent({ tool: 'shell', status: 'completed', input: {} }), limits))
+      .toBe('[TOOL] shell completed.')
   })
 
   it('truncates each section against its own limit', () => {
     const rendered = formatToolState(toolEvent({
-      tool: 'bash',
+      tool: 'shell',
       status: 'error',
       output: 'o'.repeat(50),
       error: 'e'.repeat(50),
@@ -138,75 +134,5 @@ describe('formatToolState', () => {
   it('omits an empty attachment list', () => {
     expect(formatToolState(toolEvent({ tool: 'read', status: 'completed', attachments: [] }), limits))
       .toBe('[TOOL] read completed.')
-  })
-
-  it('reports a compaction time it can read, and nothing when it cannot', () => {
-    expect(formatToolState(toolEvent({ tool: 'bash', status: 'completed', compactedAt: 0 }), limits))
-      .toBe('[TOOL] bash completed\nCompacted: 1970-01-01T00:00:00.000Z')
-    expect(formatToolState(toolEvent({ tool: 'bash', status: 'completed', compactedAt: Number.NaN }), limits))
-      .toBe('[TOOL] bash completed.')
-  })
-})
-
-describe('formatTodoTransitionSummary', () => {
-  function todos(...entries: Array<[string, string]>): TodoEvent['todos'] {
-    return entries.map(([content, status]) => ({ content, status, priority: 'medium' })) as TodoEvent['todos']
-  }
-
-  it('reports nothing when no todo changed', () => {
-    const state = createOpenCodeStreamState()
-    state.todoStatuses.set('write the test', 'in_progress')
-
-    expect(formatTodoTransitionSummary(todos(['write the test', 'in_progress']), state)).toBeNull()
-  })
-
-  it('reports a todo it has seen before whenever its status moves', () => {
-    const state = createOpenCodeStreamState()
-    formatTodoTransitionSummary(todos(['write the test', 'in_progress']), state)
-
-    expect(formatTodoTransitionSummary(todos(['write the test', 'completed']), state))
-      .toBe('[TASK] 1 completed: completed: write the test')
-  })
-
-  it('ignores a first sighting that is still pending, and keeps one that is not', () => {
-    // Every todo is announced on the first event; reporting them all would
-    // print the whole list as "transitions" the moment a run starts.
-    const state = createOpenCodeStreamState()
-
-    expect(formatTodoTransitionSummary(todos(['later', 'pending']), state)).toBeNull()
-    expect(formatTodoTransitionSummary(todos(['now', 'in_progress']), state))
-      .toBe('[TASK] 1 in progress: in_progress: now')
-  })
-
-  it('counts each status and spells it without underscores', () => {
-    const state = createOpenCodeStreamState()
-
-    expect(formatTodoTransitionSummary(
-      todos(['a', 'in_progress'], ['b', 'in_progress'], ['c', 'completed']),
-      state,
-    )).toBe('[TASK] 2 in progress, 1 completed: in_progress: a; in_progress: b; completed: c')
-  })
-
-  it('lists four examples and counts the rest', () => {
-    const state = createOpenCodeStreamState()
-    const summary = formatTodoTransitionSummary(
-      todos(['a', 'completed'], ['b', 'completed'], ['c', 'completed'], ['d', 'completed'], ['e', 'completed'], ['f', 'completed']),
-      state,
-    )
-
-    expect(summary).toBe(
-      '[TASK] 6 completed: completed: a; completed: b; completed: c; completed: d; +2 more',
-    )
-  })
-
-  it('remembers the new status even for todos it did not report', () => {
-    const state = createOpenCodeStreamState()
-    formatTodoTransitionSummary(todos(['later', 'pending']), state)
-
-    expect(state.todoStatuses.get('later')).toBe('pending')
-    // Which is what makes the next move a transition rather than another
-    // first sighting.
-    expect(formatTodoTransitionSummary(todos(['later', 'in_progress']), state))
-      .toBe('[TASK] 1 in progress: in_progress: later')
   })
 })

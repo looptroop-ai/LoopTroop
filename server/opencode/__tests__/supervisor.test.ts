@@ -253,7 +253,7 @@ describe('OpenCodeSupervisor', () => {
 
     await expect(supervisor.start()).rejects.toMatchObject({
       failureKind: 'unsupported_protocol',
-      message: expect.stringContaining('Point LOOPTROOP_OPENCODE_BASE_URL'),
+      message: expect.stringContaining('at an OpenCode 2.2.6 or newer server'),
     })
     expect(spawnProcess).not.toHaveBeenCalled()
   })
@@ -451,7 +451,7 @@ describe('OpenCodeSupervisor', () => {
       return vi.fn(async (input: string | URL | Request) => {
         if (new URL(String(input)).port === '4096') return occupant()
         if (launched()) {
-          return new Response(JSON.stringify({ version: '2.0.22', pid: 913 }), {
+          return new Response(JSON.stringify({ version: '2.6.7', pid: 913 }), {
             headers: { 'content-type': 'application/json' },
           })
         }
@@ -513,7 +513,20 @@ describe('OpenCodeSupervisor', () => {
       expect(status).toMatchObject({
         kind: 'managed',
         baseUrl: 'http://127.0.0.1:4098',
-        movedFrom: { baseUrl: 'http://127.0.0.1:4096', reason: expect.stringContaining('did not return JSON') },
+        movedFrom: { baseUrl: 'http://127.0.0.1:4096', reason: expect.stringContaining('did not answer /api/info as one') },
+      })
+      await supervisor.stop()
+    })
+
+    it('moves past an OpenCode 2 on the default port that is too old to use', async () => {
+      const { status, supervisor } = await startMoved(() => new Response(JSON.stringify({ version: '2.2.5', pid: 812 }), {
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(status).toMatchObject({
+        kind: 'managed',
+        baseUrl: 'http://127.0.0.1:4098',
+        movedFrom: { baseUrl: 'http://127.0.0.1:4096', reason: expect.stringContaining('this server is 2.2.5') },
       })
       await supervisor.stop()
     })
@@ -524,7 +537,7 @@ describe('OpenCodeSupervisor', () => {
         probes += 1
         return probes < 3
           ? new Response('', { status: 503 })
-          : new Response(JSON.stringify({ version: '2.0.15', pid: 812 }), { headers: { 'content-type': 'application/json' } })
+          : new Response(JSON.stringify({ version: '2.6.7', pid: 812 }), { headers: { 'content-type': 'application/json' } })
       }))
       const findFreePort = vi.fn(async () => 4098)
       const supervisor = new OpenCodeSupervisor({
@@ -659,7 +672,7 @@ describe('OpenCodeSupervisor', () => {
       probes += 1
       return probes < 3
         ? new Response('', { status: 503 })
-        : new Response(JSON.stringify({ version: '2.0.15', pid: 812 }), {
+        : new Response(JSON.stringify({ version: '2.6.7', pid: 812 }), {
             headers: { 'content-type': 'application/json' },
           })
     })
@@ -674,7 +687,7 @@ describe('OpenCodeSupervisor', () => {
     const fetchMock = vi.fn()
       .mockRejectedValueOnce(fetchFailure('ECONNREFUSED'))
       .mockRejectedValueOnce(fetchFailure('ECONNRESET'))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ version: '2.0.15', pid: 813 }), {
+      .mockResolvedValueOnce(new Response(JSON.stringify({ version: '2.6.7', pid: 813 }), {
         headers: { 'content-type': 'application/json' },
       }))
     vi.stubGlobal('fetch', fetchMock)
@@ -774,7 +787,9 @@ describe('OpenCodeSupervisor', () => {
 
     await expect(supervisor.start()).resolves.toMatchObject({ kind: 'managed', pid: 4401 })
     expect(childEnv?.OPENCODE_PASSWORD).toMatch(/^[A-Za-z0-9_-]{40,}$/)
-    expect(childEnv?.OPENCODE_SERVER_PASSWORD).toBe(childEnv?.OPENCODE_PASSWORD)
+    // The client signs in with the same value.
+    expect(childEnv?.OPENCODE_PASSWORD).toBe(process.env.OPENCODE_PASSWORD)
+    expect(childEnv?.OPENCODE_SERVER_PASSWORD).toBeUndefined()
     await supervisor.stop()
   })
 
@@ -798,7 +813,30 @@ describe('OpenCodeSupervisor', () => {
 
     await expect(supervisor.start()).resolves.toMatchObject({ kind: 'managed', pid: 4402 })
     expect(childEnv?.OPENCODE_PASSWORD).toMatch(/^[A-Za-z0-9_-]{40,}$/)
-    expect(childEnv?.OPENCODE_SERVER_PASSWORD).toBe(childEnv?.OPENCODE_PASSWORD)
+    expect(childEnv?.OPENCODE_SERVER_PASSWORD).toBe('')
+    await supervisor.stop()
+  })
+
+  it('hands a password set only as OPENCODE_SERVER_PASSWORD to OpenCode as OPENCODE_PASSWORD', async () => {
+    delete process.env.OPENCODE_PASSWORD
+    vi.stubEnv('OPENCODE_SERVER_PASSWORD', 'from the alias ')
+    const child = fakeChild(4403)
+    const { termination } = terminationProbe()
+    let probes = 0
+    let childEnv: NodeJS.ProcessEnv | undefined
+    const supervisor = new OpenCodeSupervisor({
+      baseUrl: 'http://127.0.0.1:4096',
+      probe: async () => ++probes > 1,
+      spawnProcess: ((_file: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+        childEnv = options?.env as NodeJS.ProcessEnv
+        return child
+      }) as never,
+      resolveProgram: () => '/opt/opencode',
+      termination,
+    })
+
+    await expect(supervisor.start()).resolves.toMatchObject({ kind: 'managed', pid: 4403 })
+    expect(childEnv?.OPENCODE_PASSWORD).toBe('from the alias ')
     await supervisor.stop()
   })
 

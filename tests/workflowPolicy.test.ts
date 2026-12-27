@@ -1368,7 +1368,7 @@ describe('release workflow policy', () => {
     }))
     expect(rules.find((rule) => rule.groupName === 'ships to users (non-major)' && rule.matchDepTypes?.includes('dependencies'))?.matchFileNames)
       .toEqual(['package.json'])
-    for (const [name, range] of [['yarn', '<2'], ['opencode-ai', '>=1 <2'], ['@opencode/cli', '>=2 <3']] as const) {
+    for (const [name, range] of [['yarn', '<2'], ['@opencode/cli', '>=2 <3']] as const) {
       expect(ciRules.find((rule) => rule.matchPackageNames?.includes(name))?.allowedVersions).toBe(range)
     }
     for (const name of ['bun', 'pnpm']) {

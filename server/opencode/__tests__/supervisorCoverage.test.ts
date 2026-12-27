@@ -28,7 +28,7 @@ function confirmedTermination(exited = true): ProcessTermination {
 describe('OpenCode supervisor coverage edges', () => {
   it('returns a boolean for healthy and unreachable OpenCode probes', async () => {
     try {
-      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: '2.0.15', pid: 812 }), {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: '2.6.7', pid: 812 }), {
         headers: { 'content-type': 'application/json' },
       })))
       await expect(probeOpenCode('http://127.0.0.1:4096')).resolves.toBe(true)

@@ -10,7 +10,6 @@ import {
   type ProcessTermination,
 } from '../server/opencode/supervisor'
 import { invalidateOpenCodeConnection } from '../server/opencode/connection'
-import * as openCodeServeLogArgs from '../server/lib/opencodeServeLogArgs'
 
 const originalAuthEnv = {
   OPENCODE_PASSWORD: process.env.OPENCODE_PASSWORD,
@@ -34,7 +33,7 @@ it('accepts a direct health response without ever contacting a redirect target',
     if (redirect && req.url === '/api/info') {
       res.writeHead(302, { Location: '/redirect-target' }).end()
     } else {
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '2.0.15', pid: 812 }))
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '2.6.7', pid: 812 }))
     }
   })
   server.listen(0, '127.0.0.1')
@@ -335,11 +334,10 @@ describe('OpenCode supervision', () => {
     const failure = await supervisor.start().catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(OpenCodeMissingError)
     expect((failure as Error).message).toContain(`${OPENCODE_BIN} exited before becoming healthy (${cause}).`)
-    expect((failure as Error).message).not.toContain('Install it from')
+    expect((failure as Error).message).not.toContain('Install OpenCode')
   })
 
   it('requests console log output only when the all-log mode is requested', async () => {
-    vi.spyOn(openCodeServeLogArgs, 'getOpenCodeServeLogArgs').mockReturnValue(['--print-logs', '--log-level', 'debug'])
     const baseUrl = makeBaseUrl()
     const child = makeChild()
     let spawned = false
@@ -446,7 +444,7 @@ describe('OpenCode supervision', () => {
     const failure = await supervisor.start().catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(OpenCodeMissingError)
     expect((failure as Error).message).toContain(`${OPENCODE_BIN} could not be started: spawn opencode ENOENT`)
-    expect((failure as Error).message).not.toContain('Install it from')
+    expect((failure as Error).message).not.toContain('Install OpenCode')
   })
 
   it('restarts a bounded number of times, then degrades', async () => {
@@ -765,7 +763,7 @@ describe('OpenCodeMissingError', () => {
 
     const refused = new OpenCodeMissingError('http://127.0.0.1:4096', 'its directory is owned by uid 4242.')
     expect(refused.message).toContain('OpenCode is not running at http://127.0.0.1:4096: its directory is owned by uid 4242.')
-    expect(refused.message).not.toContain('Install it from')
+    expect(refused.message).not.toContain('Install OpenCode')
   })
 })
 

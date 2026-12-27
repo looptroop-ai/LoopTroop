@@ -19,7 +19,6 @@ const startupFixture = vi.hoisted(() => ({
   startAssistantSessionCleanup: vi.fn(),
   health: null as {
     available: boolean
-    protocol?: 'v1' | 'v2'
     version?: string
     failureKind?: 'authentication' | 'unsupported_protocol' | 'network' | 'model_discovery'
     error?: string
@@ -202,7 +201,7 @@ describe('startup artifact recovery', () => {
     expect(startupFixture.startAssistantSessionCleanup).not.toHaveBeenCalled()
   }, 30_000)
 
-  it('warns for reachable OpenCode model discovery failures and prints protocol names once', async () => {
+  it('warns for reachable OpenCode model discovery failures without also reporting it as healthy', async () => {
     const configDir = makeTempDir('looptroop-startup-opencode-health-')
     roots.push(configDir)
     process.env.LOOPTROOP_CONFIG_DIR = configDir
@@ -211,21 +210,20 @@ describe('startup artifact recovery', () => {
 
     startupFixture.health = {
       available: true,
-      protocol: 'v1',
       failureKind: 'model_discovery',
       error: 'OpenCode is reachable, but model discovery failed: provider configuration is missing',
     }
     await startupSequence()
 
     expect(warn).toHaveBeenCalledWith('[startup] OpenCode is reachable, but model discovery failed: provider configuration is missing')
-    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('OpenCode via v1 is reachable'))
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('OpenCode is reachable (version'))
 
     warn.mockClear()
     log.mockClear()
-    startupFixture.health = { available: true, protocol: 'v2', version: '2.0.15' }
+    startupFixture.health = { available: true, version: '2.6.7' }
     await startupSequence()
 
-    expect(log).toHaveBeenCalledWith('[startup] OpenCode via v2 is reachable (version: 2.0.15).')
+    expect(log).toHaveBeenCalledWith('[startup] OpenCode is reachable (version: 2.6.7).')
   }, 30_000)
 
   it('continues startup hydration when the OpenCode health check rejects', async () => {

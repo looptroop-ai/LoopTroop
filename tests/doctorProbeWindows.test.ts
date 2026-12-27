@@ -96,7 +96,10 @@ describe('probing external commands on Windows', () => {
 
   beforeEach(() => {
     spawnSync.mockReset()
-    spawnSync.mockReturnValue({ status: 0, signal: null, stdout: '11.12.1\n', stderr: '', output: [], pid: 1 })
+    spawnSync.mockImplementation((file: string) => ({
+      // `opencode` has to report a release LoopTroop runs, or it cannot be started.
+      status: 0, signal: null, stdout: file === 'opencode' ? '2.6.7\n' : '11.12.1\n', stderr: '', output: [], pid: 1,
+    }))
     resolveInterpreter.mockReset()
     resolveInterpreter.mockReturnValue({ path: CMD })
     probeOpenCodeConnection.mockReset()
@@ -309,7 +312,7 @@ describe('probing external commands on Windows', () => {
       name: 'opencode',
       status: 'fail',
       detail: 'authentication: credentials were rejected',
-      remedy: 'Set OPENCODE_PASSWORD to that server\'s password (and OPENCODE_SERVER_USERNAME if a v1 server\'s user is not `opencode`). '
+      remedy: 'Set OPENCODE_PASSWORD to that server\'s password. '
         + 'Or remove LOOPTROOP_OPENCODE_BASE_URL (or opencodeBaseUrl in config.json) so LoopTroop starts its own OpenCode.',
     })
   })
@@ -319,7 +322,7 @@ describe('probing external commands on Windows', () => {
     // Accepted the connection and never answered: the supervisor fails that start.
     ['silent', new OpenCodeConnectionError('network', 'Could not reach the OpenCode server.', undefined, false), 'fail', 'network: Could not reach'],
     // Still booting: the supervisor waits for it.
-    ['booting', new OpenCodeConnectionError('network', 'OpenCode v2 info probe failed (HTTP 503).', 503), 'warn', 'responded 503'],
+    ['booting', new OpenCodeConnectionError('network', 'OpenCode info probe failed (HTTP 503).', 503), 'warn', 'responded 503'],
   ] as const)('promises a launch only for a refused connection (%s)', async (_label, error, status, detail) => {
     vi.stubEnv('LOOPTROOP_OPENCODE_MODE', 'real')
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 404 }))
@@ -331,13 +334,11 @@ describe('probing external commands on Windows', () => {
     expect(check?.detail).toContain(detail)
   })
 
-  // One deadline over the whole negotiation failed a v1 server that a start
-  // accepts: its /api/info 404 and its /global/health answer each take their
-  // own share of the time. Doctor asks exactly as a start does.
+  // Doctor asks exactly as a start does, with no deadline of its own over the probe.
   it('gives the OpenCode probe the per-request deadlines a start gives it', async () => {
     vi.stubEnv('LOOPTROOP_OPENCODE_MODE', 'real')
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 404 }))
-    probeOpenCodeConnection.mockResolvedValue({ protocol: 'v1', version: 'unknown' })
+    probeOpenCodeConnection.mockResolvedValue({ version: '2.6.7', headers: {} })
 
     await runChecks()
 

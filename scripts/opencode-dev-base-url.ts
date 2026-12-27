@@ -220,7 +220,7 @@ export async function resolveOpenCodeBaseUrl(options: ResolveOptions): Promise<R
       if (!(error instanceof OpenCodeConnectionError)) throw error
       if (error.failureKind === 'authentication' && hasExplicitBaseUrl) {
         throw new Error(
-          `Configured OpenCode URL ${normalizedBaseUrl} requires valid credentials. Set OPENCODE_PASSWORD for v2 or OPENCODE_SERVER_PASSWORD for v1. ${error.message}`,
+          `Configured OpenCode URL ${normalizedBaseUrl} requires valid credentials. Set OPENCODE_PASSWORD to that server's password. ${error.message}`,
           { cause: error },
         )
       }

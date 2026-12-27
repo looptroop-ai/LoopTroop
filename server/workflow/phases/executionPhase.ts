@@ -8,8 +8,6 @@ import {
   upsertLatestPhaseArtifact,
 } from "../../storage/tickets";
 import { isMockOpenCodeMode } from "../../opencode/factory";
-import { getOpenCodeConnection } from "../../opencode/connection";
-import { getOpenCodeBaseUrl } from "../../opencode/runtimeConfig";
 import {
   executeBead,
   type ExecutionResult,
@@ -393,33 +391,14 @@ export async function handleCoding(
       // exclude included — still reaches the restore in the `finally`.
       try {
         if (executionSettings.opencodeSteps > 0) {
-          let connection:
-            | Awaited<ReturnType<typeof getOpenCodeConnection>>
-            | undefined;
-          try {
-            connection = await getOpenCodeConnection(
-              getOpenCodeBaseUrl(),
-              signal,
-            );
-          } catch (error) {
-            throwIfAborted(signal, ticketId);
-            const reason =
-              error instanceof Error ? error.message : String(error);
-            reportStepsConfig(
-              `Could not determine the OpenCode protocol for the step limit: ${reason}. ${OPENCODE_CONFIG_FILENAME} was left unchanged.`,
-            );
-          }
-          if (connection) {
-            const outcome = applyOpencodeStepsConfig({
-              ticketDir: paths.ticketDir,
-              worktreePath: paths.worktreePath,
-              steps: executionSettings.opencodeSteps,
-              protocol: connection.protocol,
-              report: reportStepsConfig,
-            });
-            if (outcome.applied) {
-              stepsConfig = outcome.handle;
-            }
+          const outcome = applyOpencodeStepsConfig({
+            ticketDir: paths.ticketDir,
+            worktreePath: paths.worktreePath,
+            steps: executionSettings.opencodeSteps,
+            report: reportStepsConfig,
+          });
+          if (outcome.applied) {
+            stepsConfig = outcome.handle;
           }
         }
 

@@ -1,5 +1,5 @@
 {
-  "name": "looptroop-ci-opencode-v2",
+  "name": "looptroop-ci-opencode",
   "private": true,
   "dependencies": {
     "@opencode/cli": "2.6.4"

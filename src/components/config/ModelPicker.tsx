@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { DROPDOWN_MAX_HEIGHT, DROPDOWN_OFFSET, DROPDOWN_PADDING, DROPDOWN_FOCUS_DELAY_MS, DROPDOWN_Z_INDEX } from '@/lib/constants'
 import { PORTAL_ATTRIBUTE, PORTAL_SELECTOR } from '@/lib/overlays'
 import { describeQueryError } from '@/lib/fetchError'
-import { OpenCodeModelsError, useOpenCodeModelCatalog, useOpenCodeModels, useAllOpenCodeModels } from '@/hooks/useOpenCodeModels'
+import { OpenCodeModelsError, useOpenCodeModels } from '@/hooks/useOpenCodeModels'
 import type { OpenCodeModel } from '@/hooks/useOpenCodeModels'
 
 interface ModelPickerProps {
@@ -84,7 +84,7 @@ function getModelQueryErrorCopy(error: unknown): { trigger: string; detail: stri
   if (message.includes('rejected the configured credentials')) {
     return {
       trigger: 'OpenCode credentials rejected',
-      detail: 'Check OPENCODE_PASSWORD for v2 or OPENCODE_SERVER_PASSWORD and OPENCODE_SERVER_USERNAME for v1, then run looptroop restart.',
+      detail: 'Check OPENCODE_PASSWORD, then run looptroop restart.',
     }
   }
   if (message.includes('active work') || message.includes('unanswered requests')) {
@@ -186,30 +186,10 @@ function ModelRow({ model, selected, disabled, onSelect, id, active }: {
 }
 
 export function ModelPicker({ id, label, value, onChange, placeholder = 'Search models…', disabledValues = [], isRefreshing = false }: ModelPickerProps) {
-  const [isShowingAll, setIsShowingAll] = useState(false)
-  const {
-    data: connectedModels,
-    isLoading: loadingConnected,
-    isError: hasConnectedError,
-    error: connectedError,
-    isFetching: fetchingConnected,
-  } = useOpenCodeModels()
-  const { data: catalog } = useOpenCodeModelCatalog()
-  const supportsAllModels = catalog?.catalogScope === 'connected' || catalog?.catalogScope === 'all'
-  const {
-    data: allModels,
-    isLoading: loadingAll,
-    isError: hasAllError,
-    error: allError,
-    isFetching: fetchingAll,
-  } = useAllOpenCodeModels(isShowingAll && supportsAllModels)
-  const showingAll = isShowingAll && supportsAllModels
-  const models = showingAll ? allModels : connectedModels
-  const isLoading = isRefreshing || (showingAll ? loadingAll : loadingConnected)
-  const isError = showingAll ? hasAllError : hasConnectedError
-  const isFetching = isRefreshing || (showingAll ? fetchingAll : fetchingConnected)
-  const activeError = showingAll ? allError : connectedError
-  const errorCopy = useMemo(() => getModelQueryErrorCopy(activeError), [activeError])
+  const { data: models, isLoading: loadingModels, isError, error, isFetching: fetchingModels } = useOpenCodeModels()
+  const isLoading = isRefreshing || loadingModels
+  const isFetching = isRefreshing || fetchingModels
+  const errorCopy = useMemo(() => getModelQueryErrorCopy(error), [error])
   const [isOpen, setIsOpen] = useState(false)
   // Names this picker to the list it portals away; see `PORTAL_ATTRIBUTE`.
   const ownerId = useId()
@@ -309,7 +289,7 @@ export function ModelPicker({ id, label, value, onChange, placeholder = 'Search 
     return id
   }, [])
 
-  const findModel = (fullId: string) => models?.find(m => m.fullId === fullId) ?? allModels?.find(m => m.fullId === fullId) ?? connectedModels?.find(m => m.fullId === fullId)
+  const findModel = (fullId: string) => models?.find(m => m.fullId === fullId)
   // The catalog lists some ids with a suffix of their own (`…:free`), so the exact id wins
   // and stripping is only for a suffix the routing picker added.
   const selected = findModel(value) ?? findModel(cleanModelId(value))
@@ -583,20 +563,6 @@ export function ModelPicker({ id, label, value, onChange, placeholder = 'Search 
               </div>
             ))}
           </div>
-
-          {supportsAllModels && (
-            <label className="flex items-center gap-2 px-3 py-2 border-t border-border/40 cursor-pointer shrink-0">
-              <input
-                type="checkbox"
-                checked={isShowingAll}
-                onChange={e => setIsShowingAll(e.target.checked)}
-                className="rounded border-input"
-              />
-              <span className="text-xs text-muted-foreground">
-                Show all providers {allModels ? `(${allModels.length} models)` : ''}: currently showing {connectedModels?.length ?? 0} connected
-              </span>
-            </label>
-          )}
         </div>,
         document.body
       )}

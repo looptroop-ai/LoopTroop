@@ -27,7 +27,7 @@ import { getWslLanAccessPlan } from './wsl-lan-access'
 import { getErrorMessage } from '../shared/typeGuards'
 import { LOOPTROOP_OPENCODE_ROUTING_CONFIG } from '../shared/openRouterRouting'
 import { resolveAppConfigDir } from '../server/lib/appConfigDir'
-import { hasOpenCodePassword, withOpenCodePasswordAliases } from '../shared/opencodeAuth'
+import { getOpenCodePassword, hasOpenCodePassword } from '../shared/opencodeAuth'
 import { maskOpenCodeCredentials } from '../server/lib/childEnvironment'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -108,13 +108,10 @@ if (note) {
 }
 
 if (status === 'ready-to-start') {
-  withOpenCodePasswordAliases(childEnv)
   if (!hasOpenCodePassword(childEnv)) {
-    const password = randomBytes(32).toString('base64url')
-    childEnv.OPENCODE_PASSWORD = password
-    childEnv.OPENCODE_SERVER_PASSWORD = password
     console.log('[dev] Securing the local OpenCode dev server with ephemeral basic auth.')
   }
+  childEnv.OPENCODE_PASSWORD = getOpenCodePassword(childEnv) ?? randomBytes(32).toString('base64url')
 }
 
 if (!childEnv.LOOPTROOP_API_TOKEN?.trim()) {

@@ -27,7 +27,7 @@ describe('OpenCode v2 wire mappings', () => {
         {
           type: 'tool',
           id: 'call-1',
-          name: 'bash',
+          name: 'shell',
           state: {
             status: 'completed',
             input: { command: 'pwd' },
@@ -57,7 +57,7 @@ describe('OpenCode v2 wire mappings', () => {
       parts: [
         { type: 'text', text: 'Done.' },
         { type: 'reasoning', text: 'Checked the files.' },
-        { type: 'tool', tool: 'bash', state: { status: 'completed', input: { command: 'pwd' }, output: '/workspace' } },
+        { type: 'tool', tool: 'shell', state: { status: 'completed', input: { command: 'pwd' }, output: '/workspace' } },
         { type: 'step-finish', reason: 'stop', snapshot: 'after', cost: 0.012 },
       ],
     })
@@ -147,11 +147,11 @@ describe('OpenCode v2 wire mappings', () => {
       .toThrow('attachments are limited')
   })
 
-  it('maps permission vocabulary while preserving rule order and effects', () => {
+  it('sends permission rules under their own names while preserving rule order and effects', () => {
     expect(mapV2PermissionRules([
-      { permission: 'bash', pattern: 'git status', action: 'allow' },
-      { permission: 'write', pattern: 'src/**', action: 'ask' },
-      { permission: 'task', pattern: '*', action: 'deny' },
+      { permission: 'shell', pattern: 'git status', action: 'allow' },
+      { permission: 'edit', pattern: 'src/**', action: 'ask' },
+      { permission: 'subagent', pattern: '*', action: 'deny' },
     ])).toEqual([
       { action: 'shell', resource: 'git status', effect: 'allow' },
       { action: 'edit', resource: 'src/**', effect: 'ask' },
@@ -367,8 +367,8 @@ describe('OpenCode v2 wire mappings', () => {
     }, 'session-1', state)?.event).toMatchObject({ type: 'question', action: 'asked', requestId: 'form-1' })
     expect(mapV2Event({
       type: 'session.tool.input.started',
-      data: { sessionID: 'session-1', assistantMessageID: 'assistant-1', id: 'call-1', name: 'bash' },
-    }, 'session-1', state)?.event).toMatchObject({ type: 'tool', status: 'pending', callId: 'call-1', tool: 'bash' })
+      data: { sessionID: 'session-1', assistantMessageID: 'assistant-1', id: 'call-1', name: 'shell' },
+    }, 'session-1', state)?.event).toMatchObject({ type: 'tool', status: 'pending', callId: 'call-1', tool: 'shell' })
     expect(mapV2Event({
       type: 'session.tool.input.delta',
       data: { sessionID: 'session-1', assistantMessageID: 'assistant-1', id: 'call-1', delta: '{"command":"git' },
@@ -376,7 +376,28 @@ describe('OpenCode v2 wire mappings', () => {
     expect(mapV2Event({
       type: 'permission.asked',
       data: { sessionID: 'session-1', id: 'permission-1', action: 'shell', resources: ['git status'] },
-    }, 'session-1', state)?.event).toMatchObject({ type: 'permission', action: 'asked', permission: 'bash' })
+    }, 'session-1', state)?.event).toMatchObject({ type: 'permission', action: 'asked', permission: 'shell' })
+  })
+
+  it('forwards the provider recovery action of a retry status', () => {
+    expect(mapV2Event({
+      type: 'session.status',
+      data: {
+        sessionID: 'session-1',
+        status: {
+          type: 'retry', attempt: 2, message: 'Free usage exceeded', next: 5,
+          action: { reason: 'free_tier_limit', provider: 'opencode', title: 'Limit reached', message: 'Subscribe', label: 'subscribe', link: 'https://opencode.ai/go', extra: 1 },
+        },
+      },
+    }, 'session-1')?.event).toMatchObject({
+      type: 'session_status',
+      status: 'retry',
+      action: { reason: 'free_tier_limit', provider: 'opencode', title: 'Limit reached', message: 'Subscribe', label: 'subscribe', link: 'https://opencode.ai/go' },
+    })
+    expect(mapV2Event({
+      type: 'session.status',
+      data: { sessionID: 'session-1', status: { type: 'idle' } },
+    }, 'session-1')?.event).not.toHaveProperty('action')
   })
 
   it('maps inbox cancellation and delivery changes as lifecycle events', () => {

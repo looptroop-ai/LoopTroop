@@ -25,10 +25,8 @@ function fixtureFetch(requested: string[]): typeof fetch {
     requested.push(url)
     const body = url === 'https://nodejs.org/dist/index.json'
       ? NODE_RELEASES
-      : url.endsWith('/opencode-ai/latest')
-      ? { version: '1.18.32' }
       : url.endsWith('/@opencode/cli/latest')
-        ? { version: '2.0.16' }
+        ? { version: '2.6.7' }
         : url.endsWith('/repos/cli/cli/releases/latest')
           ? { tag_name: 'v2.83.0' }
           : url.endsWith('/repos/git/git/tags?per_page=100')
@@ -48,13 +46,13 @@ afterEach(() => {
   }
 })
 
-describe('latest Node version', () => {
-  function tempConfigDir(): string {
-    const configDir = makeTempDir('looptroop-tool-versions-')
-    tempDirs.push(configDir)
-    return configDir
-  }
+function tempConfigDir(): string {
+  const configDir = makeTempDir('looptroop-tool-versions-')
+  tempDirs.push(configDir)
+  return configDir
+}
 
+describe('latest Node version', () => {
   it('is the newest release of the running Node\'s own major line', async () => {
     const versions = await getLatestToolVersions({
       configDir: tempConfigDir(),
@@ -90,91 +88,34 @@ describe('latest Node version', () => {
   })
 })
 
-describe('latest OpenCode version source', () => {
-  it.each([
-    ['1.18.21', 'https://registry.npmjs.org/opencode-ai/latest', '1.18.32'],
-    ['2.0.15', 'https://registry.npmjs.org/@opencode/cli/latest', '2.0.16'],
-  ])('uses the v%s installed CLI package', async (installed, expectedSource, latest) => {
-    const configDir = makeTempDir('looptroop-tool-versions-')
-    tempDirs.push(configDir)
+describe('latest OpenCode version', () => {
+  const SOURCE = 'https://registry.npmjs.org/@opencode/cli/latest'
+  const now = () => Date.parse('2026-09-24T00:00:00.000Z')
+
+  it('comes from the @opencode/cli package', async () => {
     const requested: string[] = []
 
-    const versions = await getLatestToolVersions({
-      configDir,
-      fetchImpl: fixtureFetch(requested),
-      now: () => Date.parse('2026-09-24T00:00:00.000Z'),
-      opencodeVersion: installed,
-    })
+    const versions = await getLatestToolVersions({ configDir: tempConfigDir(), fetchImpl: fixtureFetch(requested), now })
 
-    expect(versions.opencode).toBe(latest)
-    expect(requested).toContain(expectedSource)
-    expect(requested.filter((url) => /registry\.npmjs\.org\/(?:@opencode\/cli|opencode-ai)\/latest/.test(url)))
-      .toEqual([expectedSource])
+    expect(versions.opencode).toBe('2.6.7')
+    expect(requested.filter((url) => url.includes('opencode'))).toEqual([SOURCE])
   })
 
-  it('does not reuse one major source cache for another major', async () => {
-    const configDir = makeTempDir('looptroop-tool-versions-')
-    tempDirs.push(configDir)
-    const now = () => Date.parse('2026-09-24T00:00:00.000Z')
-    const firstRequests: string[] = []
-
-    expect((await getLatestToolVersions({
-      configDir,
-      fetchImpl: fixtureFetch(firstRequests),
-      now,
-      opencodeVersion: '1.18.21',
-    })).opencode).toBe('1.18.32')
-
-    const secondRequests: string[] = []
-    const second = await getLatestToolVersions({
-      configDir,
-      fetchImpl: fixtureFetch(secondRequests),
-      now,
-      opencodeVersion: '2.0.15',
-    })
-
-    expect(second.opencode).toBe('2.0.16')
-    expect(secondRequests).toContain('https://registry.npmjs.org/@opencode/cli/latest')
-    expect(secondRequests).not.toContain('https://registry.npmjs.org/opencode-ai/latest')
-  })
-
-  it('reuses a fresh cache for the same OpenCode package source without requests', async () => {
-    const configDir = makeTempDir('looptroop-tool-versions-')
-    tempDirs.push(configDir)
-    const now = () => Date.parse('2026-09-24T00:00:00.000Z')
-
-    await getLatestToolVersions({
-      configDir,
-      fetchImpl: fixtureFetch([]),
-      now,
-      opencodeVersion: '2.0.15',
-    })
+  it('reuses a fresh cache without requests', async () => {
+    const configDir = tempConfigDir()
+    await getLatestToolVersions({ configDir, fetchImpl: fixtureFetch([]), now })
 
     const requested: string[] = []
-    const cached = await getLatestToolVersions({
-      configDir,
-      fetchImpl: fixtureFetch(requested),
-      now,
-      opencodeVersion: '2.0.16',
-    })
+    const cached = await getLatestToolVersions({ configDir, fetchImpl: fixtureFetch(requested), now })
 
     expect(requested).toEqual([])
-    expect(cached.opencode).toBe('2.0.16')
+    expect(cached.opencode).toBe('2.6.7')
   })
 
-  it('keeps a stale same-source OpenCode version when the registry is offline', async () => {
-    const configDir = makeTempDir('looptroop-tool-versions-')
-    tempDirs.push(configDir)
-    let now = Date.parse('2026-09-24T00:00:00.000Z')
+  it('keeps a stale version when the registry is offline', async () => {
+    const configDir = tempConfigDir()
+    await getLatestToolVersions({ configDir, fetchImpl: fixtureFetch([]), now })
 
-    await getLatestToolVersions({
-      configDir,
-      fetchImpl: fixtureFetch([]),
-      now: () => now,
-      opencodeVersion: '2.0.15',
-    })
-
-    now += TOOL_CHECK_INTERVAL_MS + 1
     const requested: string[] = []
     const offlineFetch: typeof fetch = async (input) => {
       requested.push(String(input))
@@ -183,27 +124,10 @@ describe('latest OpenCode version source', () => {
     const stale = await getLatestToolVersions({
       configDir,
       fetchImpl: offlineFetch,
-      now: () => now,
-      opencodeVersion: '2.0.15',
+      now: () => now() + TOOL_CHECK_INTERVAL_MS + 1,
     })
 
-    expect(requested).toContain('https://registry.npmjs.org/@opencode/cli/latest')
-    expect(stale.opencode).toBe('2.0.16')
-  })
-
-  it('leaves the latest version unknown when the installed major has no verified package source', async () => {
-    const configDir = makeTempDir('looptroop-tool-versions-')
-    tempDirs.push(configDir)
-    const requested: string[] = []
-
-    const versions = await getLatestToolVersions({
-      configDir,
-      fetchImpl: fixtureFetch(requested),
-      now: () => Date.parse('2026-09-24T00:00:00.000Z'),
-      opencodeVersion: '3.0.0',
-    })
-
-    expect(versions.opencode).toBeNull()
-    expect(requested.some((url) => /registry\.npmjs\.org\/(?:@opencode\/cli|opencode-ai)\/latest/.test(url))).toBe(false)
+    expect(requested).toContain(SOURCE)
+    expect(stale.opencode).toBe('2.6.7')
   })
 })

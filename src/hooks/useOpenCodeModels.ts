@@ -1,5 +1,5 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query'
-import type { OpenCodeCatalogModel, OpenCodeCatalogReloadState, OpenCodeCatalogScope } from '@shared/opencodeCatalog'
+import type { OpenCodeCatalogModel, OpenCodeCatalogReloadState } from '@shared/opencodeCatalog'
 import {
   MODEL_FETCH_RETRY_COUNT,
   MODEL_FETCH_RETRY_DELAY_MS,
@@ -13,7 +13,6 @@ interface ModelsApiResponse {
   models: OpenCodeCatalogModel[]
   connectedProviders: string[]
   defaultModels: Record<string, string>
-  catalogScope?: OpenCodeCatalogScope
   message?: string
   code?: OpenCodeModelsErrorCode
   reloadState?: OpenCodeCatalogReloadState
@@ -35,7 +34,6 @@ export class OpenCodeModelsError extends Error {
 
 export type OpenCodeModel = OpenCodeCatalogModel
 export const OPENCODE_MODELS_QUERY_KEY = ['opencode-models', 'connected'] as const
-export const ALL_OPENCODE_MODELS_QUERY_KEY = ['opencode-models', 'all'] as const
 const OPENCODE_MODELS_REFRESH_QUERY_KEY = ['opencode-models', 'refresh'] as const
 
 async function requestModelsApi(
@@ -89,10 +87,6 @@ async function requestModelsApi(
 
 export function fetchModelsApi(signal?: AbortSignal): Promise<ModelsApiResponse> {
   return requestModelsApi('/api/models', 'GET', signal)
-}
-
-export function fetchAllModelsApi(signal?: AbortSignal): Promise<ModelsApiResponse> {
-  return requestModelsApi('/api/models?scope=all', 'GET', signal)
 }
 
 function refreshModelsApi(signal?: AbortSignal): Promise<ModelsApiResponse> {
@@ -152,11 +146,9 @@ export async function refreshOpenCodeModelsQuery(queryClient: Pick<QueryClient, 
       retryDelay: MODEL_FETCH_RETRY_DELAY_MS,
     })
   } catch (error) {
-    // A failed reload must not strand a cancelled first read in either scope.
-    for (const queryKey of [OPENCODE_MODELS_QUERY_KEY, ALL_OPENCODE_MODELS_QUERY_KEY]) {
-      if (queryClient.getQueryData(queryKey) === undefined) {
-        void queryClient.invalidateQueries({ queryKey, exact: true })
-      }
+    // A failed reload must not strand a cancelled first read.
+    if (queryClient.getQueryData(OPENCODE_MODELS_QUERY_KEY) === undefined) {
+      void queryClient.invalidateQueries({ queryKey: OPENCODE_MODELS_QUERY_KEY, exact: true })
     }
     throw error
   } finally {
@@ -164,12 +156,8 @@ export async function refreshOpenCodeModelsQuery(queryClient: Pick<QueryClient, 
     queryClient.removeQueries({ queryKey: OPENCODE_MODELS_REFRESH_QUERY_KEY, exact: true })
   }
   // A health-triggered catalog read can start while the provider reload is running.
-  await Promise.all([
-    queryClient.cancelQueries({ queryKey: OPENCODE_MODELS_QUERY_KEY, exact: true }),
-    queryClient.cancelQueries({ queryKey: ALL_OPENCODE_MODELS_QUERY_KEY, exact: true }),
-  ])
+  await queryClient.cancelQueries({ queryKey: OPENCODE_MODELS_QUERY_KEY, exact: true })
   queryClient.setQueryData(OPENCODE_MODELS_QUERY_KEY, data)
-  await queryClient.invalidateQueries({ queryKey: ALL_OPENCODE_MODELS_QUERY_KEY, exact: true })
   // A recovered read updates the cache without proving the reload completed.
   if (unconfirmedReloadFailure) throw unconfirmedReloadFailure
   return data
@@ -182,32 +170,14 @@ export function refetchOpenCodeModelsQuery(queryClient: Pick<QueryClient, 'refet
   })
 }
 
-/** Returns the response metadata used to describe which model scope OpenCode exposes. */
-export function useOpenCodeModelCatalog() {
-  return useQuery({
+/** Returns only models from connected (configured) providers */
+export function useOpenCodeModels() {
+  const query = useQuery({
     queryKey: OPENCODE_MODELS_QUERY_KEY,
     queryFn: ({ signal }) => fetchModelsApi(signal),
     staleTime: QUERY_STALE_TIME_5M,
     retry: modelFetchRetry(),
     retryDelay: MODEL_FETCH_RETRY_DELAY_MS,
   })
-}
-
-/** Returns only models from connected (configured) providers */
-export function useOpenCodeModels() {
-  const query = useOpenCodeModelCatalog()
   return { ...query, data: query.data?.models }
-}
-
-/** Returns all models from all providers only when explicitly requested. */
-export function useAllOpenCodeModels(enabled = false) {
-  return useQuery({
-    queryKey: ALL_OPENCODE_MODELS_QUERY_KEY,
-    queryFn: ({ signal }) => fetchAllModelsApi(signal),
-    staleTime: QUERY_STALE_TIME_5M,
-    retry: modelFetchRetry(),
-    retryDelay: MODEL_FETCH_RETRY_DELAY_MS,
-    select: (data) => data.models,
-    enabled,
-  })
 }

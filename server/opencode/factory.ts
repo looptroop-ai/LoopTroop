@@ -1,4 +1,4 @@
-import { OpenCodeSDKAdapter, type OpenCodeAdapter } from './adapter'
+import { OpenCodeHttpAdapter, type OpenCodeAdapter } from './adapter'
 import { MockOpenCodeAdapter } from './mockAdapter'
 import { getOpenCodeBaseUrl, isOpenCodeMockMode } from './runtimeConfig'
 
@@ -10,7 +10,7 @@ export function isMockOpenCodeMode(): boolean {
 
 export function getOpenCodeAdapter(): OpenCodeAdapter {
   if (singleton) return singleton
-  singleton = isMockOpenCodeMode() ? new MockOpenCodeAdapter() : new OpenCodeSDKAdapter(getOpenCodeBaseUrl())
+  singleton = isMockOpenCodeMode() ? new MockOpenCodeAdapter() : new OpenCodeHttpAdapter(getOpenCodeBaseUrl())
   return singleton
 }
 
@@ -21,5 +21,5 @@ export function resetOpenCodeAdapter(): void {
 
 /** Re-resolves the transport without dropping per-session adapter state. */
 export function resetOpenCodeAdapterTransport(): void {
-  if (singleton instanceof OpenCodeSDKAdapter) singleton.resetTransportForFutureOperations()
+  if (singleton instanceof OpenCodeHttpAdapter) singleton.resetTransportForFutureOperations()
 }

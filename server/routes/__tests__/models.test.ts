@@ -25,7 +25,6 @@ import { ProviderCatalogBusyError } from '../../opencode/providerCatalogReload'
 import type { OpenCodeCatalogReloadState } from '../../../shared/opencodeCatalog'
 
 const catalog = {
-  supportsAllModels: true,
   connected: ['openai'],
   default: { chat: 'openai/connected' },
   all: [
@@ -64,36 +63,13 @@ describe('models routes', () => {
     const response = await createApp().request(request)
     const body = await response.json()
 
-    expect(fetchProviderCatalog).toHaveBeenCalledWith(request.signal, 'connected')
+    expect(fetchProviderCatalog).toHaveBeenCalledWith(request.signal)
     expect(body.models.map((model: { fullId: string }) => model.fullId)).toEqual(['openai/connected'])
-    expect(body.catalogScope).toBe('connected')
-    expect(body).not.toHaveProperty('allModels')
-  })
-
-  it('returns the full catalog only when explicitly requested', async () => {
-    const request = new Request('http://localhost/api/models?scope=all')
-    const response = await createApp().request(request)
-    const body = await response.json()
-
-    expect(fetchProviderCatalog).toHaveBeenCalledWith(request.signal, 'all')
-    expect(body.models.map((model: { fullId: string }) => model.fullId)).toEqual([
-      'google/optional',
-      'openai/connected',
-    ])
-    expect(body.catalogScope).toBe('all')
-  })
-
-  it('reports the v2 available-only scope when all providers are requested', async () => {
-    fetchProviderCatalog.mockResolvedValueOnce({ ...catalog, supportsAllModels: false })
-
-    const response = await createApp().request('/api/models?scope=all')
-    const body = await response.json()
-
-    expect(body.catalogScope).toBe('available')
-    expect(body.models.map((model: { fullId: string }) => model.fullId)).toEqual([
-      'google/optional',
-      'openai/connected',
-    ])
+    expect(body).toEqual({
+      models: body.models,
+      connectedProviders: ['openai'],
+      defaultModels: { chat: 'openai/connected' },
+    })
   })
 
   it('keeps strong refresh limited to configured-provider models', async () => {

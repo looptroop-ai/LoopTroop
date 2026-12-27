@@ -5,7 +5,6 @@ import { parseAtomicTmpPath, safeAtomicWriteWithin } from '../../io/atomicWrite'
 import { readFileNoFollowSync } from '../../io/readFile'
 import { ensureSecureDir, resolveAppConfigDir } from '../../lib/appConfigDir'
 import { resolveContainedPath } from '../../lib/containedPath'
-import type { OpenCodeProtocol } from '../../opencode/connection'
 import { getErrorMessage, isRecord } from '@shared/typeGuards'
 
 /**
@@ -231,26 +230,33 @@ function readExistingConfig(configPath: string): ExistingConfig {
   return { kind: 'file', raw, value: parsed }
 }
 
-function agentKey(protocol: OpenCodeProtocol, config?: Record<string, unknown>): 'agent' | 'agents' {
-  if (protocol !== 'v2') return 'agent'
-  return config && 'agent' in config && !('agents' in config) ? 'agent' : 'agents'
+/**
+ * OpenCode 2 also reads the older `agent` key and lets `agents.build` replace the
+ * whole of `agent.build`, so the cap goes into whichever key already holds `build`.
+ */
+function agentKey(config: Record<string, unknown> = {}): 'agent' | 'agents' {
+  for (const key of ['agents', 'agent'] as const) {
+    const section = config[key]
+    if (isRecord(section) && 'build' in section) return key
+  }
+  return 'agent' in config && !('agents' in config) ? 'agent' : 'agents'
 }
 
 /** The document written when the project has no `opencode.json` of its own. */
-function minimalConfig(steps: number, protocol: OpenCodeProtocol): Record<string, unknown> {
+function minimalConfig(steps: number): Record<string, unknown> {
   return {
     $schema: 'https://opencode.ai/config.json',
-    [agentKey(protocol)]: { build: { steps } },
+    agents: { build: { steps } },
   }
 }
 
 /**
- * The project's configuration with the step cap merged in, or `null` when
- * `agent` or `agent.build` is something other than an object and merging would
- * mean discarding it.
+ * The project's configuration with the step cap merged in, or `null` when the
+ * agent section or its `build` is something other than an object and merging
+ * would mean discarding it.
  */
-function mergeSteps(existing: Record<string, unknown>, steps: number, protocol: OpenCodeProtocol): Record<string, unknown> | null {
-  const key = agentKey(protocol, existing)
+function mergeSteps(existing: Record<string, unknown>, steps: number): Record<string, unknown> | null {
+  const key = agentKey(existing)
   const agent = existing[key]
   if (agent !== undefined && !isRecord(agent)) return null
   const build = isRecord(agent) ? agent.build : undefined
@@ -287,7 +293,6 @@ export function applyOpencodeStepsConfig(params: {
   ticketDir: string
   worktreePath: string
   steps: number
-  protocol: OpenCodeProtocol
   report?: Report
 }): OpencodeStepsConfigOutcome {
   const report = notifier(params.report)
@@ -323,10 +328,10 @@ export function applyOpencodeStepsConfig(params: {
   }
 
   const created = existing.kind === 'absent'
-  const key = agentKey(params.protocol, existing.kind === 'file' ? existing.value : undefined)
+  const key = agentKey(existing.kind === 'file' ? existing.value : undefined)
   const document = created
-    ? minimalConfig(params.steps, params.protocol)
-    : mergeSteps(existing.value, params.steps, params.protocol)
+    ? minimalConfig(params.steps)
+    : mergeSteps(existing.value, params.steps)
   if (document === null) {
     const reason = `Left ${OPENCODE_CONFIG_FILENAME} untouched because its "${key}" section is not shaped the way a step limit can be merged into. The OpenCode step limit is not applied for this run.`
     report(reason)

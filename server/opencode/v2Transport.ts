@@ -18,7 +18,7 @@ import type {
   OpenCodeTransport,
   OpenCodeTransportEventEnvelope,
   PermissionReplyReceipt,
-  PromptDispatch,
+  PromptReceipt,
 } from "./transport";
 import {
   OPEN_CODE_V2_EVENT_SYNC_TIMEOUT_MS,
@@ -40,7 +40,7 @@ import {
 } from "./v2Mapping";
 import {
   MESSAGE_LIST_LIMIT,
-  SDK_OPERATION_TIMEOUT_MS,
+  OPENCODE_OPERATION_TIMEOUT_MS,
   SESSION_LIST_LIMIT,
 } from "../lib/constants";
 
@@ -50,7 +50,7 @@ type FetchOptions = {
   fetch?: typeof globalThis.fetch;
 };
 
-const API_OPERATION_TIMEOUT_MS = SDK_OPERATION_TIMEOUT_MS;
+const API_OPERATION_TIMEOUT_MS = OPENCODE_OPERATION_TIMEOUT_MS;
 const SESSION_CREATE_TIMEOUT_MS = 180_000;
 // OpenCode 2.2.5 boots a folder's instance (plugins, model catalog: 6-8 s cold)
 // while the first prompt POST waits, not during session creation.
@@ -238,16 +238,15 @@ function withPermissionDirectory(
   let permissionDirectoryUnverified = false;
   const data = asRecord(raw.data);
   const source = asRecord(data?.source);
-  if (event.permission === "bash" && source?.type !== "tool") {
+  if (event.permission === "shell" && source?.type !== "tool") {
     permissionDirectoryUnverified = true;
-  } else if (event.permission === "bash") {
+  } else if (event.permission === "shell") {
     const messageId = stringValue(source?.messageID);
     const callId = stringValue(source?.id);
     const call = messageId && callId
       ? state.toolCalls.get(nativeToolCallKey(event.sessionId, messageId, callId))
       : undefined;
-    const isShellCall = call?.toolName === "bash" || call?.toolName === "shell";
-    if (!call || !call.inputComplete || !isShellCall || !call.input) {
+    if (!call || !call.inputComplete || call.toolName !== "shell" || !call.input) {
       permissionDirectoryUnverified = true;
     } else if (Object.hasOwn(call.input, "workdir")) {
       const workdir = call.input.workdir;
@@ -303,7 +302,6 @@ function confirmsV2Permissions(
 }
 
 export class V2OpenCodeTransport implements OpenCodeTransport {
-  readonly protocol = "v2" as const;
   private readonly baseUrl: URL;
   private readonly headers: Headers;
   private readonly fetcher: typeof globalThis.fetch;
@@ -336,11 +334,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     return mapV2Session(dataOf(body));
   }
 
-  async deleteSession(
-    sessionId: string,
-    _directory?: string,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  async deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
     try {
       await this.request(`/api/session/${encodeURIComponent(sessionId)}`, {
         method: "DELETE",
@@ -354,7 +348,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
 
   async updateSession(
     sessionId: string,
-    _directory: string | undefined,
     options: OpenCodeSessionUpdateOptions,
     signal?: AbortSignal,
   ): Promise<void> {
@@ -525,11 +518,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     return sessions;
   }
 
-  async getSessionMessages(
-    sessionId: string,
-    _directory?: string,
-    signal?: AbortSignal,
-  ): Promise<Message[]> {
+  async getSessionMessages(sessionId: string, signal?: AbortSignal): Promise<Message[]> {
     return this.readSessionMessages(sessionId, signal, MESSAGE_LIST_LIMIT);
   }
 
@@ -573,7 +562,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     sessionId: string,
     directory: string | undefined,
     signal?: AbortSignal,
-    _stepFinishSafetyMs?: number,
     afterCursor?: number,
   ): Promise<OpenCodeEventSubscription> {
     const cleanupController = new AbortController();
@@ -776,11 +764,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     };
   }
 
-  async waitForIdle(
-    sessionId: string,
-    _directory?: string,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  async waitForIdle(sessionId: string, signal?: AbortSignal): Promise<void> {
     await this.request(
       `/api/experimental/session/${encodeURIComponent(sessionId)}/wait`,
       {
@@ -815,7 +799,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
 
   async listPendingInboxes(
     sessionId: string,
-    _directory?: string,
     signal?: AbortSignal,
   ): Promise<readonly OpenCodePendingInbox[]> {
     const response = dataOf(
@@ -850,8 +833,8 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     );
     for (const [index, pendingSessionId] of permissionSessionIds.entries()) {
       const pending = dataOf(responses[index]);
-      if (!Array.isArray(pending) || !pending.some(request => ["shell", "bash"].includes(String(asRecord(request)?.action)))) continue;
-      const messages = await this.getSessionMessages(pendingSessionId, relatedSessions.directories.get(pendingSessionId), signal);
+      if (!Array.isArray(pending) || !pending.some(request => asRecord(request)?.action === "shell")) continue;
+      const messages = await this.getSessionMessages(pendingSessionId, signal);
       for (const message of messages) {
         if (message.role !== "assistant" || message.info?.sessionID !== pendingSessionId) continue;
         for (const part of message.parts ?? []) {
@@ -916,11 +899,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
   async dispatchPrompt(
     request: OpenCodePromptRequest,
     signal?: AbortSignal,
-  ): Promise<PromptDispatch> {
-    if (request.tools && Object.keys(request.tools).length > 0) {
-      throw new Error("OpenCode v2 does not support per-prompt tool overrides");
-    }
-
+  ): Promise<PromptReceipt> {
     const prompt = mapV2PromptParts(request.parts, request.system);
     if (request.variant && !request.model) {
       throw new Error(
@@ -1012,13 +991,12 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     const inboxID = stringValue(accepted?.id);
     if (!inboxID)
       throw new OpenCodePromptReceiptUnavailableError(request.sessionId);
-    return { kind: "accepted", receipt: { inboxID } };
+    return { inboxID };
   }
 
   async listPendingQuestions(
     projectPath?: string,
     sessionId?: string,
-    directory?: string,
     signal?: AbortSignal,
   ): Promise<OpenCodeQuestionRequest[]> {
     let forms: unknown[];
@@ -1032,9 +1010,8 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
         ),
       );
     } else {
-      const location = directory ?? projectPath;
       const query = new URLSearchParams();
-      if (location) query.set("location[directory]", location);
+      if (projectPath) query.set("location[directory]", projectPath);
       const suffix = query.size > 0 ? `?${query}` : "";
       const response = await this.request(`/api/form${suffix}`, { signal });
       const payload = asRecord(response);
@@ -1053,7 +1030,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     sessionId: string,
     requestId: string,
     answers: OpenCodeQuestionAnswer[],
-    _directory: string,
     signal?: AbortSignal,
   ): Promise<void> {
     const form = await this.getQuestionForm(sessionId, requestId, signal);
@@ -1072,7 +1048,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
   async rejectQuestion(
     sessionId: string,
     requestId: string,
-    _directory: string,
     signal?: AbortSignal,
   ): Promise<void> {
     await this.getQuestionForm(sessionId, requestId, signal);
@@ -1090,7 +1065,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
     sessionId: string,
     permissionId: string,
     reply: "once" | "always" | "reject",
-    _directory?: string,
     signal?: AbortSignal,
     message?: string,
   ): Promise<PermissionReplyReceipt> {
@@ -1144,7 +1118,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
 
   async interruptSession(
     sessionId: string,
-    directory?: string,
     operationSignal?: AbortSignal,
   ): Promise<boolean> {
     const signal = operationSignal ?? AbortSignal.timeout(IDLE_WAIT_TIMEOUT_MS);
@@ -1160,15 +1133,15 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
       if (isSessionNotFound(error)) return true;
       throw error;
     }
-    await this.waitForIdle(sessionId, directory, signal);
+    await this.waitForIdle(sessionId, signal);
     return true;
   }
 
-  async retireSession(sessionId: string, directory?: string): Promise<boolean> {
+  async retireSession(sessionId: string, directory: string): Promise<boolean> {
     if (!directory) throw new Error("OpenCode session retirement requires a trusted worktree directory");
     const signal = AbortSignal.timeout(IDLE_WAIT_TIMEOUT_MS);
     const queue = [{ id: sessionId, directory }];
-    const visited = new Map<string, string>();
+    const visited = new Set<string>();
     const directories = new Set<string>();
     const shellOwners = new Map<string, string>();
     for (let index = 0; index < queue.length; index++) {
@@ -1176,15 +1149,15 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
       if (!session || visited.has(session.id)) continue;
       if (visited.size >= SESSION_LIST_LIMIT)
         throw new Error("OpenCode returned too many sessions to confirm retirement");
-      visited.set(session.id, session.directory);
+      visited.add(session.id);
       directories.add(session.directory);
       let messages: Message[];
       try {
         // A cancelled shell can wake the model later; keep its native tools denied.
-        await this.updateSession(session.id, session.directory, {
+        await this.updateSession(session.id, {
           permission: [{ permission: "*", pattern: "*", action: "deny" }],
         }, signal);
-        await this.interruptSession(session.id, session.directory, signal);
+        await this.interruptSession(session.id, signal);
         // A long-lived command's receipt can precede the normal response window.
         messages = await this.readSessionMessages(session.id, signal, Infinity);
       } catch (error) {
@@ -1198,7 +1171,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
           if (part.type !== "tool" || part.sessionID !== session.id) continue;
           const tool = part as ToolMessagePart;
           const shellID = tool.state.metadata?.shellID;
-          if ((tool.tool !== "shell" && tool.tool !== "bash") || typeof shellID !== "string" || !shellID.trim()) continue;
+          if (tool.tool !== "shell" || typeof shellID !== "string" || !shellID.trim()) continue;
           const previousOwner = shellOwners.get(shellID);
           if (previousOwner && previousOwner !== session.id)
             throw new Error("OpenCode reused a shell ID across sessions during retirement");
@@ -1242,8 +1215,8 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
       if ((await listRunning()).length > 0)
         throw new Error("OpenCode still has running task commands; retirement is unconfirmed");
     }
-    for (const [id, worktreeDirectory] of visited)
-      await this.interruptSession(id, worktreeDirectory, signal);
+    for (const id of visited)
+      await this.interruptSession(id, signal);
     return true;
   }
 
@@ -1261,7 +1234,6 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
         (error.status === 401 || error.status === 403);
       return {
         available: false,
-        protocol: "v2",
         failureKind: authentication ? "authentication" : "network",
         error: error instanceof Error ? error.message : String(error),
         ...(authentication
@@ -1270,7 +1242,7 @@ export class V2OpenCodeTransport implements OpenCodeTransport {
       };
     }
 
-    return { available: true, protocol: "v2", ...(version ? { version } : {}) };
+    return { available: true, ...(version ? { version } : {}) };
   }
 
   private async getQuestionForm(

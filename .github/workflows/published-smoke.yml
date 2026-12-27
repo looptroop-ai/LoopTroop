@@ -337,30 +337,19 @@ jobs:
           "$env:USERPROFILE\scoop\shims" | Out-File -FilePath $env:GITHUB_PATH -Append
           scoop --version
 
-      # Every daemon leg needs a real OpenCode CLI. V2 is the primary path on
-      # supported package-manager platforms. Locked optional packages provide
-      # the native binaries without executing third-party installation scripts.
-      - name: Install OpenCode v2
+      # Every daemon leg needs a real OpenCode CLI, installed from npm on every
+      # platform: on Windows that also covers the `.cmd` launch path. Locked
+      # optional packages provide the native binaries without executing
+      # third-party installation scripts.
+      - name: Install OpenCode
         if: matrix.opencode == 'npm' || matrix.opencode == 'adopt'
         shell: bash
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
         run: |
-          npm ci --ignore-scripts --prefix .ci-tools-source/scripts/ci-tools/opencode-v2
-          node .ci-tools-source/scripts/setup-ci-tool.cjs opencode-v2
-
-      # V2 docs do not support Windows package managers. Keep the Windows .cmd
-      # launch regression on the latest stable v1 npm package instead.
-      - name: Install OpenCode v1 on Windows
-        if: matrix.opencode == 'npm-v1'
-        shell: bash
-        env:
-          GITHUB_TOKEN: ''
-          GH_TOKEN: ''
-        run: |
-          npm ci --ignore-scripts --prefix .ci-tools-source/scripts/ci-tools/opencode-v1
-          node .ci-tools-source/scripts/setup-ci-tool.cjs opencode-v1
+          npm ci --ignore-scripts --prefix .ci-tools-source/scripts/ci-tools/opencode
+          node .ci-tools-source/scripts/setup-ci-tool.cjs opencode
 
       - name: Confirm OpenCode is on PATH
         if: matrix.opencode != 'mock' && matrix.opencode != 'none'

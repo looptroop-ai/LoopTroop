@@ -459,9 +459,14 @@ jobs:
       fail-fast: false
       matrix:
         # Every platform runs both, because a macOS-only regression would
-        # otherwise reach users.
+        # otherwise reach users — except that a pull request leaves the macOS
+        # declared-floor lane to the weekly run. GitHub often never gives a
+        # macOS job a machine, so each one a pull request asks for is another
+        # chance to wait; the floor is still tested here on Ubuntu and Windows,
+        # and installed on macOS by the install smoke test.
         os: [ubuntu-latest, macos-latest]
         label: [toolchain floor, declared floor]
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","label":"declared floor"}]' || '[]') }}
         include:
           - os: ubuntu-latest
             label: toolchain floor
@@ -1466,6 +1471,10 @@ jobs:
   # macOS x64 is absent deliberately: Node supports single-executable
   # applications on arm64 only there, so Intel Macs keep Homebrew and npm.
   #
+  # A pull request skips the macOS binary for the same reason as the macOS
+  # declared-floor tests: one machine fewer to wait for. The weekly run builds
+  # it, and the release builds and verifies its own before publishing anything.
+  #
   # The macOS runner is pinned rather than floating so the OS the binary is
   # built on is a decision rather than something that moves underneath it. It is
   # not what decides the binary's minimum macOS version — the native builder
@@ -1477,16 +1486,12 @@ jobs:
     name: Binary (${{ matrix.target }})
     needs: install-check
     if: ${{ !cancelled() && needs.install-check.result == 'success' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","win-x64":"windows-latest"}')[matrix.target] }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, target: linux-x64 }
-          - { os: ubuntu-24.04-arm, target: linux-arm64 }
-          - { os: macos-15, target: darwin-arm64 }
-          - { os: windows-latest, target: win-x64 }
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["linux-x64","linux-arm64","win-x64"]' || '["linux-x64","linux-arm64","darwin-arm64","win-x64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

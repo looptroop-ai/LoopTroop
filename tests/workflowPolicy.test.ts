@@ -546,7 +546,13 @@ describe('release workflow policy', () => {
     expect(windowsResult.name).toBe('Test (windows-latest, ${{ matrix.lane }} floor)')
 
     const matrix = matrixJob.strategy?.matrix ?? {}
-    expect(Object.keys(matrix).sort(), 'test-matrix axes').toEqual(['include', 'label', 'os'])
+    expect(Object.keys(matrix).sort(), 'test-matrix axes').toEqual(['exclude', 'include', 'label', 'os'])
+    // One lane is left to the weekly run, on pull requests only: the macOS floor.
+    expect(matrix.exclude, 'what a pull request leaves out').toBe(
+      `\${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","label":"declared floor"}]' || '[]') }}`)
+    const binaryTargets = (jobs.binary as TestJob).strategy?.matrix?.target
+    expect(binaryTargets, 'only the macOS binary is left out of a pull request').toBe(
+      `\${{ fromJSON(github.event_name == 'pull_request' && '["linux-x64","linux-arm64","win-x64"]' || '["linux-x64","linux-arm64","darwin-arm64","win-x64"]') }}`)
     const combinations = (matrix.os as string[]).flatMap((os) => (matrix.label as string[]).map((label) => `${os}, ${label}`))
     for (const entry of matrix.include as MatrixEntry[]) {
       expect(combinations, 'an include only adds keys to an existing lane').toContain(`${String(entry.os)}, ${String(entry.label)}`)

@@ -271,6 +271,10 @@ request's older run; a run on `main` always finishes.
   for `Install check (ubuntu)`, which installs the dependencies, builds the
   client and checks the third-party notices. A commit that cannot install
   fails there, before it holds any Mac or Windows machine.
+- A pull request asks for two Mac jobs: the toolchain-floor tests and the
+  install smoke test. The declared-floor tests and the standalone binary on
+  macOS run weekly, on `gh workflow run ci.yml --ref <branch>`, and on a push
+  to `main` that was not already tested.
 - Each Windows test lane runs on three machines. The split follows the per-file
   times `main` recorded on its last full run, at most a week old, taken once
   per run by the install check so all shards split the same way, and

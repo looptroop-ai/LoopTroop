@@ -102,6 +102,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Client tests run in a VM pool that keeps one fresh context per file without reloading jsdom in a new process each time, and three timer-heavy files use self-advancing fake timers.
 - Tests use every core on Linux and macOS (macOS runners ran two workers on three cores); Windows keeps one core free.
 - Each Windows test lane runs on three machines instead of two.
+- A pull request asks for two Mac jobs instead of four, since GitHub often never assigns one: the macOS declared-floor tests and the macOS standalone binary run weekly, on manual runs and on untested pushes to `main`.
 
 ### Changed
 

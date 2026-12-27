@@ -154,8 +154,8 @@ jobs:
         run: npm run licenses:check
 
       # One snapshot per run of the per-file times main recorded for the
-      # Windows test lanes, handed to all four halves as an artifact. Both
-      # halves of a lane, and a re-run of either, then split the same way even
+      # Windows test lanes, handed to all six shards as an artifact. The
+      # shards of a lane, and a re-run of any, then split the same way even
       # when main records new times in between; and the cache stays on Linux,
       # because an entry saved on Linux never restores on Windows (the paths
       # and archive formats differ, and so does the cache version). A lane
@@ -553,12 +553,12 @@ jobs:
   # The two Windows lanes were the slowest in the workflow, 16 to 20 minutes on
   # one machine: nearly all of it git worktrees and SQLite files on a
   # filesystem with far more per-call overhead than the other two. So each lane
-  # is split over two machines. The split follows the per-file times main
+  # is split over three machines. The split follows the per-file times main
   # recorded on its last run (scripts/test-shards.ts) rather than Vitest's
   # split by file count, which can hand one machine most of the slow files;
   # with no recording yet it falls back to an even split by count.
   test-windows:
-    name: Test shard ${{ matrix.shard }}/2 (windows-latest, ${{ matrix.lane }} floor)
+    name: Test shard ${{ matrix.shard }}/3 (windows-latest, ${{ matrix.lane }} floor)
     needs: install-check
     if: ${{ !cancelled() && needs.install-check.result == 'success' }}
     runs-on: windows-latest
@@ -567,7 +567,7 @@ jobs:
       fail-fast: false
       matrix:
         lane: [toolchain, declared]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: Audit runner network activity
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -604,7 +604,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       # The snapshot install-check took for this run (see there), so the two
-      # halves of the lane split the same way.
+      # shards of the lane split the same way.
       - name: Download this run's test timings
         uses: ./.github/actions/download-artifact
         with:
@@ -617,7 +617,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           VITEST_SHARD_DIR: ${{ runner.temp }}/test-shard
           VITEST_SHARD_TIMINGS: ${{ runner.temp }}/test-timings/windows-${{ matrix.lane }}.json
-        run: npm run test -- --shard="${SHARD}/2"
+        run: npm run test -- --shard="${SHARD}/3"
 
       # Whatever happened, a timeout included, so the result job can tell a
       # shard that failed or stopped from one that never ran.
@@ -632,11 +632,11 @@ jobs:
           overwrite: true
 
   # One status per Windows lane, under the name the lane always reported, so
-  # branch protection keeps matching it. It passes only if both halves ran and
+  # branch protection keeps matching it. It passes only if every shard ran and
   # passed, and together ran every test file exactly once: a split that drops
   # a file would otherwise pass in silence, which is worse than slow.
-  # `always()` so a failed or lost half still reports here, except on a merge
-  # the merge check found already tested, where no half ran at all.
+  # `always()` so a failed or lost shard still reports here, except on a merge
+  # the merge check found already tested, where no shard ran at all.
   test-windows-result:
     name: Test (windows-latest, ${{ matrix.lane }} floor)
     needs: [merge-check, test-windows]
@@ -681,11 +681,11 @@ jobs:
       - name: Require every needed job to have succeeded
         id: require
         if: ${{ !cancelled() }}
-        run: node scripts/test-shards.ts require --dir "${RUNNER_TEMP}/shards" --count 2
+        run: node scripts/test-shards.ts require --dir "${RUNNER_TEMP}/shards" --count 3
 
       - name: Check the shards together ran every test file
         if: ${{ !cancelled() && steps.require.outcome == 'success' }}
-        run: node scripts/test-shards.ts cover --dir "${RUNNER_TEMP}/shards" --count 2
+        run: node scripts/test-shards.ts cover --dir "${RUNNER_TEMP}/shards" --count 3
 
       # Only balance depends on it, so failing to record times must not turn the
       # lane's required check red; the save below then does not run.

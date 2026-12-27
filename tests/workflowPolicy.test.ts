@@ -552,7 +552,7 @@ describe('release workflow policy', () => {
       expect(combinations, 'an include only adds keys to an existing lane').toContain(`${String(entry.os)}, ${String(entry.label)}`)
     }
     const windowsMatrix = windows.strategy?.matrix ?? {}
-    expect(windowsMatrix).toEqual({ lane: ['toolchain', 'declared'], shard: [1, 2] })
+    expect(windowsMatrix).toEqual({ lane: ['toolchain', 'declared'], shard: [1, 2, 3] })
     expect(windowsResult.strategy?.matrix).toEqual({ lane: ['toolchain', 'declared'] })
     const lanes = [...combinations, ...(windowsMatrix.lane as string[]).map((lane) => `windows-latest, ${lane} floor`)]
     expect(lanes.sort(), 'every platform runs both floors').toEqual(
@@ -1471,12 +1471,12 @@ describe('release workflow policy', () => {
   })
 
   /**
-   * Each Windows lane runs on two machines, split by the file times main
-   * recorded; the result job fails unless both halves passed and together ran
+   * Each Windows lane runs on several machines, split by the file times main
+   * recorded; the result job fails unless every shard passed and together ran
    * every file. Its gate step shares Packaging's name, which is how the
    * re-run workflow tells a consequence from a finding.
    */
-  it('splits each Windows lane by recorded times and proves the halves ran every file', () => {
+  it('splits each Windows lane by recorded times and proves the shards ran every file', () => {
     const jobs = workflows.get('ci.yml')!.jobs!
     const shards = (jobs['test-windows'] as Job & { strategy: { matrix: { shard: number[] } } }).strategy.matrix.shard
     const steps = jobs['test-windows']!.steps ?? []

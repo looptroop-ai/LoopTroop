@@ -271,11 +271,11 @@ request's older run; a run on `main` always finishes.
   for `Install check (ubuntu)`, which installs the dependencies, builds the
   client and checks the third-party notices. A commit that cannot install
   fails there, before it holds any Mac or Windows machine.
-- Each Windows test lane runs on two machines. The split follows the per-file
+- Each Windows test lane runs on three machines. The split follows the per-file
   times `main` recorded on its last full run, at most a week old, taken once
-  per run by the install check so both halves split the same way, and
-  `Test (windows-latest, <lane> floor)` passes only if both halves passed and
-  together ran every test file exactly once.
+  per run by the install check so all shards split the same way, and
+  `Test (windows-latest, <lane> floor)` passes only if every shard passed and
+  together they ran every test file exactly once.
 - The Ubuntu declared-floor lane runs the tests in a shuffled order, to catch a
   test that only passes, or only fails, after another one. The seed is the run
   id, shown in the job summary; reproduce a failure with

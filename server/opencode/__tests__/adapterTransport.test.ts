@@ -3373,3 +3373,193 @@ describe('OpenCode prompt preparation retry', () => {
     expect(transport.waitForIdle).toHaveBeenCalledOnce()
   })
 })
+
+describe('OpenCode adapter preflight safety', () => {
+  const prompt = [{ type: 'text' as const, content: 'prompt' }]
+  const askFirst = { permission: [{ permission: 'read', pattern: '*', action: 'ask' as const }] }
+  const settle = () => new Promise<void>(resolve => { realSetTimeout(resolve, 20) })
+  const asked = (cursor: number): OpenCodeTransportEventEnvelope => ({
+    cursor,
+    event: { type: 'permission', sessionId: 'session-1', action: 'asked', permissionId: 'preflight', permission: 'read' },
+  })
+  const ownShell: OpenCodePendingInbox = { id: 'inbox-shell', sessionID: 'session-1', item: shellCompletionItem('shell-a') }
+  const delivered = inboxEvent('inbox_delivered', 'inbox-shell', 51)
+  const started = executionEvent('execution_started', 52)
+
+  it.each([
+    { label: 'only its own shell notification is pending', events: [delivered, started, asked(53)], replies: 1 },
+    { label: 'the notification arrives with the subscription', initialEvents: [delivered, started, asked(53)], events: [], replies: 1 },
+    {
+      label: 'an unrelated inbox is cancelled',
+      events: [delivered, started, { cursor: 53, event: { type: 'inbox_cancelled' as const, sessionId: 'session-1', inboxID: 'inbox-other' } }, asked(54)],
+      replies: 1,
+    },
+    {
+      label: 'another session has pending work',
+      pending: [ownShell, { id: 'inbox-foreign', sessionID: 'other-session', item: shellCompletionItem('shell-b') }],
+      events: [delivered, started, asked(53)],
+      replies: 0,
+    },
+    {
+      label: 'the pending notification changes when it is enqueued',
+      events: [
+        inboxEvent('inbox_enqueued', 'inbox-shell', 51, { ...shellCompletionItem('shell-a'), shellCompletion: { shellID: 'shell-a', jobID: 'shell-a', state: 'error' } }),
+        inboxEvent('inbox_delivered', 'inbox-shell', 52),
+        executionEvent('execution_started', 53),
+        asked(54),
+      ],
+      replies: 0,
+    },
+    { label: 'an unknown inbox is delivered', events: [delivered, started, inboxEvent('inbox_delivered', 'inbox-unknown', 53), asked(54)], replies: 0 },
+    { label: 'the notification changes its delivery mode', events: [delivered, started, inboxChangedEvent('inbox-shell', 53), asked(54)], replies: 0 },
+    { label: 'a second execution starts', events: [delivered, started, executionEvent('execution_started', 53), asked(54)], replies: 0 },
+    {
+      label: 'two inboxes claim the same shell job',
+      events: [delivered, started, inboxEvent('inbox_enqueued', 'inbox-twin', 53, shellCompletionItem('shell-a')), asked(54)],
+      replies: 0,
+    },
+    {
+      label: 'the ask came before the notification was delivered',
+      events: [executionEvent('execution_started', 51), asked(52), inboxEvent('inbox_delivered', 'inbox-shell', 53)],
+      replies: 0,
+    },
+  ])('answers $replies preflight permissions when $label', async ({ events, initialEvents, pending, replies }) => {
+    const replyPermission = vi.fn(async () => answered)
+    const { transport, source } = createV2Transport({
+      replyPermission,
+      // Both shell jobs are this session's own, so only the case itself can block a reply.
+      getSessionMessages: vi.fn(async () => [runningShellMessage('shell-a'), runningShellMessage('shell-b')]),
+      listPendingInboxes: vi.fn(async () => pending ?? [ownShell]),
+      subscribeToEvents: vi.fn(async (_id, _directory, signal) => ({
+        events: source.events(signal),
+        cursor: 50,
+        coverageComplete: true,
+        ...(initialEvents ? { initialEvents } : {}),
+      })),
+      // The events arrive during the first idle wait, and the prompt stops there.
+      waitForIdle: vi.fn(async () => {
+        source.push(...events)
+        await settle()
+        throw new Error('stopped at the idle wait')
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, { autoApprovePermissions: true }))
+      .rejects.toThrow('stopped at the idle wait')
+
+    expect(replyPermission).toHaveBeenCalledTimes(replies)
+  })
+
+  it.each([
+    { label: 'moved backwards', log: { events: [], cursor: 49, coverageComplete: true } },
+    { label: 'is missing', log: { events: [], coverageComplete: true } },
+    { label: 'skipped events', log: { events: [], cursor: 50, coverageComplete: true, hasUnmappedEvents: true } },
+  ])('does not dispatch when the history watermark after the idle wait $label', async ({ log }) => {
+    let cursorReads = 0
+    const dispatchPrompt = vi.fn()
+    const { transport } = createV2Transport({
+      dispatchPrompt,
+      readSessionLog: vi.fn(async (_id, after?: number) => {
+        if (after === undefined) return { events: [], cursor: 50, coverageComplete: false }
+        cursorReads += 1
+        return cursorReads === 2 ? log : { events: [], cursor: after, coverageComplete: true }
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt))
+      .rejects.toThrow('watermark is unavailable after waiting for the session')
+    expect(dispatchPrompt).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { stage: 'the first history read', failingRead: 1 },
+    { stage: 'the history read before the idle wait', failingRead: 2 },
+    { stage: 'the history read after the idle wait', failingRead: 3 },
+    { stage: 'the permission update', failingRead: 0 },
+  ])('passes a cancellation during $stage through unchanged', async ({ failingRead }) => {
+    const controller = new AbortController()
+    const cancelled = new DOMException('cancelled', 'AbortError')
+    const cancel = () => {
+      controller.abort(cancelled)
+      throw cancelled
+    }
+    let reads = 0
+    const dispatchPrompt = vi.fn()
+    const { transport } = createV2Transport({
+      dispatchPrompt,
+      updateSession: vi.fn(async () => cancel()),
+      readSessionLog: vi.fn(async (_id, after?: number) => {
+        reads += 1
+        if (reads === failingRead) cancel()
+        return { events: [], cursor: after ?? 50, coverageComplete: after !== undefined }
+      }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, controller.signal, askFirst))
+      .rejects.toBe(cancelled)
+    expect(dispatchPrompt).not.toHaveBeenCalled()
+  })
+
+  it('goes on when the running shell jobs cannot be read before the idle wait', async () => {
+    let reads = 0
+    let dispatched = false
+    const { transport, source, markDispatched } = createV2Transport({
+      getSessionMessages: vi.fn(async () => {
+        reads += 1
+        if (reads === 1) throw new Error('messages unavailable')
+        return dispatched ? [message('new-assistant', 'current answer')] : []
+      }),
+    })
+    transport.dispatchPrompt = ownTurn(source, () => {
+      dispatched = true
+      markDispatched()
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, { autoApprovePermissions: true }))
+      .resolves.toBe('current answer')
+  })
+
+  it('returns once the prompt is received when no reply is wanted', async () => {
+    const dispatchPrompt = vi.fn(async () => ({ inboxID: 'inbox-own' }))
+    const { transport } = createV2Transport({ dispatchPrompt })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, { noReply: true })).resolves.toBe('')
+    expect(dispatchPrompt).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    {
+      label: 'another prompt arrives while permissions are applied',
+      during: 'updateSession' as const,
+      envelope: inboxEvent('inbox_enqueued', 'inbox-foreign', 51, { type: 'user', delivery: 'steer' }),
+      error: 'Another prompt entered the OpenCode session before dispatch',
+    },
+    {
+      label: 'events are lost while permissions are applied',
+      during: 'updateSession' as const,
+      envelope: { ...idleStatusEvent(60), coverageGap: true as const },
+      error: 'unaccounted durable sequence gap',
+    },
+    {
+      label: 'events are lost while the message baseline is read',
+      during: 'getSessionMessages' as const,
+      envelope: { ...idleStatusEvent(60), coverageGap: true as const },
+      error: 'unaccounted durable sequence gap',
+    },
+  ])('does not dispatch when $label', async ({ during, envelope, error }) => {
+    const dispatchPrompt = vi.fn()
+    const arrive = async () => {
+      source.push(envelope)
+      await settle()
+    }
+    const { transport, source } = createV2Transport({
+      dispatchPrompt,
+      ...(during === 'updateSession'
+        ? { updateSession: vi.fn(arrive) }
+        : { getSessionMessages: vi.fn(async () => { await arrive(); return [] }) }),
+    })
+
+    await expect(createAdapter(transport).promptSession('session-1', prompt, undefined, askFirst)).rejects.toThrow(error)
+    expect(dispatchPrompt).not.toHaveBeenCalled()
+  })
+})

@@ -125,6 +125,20 @@ describe('initializeTicket', () => {
     expect(existsSync(join(getTicketPaths(ticket.id)!.worktreePath, '.ticket'))).toBe(true)
   })
 
+  it('refuses a ticket folder whose .git points at the project checkout', async () => {
+    const repoDir = repoManager.createRepo()
+    const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
+    const ticket = createTicket({ projectId: project.id, title: 'Pointer back to the checkout' })
+    git(repoDir, ['checkout', '-b', ticket.externalId])
+    const { worktreePath } = getTicketPaths(ticket.id)!
+    mkdirSync(worktreePath, { recursive: true })
+    writeFileSync(join(worktreePath, '.git'), `gitdir: ${join(repoDir, '.git')}\n`)
+
+    // Branch and common dir both match; only the missing admin directory of its own gives it away.
+    await expect(initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId }))
+      .rejects.toBeInstanceOf(Error)
+  })
+
   it('materializes a reserved ticket skeleton when command logs are persisted during initialization', async () => {
     const repoDir = repoManager.createRepo()
     const project = attachProject({

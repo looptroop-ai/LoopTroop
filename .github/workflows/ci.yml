@@ -1162,9 +1162,9 @@ jobs:
       # npm's launcher runs whichever npm is installed in the global prefix, if
       # there is one, instead of the npm beside its Node. On Linux and macOS
       # that prefix is the Node install itself, so switching Node switches npm.
-      # On Windows it is %APPDATA%\npm, shared by every Node, so the npm 12
-      # pinned for the build above still won: this step once reported "bundled
-      # npm 12.0.2" on a Node that ships 11.12.1. An empty prefix leaves the
+      # On Windows it is %APPDATA%\npm, shared by every Node, so an npm 12
+      # installed there still wins: this step once reported "bundled npm 12.0.2"
+      # on a Node that ships 11.12.1. An empty prefix leaves the
       # launcher nothing to prefer. The smoke installs with its own `--prefix`,
       # which npm's launcher deliberately does not read, so the install itself
       # is unaffected. The comparison below fails the job if it ever leaks again.

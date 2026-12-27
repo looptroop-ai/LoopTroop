@@ -67,8 +67,7 @@ const testMaxWorkers = Math.max(2, Math.min(6, availableParallelism() - (isWindo
  * how much of the contention is self-inflicted: this is the only bucket using
  * `pool: 'forks'` with `isolate: true` against real git worktrees and real
  * SQLite, and on a 4-vCPU `windows-latest` the shared count above puts three of
- * those in flight at once, each doing thousands of individual file operations
- * through Defender.
+ * those in flight at once, each doing thousands of individual file operations.
  *
  * So it gets its own group rather than a smaller share of the existing one:
  * vitest requires a single worker count per group, so a lower cap here is only
@@ -82,10 +81,14 @@ const testMaxWorkers = Math.max(2, Math.min(6, availableParallelism() - (isWindo
  * it across six runs the same afternoon, so the cost is inside the lane's own
  * run-to-run spread, against a 30-minute job timeout.
  *
+ * The cap was two until CI moved Windows temporary files off the runner's OS
+ * disk (.github/actions/npm-ci), where most of that time went. Three then ran
+ * the whole suite 15-23% sooner than two, with no failure.
+ *
  * Windows only, on both axes. An unconditional `groupOrder: 1` would serialise
  * the integration bucket on Linux and macOS too, where none of this happens.
  */
-const integrationMaxWorkers = isWindows ? 2 : testMaxWorkers
+const integrationMaxWorkers = isWindows ? 3 : testMaxWorkers
 const integrationGroupOrder = isWindows ? 1 : 0
 
 const sharedResolve = {

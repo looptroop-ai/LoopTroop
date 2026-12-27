@@ -109,6 +109,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - A pull request asks for two Mac jobs instead of four, since GitHub often never assigns one: the macOS declared-floor tests and the macOS standalone binary run weekly, on manual runs and on untested pushes to `main`.
 - The Windows declared-floor test shards no longer download the toolchain Node only to read the floor.
 - Releases and release rehearsals are a few minutes shorter: the release files are packed and verified while the standalone binaries are still building, and the binaries join them afterwards.
+- Windows CI jobs keep temporary files and the pinned npm on the runner's temp drive instead of its OS disk, which took one test shard from 316 to 182 seconds in trial runs, and the integration tests use three workers there instead of two.
 
 ### Changed
 

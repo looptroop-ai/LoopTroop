@@ -24,10 +24,25 @@ description: >-
 runs:
   using: composite
   steps:
+    # On Windows, TEMP and npm's global prefix are on C:, the runner's OS disk,
+    # which is several times slower at the small files tests, installers and npm
+    # write than its temp drive. TEMP moves for every later step of the job. The
+    # prefix moves only for the pin below: its directory goes on PATH, so later
+    # steps run that npm while their own global installs still go where they did.
+    - name: Use the Windows runner's temp drive
+      if: runner.os == 'Windows'
+      shell: bash
+      # Both writes hold only the runner's own temp directory, nothing a change can supply.
+      run: | # zizmor: ignore[github-env]
+        printf 'TEMP=%s\nTMP=%s\n' "${RUNNER_TEMP}" "${RUNNER_TEMP}" >> "${GITHUB_ENV}"
+        echo "${RUNNER_TEMP}/npm-prefix" >> "${GITHUB_PATH}"
+
     # Before anything touches npm, so the install runs under the version the
     # repository declares and its install-script policy applies.
     - name: Pin npm to the declared version
       shell: bash
+      env:
+        npm_config_prefix: ${{ runner.os == 'Windows' && format('{0}/npm-prefix', runner.temp) || '' }}
       run: node scripts/pin-npm.mjs
 
     - name: Locate the npm cache

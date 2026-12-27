@@ -42,12 +42,13 @@ const isWindows = process.platform === 'win32'
  * how this presented: three Windows jobs on one commit, three disjoint sets of
  * timeouts, none in the files the commit touched.
  *
- * Leaving one core for the runner keeps the pool from competing with the
- * process supervising it. The floor of 2 keeps a single-core runner making
- * progress, and the ceiling preserves the previous behaviour everywhere that
- * was already comfortable.
+ * Windows keeps one core back for the process supervising the pool. Linux and
+ * macOS use every core: the integration tests wait on git and the disk, and a
+ * worker fewer left a 3-core Mac runner on two. The floor of 2 keeps a
+ * single-core runner making progress, and the ceiling stops a large machine
+ * from starting more workers than the suite gains from.
  */
-const testMaxWorkers = Math.max(2, Math.min(6, availableParallelism() - 1))
+const testMaxWorkers = Math.max(2, Math.min(6, availableParallelism() - (isWindows ? 1 : 0)))
 
 /**
  * `server-integration` runs alone, and narrower, on Windows.

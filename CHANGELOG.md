@@ -113,6 +113,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Changed
 
+- A pull request no longer has to be up to date with `main` before it merges. A branch that had fallen behind is tested in full on `main` after the merge.
 - Upgraded `hono` from 4.13 to 5.0.2. Hono 5 is ESM-only (LoopTroop already is) and requires Node.js 22.12 or newer (LoopTroop already requires 24.21 or newer). Request bodies now arrive as `unknown`, so the open-path and ticket-patch handlers narrow JSON bodies before reading fields; non-object bodies still return validation errors. Routes, wildcards, middleware, cookies and streaming are unchanged.
 - Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules, and aligned `CONTRIBUTING.md` so every change gets an `Unreleased` entry.
 - Upgraded the `fast-check` property-testing library from 4.11 to 5.0 (test-only, nothing that ships changes). v5 has no default export and `fc.assert` now always returns a promise, so the generated-input tests import the namespace and await every assertion.

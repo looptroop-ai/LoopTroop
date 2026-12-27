@@ -12,11 +12,12 @@ on:
   # clock was spent queueing. Both copies also reported under the same
   # required check names, which GitHub documents as ambiguous.
   pull_request:
-  # main takes a pull request only when it is up to date and Packaging passed,
-  # so a merge usually holds exactly the code that pull request's last run
-  # tested. The merge check below finds those merges, and their run skips the
-  # rest: it would prove nothing new while holding the machines the next pull
-  # request waits for. Any other push to main runs in full.
+  # main takes a pull request only when Packaging passed. If main has not moved
+  # since that run, the merge holds exactly the code it tested. The merge check
+  # below finds those merges, and their run skips the rest: it would prove
+  # nothing new while holding the machines the next pull request waits for. Any
+  # other push to main, a merge of a branch that had fallen behind included,
+  # runs in full.
   push:
     branches: [main]
   # What a run on main refreshes for pull requests, the npm cache and the

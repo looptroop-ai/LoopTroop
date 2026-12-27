@@ -202,11 +202,13 @@ disabled, so it does not download a second npm version.
 Renovate rebases its pull requests only when they conflict with `main`. A
 rebase used to follow every merge, and each one was a full CI run, mostly for
 pull requests that would be rebased again before anyone merged them. `main`
-requires a branch to be up to date, so before merging a Renovate pull request
-that has fallen behind, tick the rebase box in its description and wait for its
-checks. Do not press GitHub's *Update branch*: that commit is yours, not
-Renovate's, and Renovate stops maintaining a branch someone else has committed
-to.
+does not require a branch to be up to date, so a Renovate pull request that has
+fallen behind can be merged once its checks are green, and the push to `main`
+then tests the merged code in full. To test against the current `main` first, as
+for a second lockfile update after another has merged, tick the rebase box in
+its description and wait for its checks. Do not press GitHub's *Update branch*:
+that commit is yours, not Renovate's, and Renovate stops maintaining a branch
+someone else has committed to.
 
 Renovate raises `engines.node` on its own, to the newest Node release that has
 been out for 90 days within the same major. Everything but the merge happens

@@ -1,10 +1,10 @@
 /**
  * Decides whether CI on a push to main has anything left to prove.
  *
- * main takes a pull request only when it is up to date and its required check
- * passed, so a merge normally holds exactly the code that pull request's last
- * run already tested. Running every job again then proves nothing new, and
- * holds the machines the next pull request is waiting for.
+ * main takes a pull request only when its required check passed. A branch does
+ * not have to be up to date, but when main has not moved since that run, the
+ * merge holds exactly the code the run tested. Running every job again then
+ * proves nothing new, and holds the machines the next pull request waits for.
  *
  * The answer is "tested" only when all of this holds; anything else, a failed
  * API call included, means CI runs in full:

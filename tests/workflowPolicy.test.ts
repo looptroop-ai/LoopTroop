@@ -1679,9 +1679,8 @@ describe('release workflow policy', () => {
    * Renovate used to rebase every open pull request of its own after every
    * merge to main, and every rebase was a full CI run, mostly for pull requests
    * that would be rebased again before anyone merged them; it made up two
-   * thirds of all CI runs. Now it rebases only on a conflict, and whoever
-   * merges ticks the rebase box first, because main requires an up-to-date
-   * branch.
+   * thirds of all CI runs. Now it rebases only on a conflict; whoever merges
+   * can tick the rebase box to test against the current main first.
    */
   it('lets Renovate rebase only on conflict', () => {
     const renovate = JSON.parse(readFileSync(join(repo, '.github/renovate.json'), 'utf8')) as { rebaseWhen?: string }

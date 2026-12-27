@@ -583,7 +583,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The declared lane skips this download: the image's own Node is new
+      # enough to read the floor below.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: matrix.lane == 'toolchain'
         with:
           node-version-file: .nvmrc
           package-manager-cache: false

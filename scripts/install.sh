@@ -136,7 +136,9 @@ const REPO = process.env.LOOPTROOP_INSTALL_REPO || 'looptroop-ai/LoopTroop'
 // Overridable so the tests can serve a fixture release index from localhost.
 const API = process.env.LOOPTROOP_INSTALL_API || 'https://api.github.com'
 // Overridable so the rollback tests do not sit out the real wait.
-const DAEMON_START_WAIT_MS = Number(process.env.LOOPTROOP_INSTALL_DAEMON_WAIT_MS) || 30_000
+const DAEMON_WAIT_OVERRIDE_MS = Number(process.env.LOOPTROOP_INSTALL_DAEMON_WAIT_MS)
+// Anything else (negative, Infinity, not a number) would roll back at once or wait forever.
+const DAEMON_START_WAIT_MS = Number.isFinite(DAEMON_WAIT_OVERRIDE_MS) && DAEMON_WAIT_OVERRIDE_MS > 0 ? DAEMON_WAIT_OVERRIDE_MS : 30_000
 const MANIFEST_ASSET = 'release-manifest.json'
 const TARBALL_PATTERN = /^looptroop-.+\.tgz$/
 

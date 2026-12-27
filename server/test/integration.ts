@@ -1,5 +1,5 @@
 import { cpSync, existsSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { createFixtureRepoManager } from './fixtureRepo'
 import { initializeDatabase } from '../db/init'
 import { sqlite } from '../db/index'
@@ -93,6 +93,8 @@ function restoreTicket(
   const worktree = join(repoDir, '.looptroop', 'worktrees', snapshot.externalId)
   for (const path of [join(repoDir, '.git', 'worktrees', snapshot.externalId, 'gitdir'), join(worktree, '.git')]) {
     const recorded = readFileSync(path, 'utf8')
+    // With `worktree.useRelativePaths` set, the copy's links already point inside it.
+    if (!isAbsolute(recorded.replace(/^gitdir:\s*/, '').trim())) continue
     const relinked = recorded.replace(snapshot.builtAs, basename(repoDir))
     if (relinked === recorded) throw new Error(`${path} could not be relinked`)
     // In place: Windows refuses to truncate-and-recreate the hidden `.git` file.
@@ -101,7 +103,8 @@ function restoreTicket(
   }
   const { db } = getProjectDatabase(repoDir)
   db.update(projects).set({ folderPath: repoDir }).run()
-  db.update(tickets).set({ createdAt: new Date().toISOString() }).run()
+  const createdAt = new Date().toISOString()
+  db.update(tickets).set({ createdAt }).run()
   const project = attachProject({
     folderPath: repoDir,
     name: overrides.projectName ?? TEST.projectName,
@@ -116,7 +119,7 @@ function restoreTicket(
   if (!ticket) throw new Error('Expected the ticket in the copied repository')
   const metaPath = 'meta/ticket.meta.json'
   const meta = JSON.parse(readFileSync(join(worktree, '.ticket', metaPath), 'utf8'))
-  writeProjectTicketFile(repoDir, snapshot.externalId, metaPath, JSON.stringify({ ...meta, title }, null, 2))
+  writeProjectTicketFile(repoDir, snapshot.externalId, metaPath, JSON.stringify({ ...meta, title, createdAt }, null, 2))
   const paths = getTicketPaths(ticket.id)
   if (!paths) throw new Error('Expected ticket paths after restore')
   return { ticket, context: makeTicketContextFromTicket(ticket), paths, repoDir, project }

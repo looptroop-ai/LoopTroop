@@ -527,6 +527,13 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/npm-ci
 
+      # The tests rebuild their Git repositories and databases on every run, so
+      # on Linux those live in RAM: about 32,000 fsync calls stop waiting on the
+      # disk. The system calls still run, unlike with a preloaded fsync stub.
+      - name: Keep test temp files in memory
+        if: runner.os == 'Linux'
+        run: echo "TMPDIR=$(mktemp -d /dev/shm/tests.XXXXXX)" >> "$GITHUB_ENV"
+
       - name: Test
         if: ${{ !matrix.coverage && !matrix.shuffle }}
         run: npm run test

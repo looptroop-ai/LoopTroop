@@ -101,6 +101,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Standalone binary archives use the compressors' default levels, which cuts their build time by about a minute on Windows for downloads under 2% larger.
 - Fewer CI re-runs: the binary build reads Node's licence from the runtime itself instead of downloading it, a timing-sensitive Git test is given room, `brew update` is retried once, jobs GitHub never gave a machine to are re-run up to three times, and a toolchain bump that leaves the Dockerfile behind fails before the other platforms start.
 - Server tests start far fewer processes and no longer sit out real waits: an initialized test ticket is built once per file and copied (72% fewer Git processes in the affected files), and the installer rollback, interview retry and doctor tests no longer wait on real delays. `LOOPTROOP_INSTALL_DAEMON_WAIT_MS` shortens the installer's daemon wait for tests; the default stays 30 seconds.
+- The Linux test lanes keep their temporary repositories and databases in memory, so the suite's roughly 32,000 `fsync` calls no longer wait on the runner's disk.
+- Test workers and the Node processes they spawn share a compile cache (`NODE_COMPILE_CACHE`), except under coverage, where Vitest turns it off.
 - Client tests run in a VM pool that keeps one fresh context per file without reloading jsdom in a new process each time, and three timer-heavy files use self-advancing fake timers.
 - Tests use every core on Linux and macOS (macOS runners ran two workers on three cores); Windows keeps one core free.
 - Each Windows test lane runs on three machines instead of two.

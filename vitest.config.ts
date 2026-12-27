@@ -100,6 +100,9 @@ const sharedEnv = {
   NODE_ENV: 'test',
   LOOPTROOP_OPENCODE_MODE: 'mock',
   LOOPTROOP_TEST_SILENT: '1',
+  // Workers, and the Node processes tests spawn, reuse each other's compiled
+  // and type-stripped code. Vitest switches this off itself under v8 coverage.
+  NODE_COMPILE_CACHE: resolve(__dirname, '.vitest-cache', 'node-compile'),
 }
 
 /**

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { appendLogEvent } from '../../log/executionLog'
 import { getCommandLogContext, withCommandLoggingAsync } from '../../log/commandLogger'
+import { clearProjectDatabaseCache } from '../../db/project'
 import { attachProject } from '../../storage/projects'
 import { createTicket, getTicketPaths } from '../../storage/tickets'
 import { TEST } from '../../test/factories'
@@ -143,11 +144,17 @@ describe('initializeTicket', () => {
     const created = repoManager.createRepo()
     const repoDir = `${created}\nsecond`
     renameSync(created, repoDir)
-    const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
-    const ticket = createTicket({ projectId: project.id, title: 'Line break in the path' })
+    // The repo manager only knows the original name, so this test removes the renamed one.
+    try {
+      const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
+      const ticket = createTicket({ projectId: project.id, title: 'Line break in the path' })
 
-    await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
-    expect((await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })).reused).toBe(true)
+      await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
+      expect((await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })).reused).toBe(true)
+    } finally {
+      clearProjectDatabaseCache()
+      rmSync(repoDir, { recursive: true, force: true })
+    }
   })
 
   it('fails when the worktree it has just created is not on the ticket branch', async () => {

@@ -15,9 +15,7 @@ import {
   serializeInterviewSessionSnapshot,
 } from '../../phases/interview/sessionState'
 import { parseUiArtifactCompanionArtifact } from '@shared/artifactCompanions'
-import { attachProject } from '../../storage/projects'
 import {
-  createTicket,
   getTicketContext,
   getLatestPhaseArtifact,
   getTicketPaths,
@@ -26,7 +24,6 @@ import {
   writeTicketFile,
 } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { skipAllInterviewQuestionsToApproval } from '../runner'
 import {
   claimInterviewBatch,
@@ -36,6 +33,7 @@ import {
 } from '../phases/interviewPhase'
 import { listSkipEvents } from '../skipReceipts'
 import * as atomicWrite from '../../io/atomicWrite'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-skip-all-',
@@ -45,14 +43,9 @@ const repoManager = createFixtureRepoManager({
 })
 
 async function makeActiveSkipAllTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({ folderPath: repoDir, name: 'LoopTroop', shortname: 'LOOP' })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Skip rollback',
-    description: 'Retry Skip All after a partial commit.',
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skip rollback', description: 'Retry Skip All after a partial commit.',
   })
-  await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
 
   const base = createInterviewSessionSnapshot({
     winnerId: 'openai/gpt-5-mini',
@@ -90,21 +83,8 @@ describe('skipAllInterviewQuestionsToApproval', () => {
   })
 
   it('writes canonical interview output and synthetic clean coverage artifacts', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop',
-      shortname: 'LOOP',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Skip to approval',
-      description: 'Restore interview skip-all shortcut.',
-    })
-
-    await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skip to approval', description: 'Restore interview skip-all shortcut.',
     })
 
     const base = createInterviewSessionSnapshot({
@@ -210,14 +190,9 @@ describe('skipAllInterviewQuestionsToApproval', () => {
   })
 
   it('does not overwrite a newer session snapshot after claiming skip-all', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({ folderPath: repoDir, name: 'LoopTroop', shortname: 'LOOP' })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Skip CAS',
-      description: 'Do not overwrite a newer interview answer.',
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skip CAS', description: 'Do not overwrite a newer interview answer.',
     })
-    await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
 
     const base = createInterviewSessionSnapshot({
       winnerId: 'openai/gpt-5-mini',

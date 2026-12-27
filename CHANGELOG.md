@@ -11,6 +11,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Summary
 
+- Starting a ticket whose branch you had checked out in the project folder can no longer run the ticket inside your own checkout.
 - LoopTroop now needs OpenCode 2.2.6 or newer. OpenCode 1 is no longer supported, and OpenCode 2.0.0 to 2.2.5 are refused because of a remote code execution flaw.
 - Stopping a stuck Windows daemon now force-stops its process tree after the cleanup window instead of leaving `daemon.json` and `daemon.lock` behind.
 - The daemon no longer hangs on shutdown when a browser or other client stops reading a response, which used to leave `looptroop stop` waiting and the daemon's records behind.
@@ -53,6 +54,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Performance
 
+- LoopTroop starts fewer git processes, which matters most on Windows: starting or restarting a ticket takes four fewer, and commands that only read refs, paths or config values no longer ask git for `core.sshCommand` first.
 - Each log scope is now filtered and sorted once per update and shared by every panel that reads it, instead of once per panel on every streamed line.
 - Log timestamps are parsed once per distinct value; log sorts used to re-parse the same timestamps on every comparison.
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
@@ -94,9 +96,24 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Logs with more than 200 rows no longer draw every row before switching to the virtual list, and the bead log now uses that list too (5,000 rows in a test DOM: 5.9 s to about 0.1-0.2 s for the full and phase logs, 10.7 s to 0.1 s for a bead).
 - Open interview, PRD and beads drafts no longer render again for every streamed log line.
 - The command guard resolves each protected folder once per command (`rm` with 5,000 paths: 4.9 s to 0.8 s), and long runs of backslashes no longer slow it down.
+- CI and release jobs no longer type-check while building: `npm run build:dist` builds the same output without `tsc`, which emits nothing here. Renovate's notices workflow builds only the client bundle and runs only when the manifests change, the release PR installs dependencies once, and the WinGet submission uses a sparse, blobless clone instead of writing and deleting all of winget-pkgs.
+- Pull request CI no longer runs the advisory next-Node lane (it runs weekly and on untested pushes), the Windows gate no longer boots for a plain dependency bump, and Renovate opens at most two pull requests an hour so a batch does not queue behind itself.
+- Standalone binary archives use the compressors' default levels, which cuts their build time by about a minute on Windows for downloads under 2% larger.
+- Fewer CI re-runs: the binary build reads Node's licence from the runtime itself instead of downloading it, a timing-sensitive Git test is given room, `brew update` is retried once, jobs GitHub never gave a machine to are re-run up to three times, and a toolchain bump that leaves the Dockerfile behind fails before the other platforms start.
+- Server tests start far fewer processes and no longer sit out real waits: an initialized test ticket is built once per file and copied (72% fewer Git processes in the affected files), and the installer rollback, interview retry and doctor tests no longer wait on real delays. `LOOPTROOP_INSTALL_DAEMON_WAIT_MS` shortens the installer's daemon wait for tests; the default stays 30 seconds.
+- The Linux test lanes keep their temporary repositories and databases in memory, so the suite's roughly 32,000 `fsync` calls no longer wait on the runner's disk.
+- Test workers and the Node processes they spawn share a compile cache (`NODE_COMPILE_CACHE`), except under coverage, where Vitest turns it off.
+- Client tests run in a VM pool that keeps one fresh context per file without reloading jsdom in a new process each time, and three timer-heavy files use self-advancing fake timers.
+- Tests use every core on Linux and macOS (macOS runners ran two workers on three cores); Windows keeps one core free.
+- Each Windows test lane runs on three machines instead of two.
+- A pull request asks for two Mac jobs instead of four, since GitHub often never assigns one: the macOS declared-floor tests and the macOS standalone binary run weekly, on manual runs and on untested pushes to `main`.
+- The Windows declared-floor test shards no longer download the toolchain Node only to read the floor.
+- Releases and release rehearsals are a few minutes shorter: the release files are packed and verified while the standalone binaries are still building, and the binaries join them afterwards.
+- Windows CI jobs keep temporary files and the pinned npm on the runner's temp drive instead of its OS disk, which took one test shard from 316 to 182 seconds in trial runs, and the integration tests use three workers there instead of two.
 
 ### Changed
 
+- A pull request no longer has to be up to date with `main` before it merges. A branch that had fallen behind is tested in full on `main` after the merge.
 - Upgraded `hono` from 4.13 to 5.0.2. Hono 5 is ESM-only (LoopTroop already is) and requires Node.js 22.12 or newer (LoopTroop already requires 24.21 or newer). Request bodies now arrive as `unknown`, so the open-path and ticket-patch handlers narrow JSON bodies before reading fields; non-object bodies still return validation errors. Routes, wildcards, middleware, cookies and streaming are unchanged.
 - Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules, and aligned `CONTRIBUTING.md` so every change gets an `Unreleased` entry.
 - Upgraded the `fast-check` property-testing library from 4.11 to 5.0 (test-only, nothing that ships changes). v5 has no default export and `fc.assert` now always returns a promise, so the generated-input tests import the namespace and await every assertion.
@@ -117,6 +134,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Fixed
 
+- A reserved ticket folder is only treated as the ticket's worktree when it has its own `.git` file. Without that check, git answered for the project checkout around it, so with the ticket branch checked out in the project the folder passed every check and the ticket would have run there. The folder must also have a Git directory of its own, so a `.git` pointing back at the checkout is refused.
 - On Windows, when `looptroop stop` has waited the full cleanup window for a daemon that recorded `shutdownPending` and is still alive, it now verifies the daemon's identity and force-stops its process tree, then clears `daemon.json` and `daemon.lock`. Previously it returned a retryable incomplete shutdown even after the listener was closed, so a stuck Windows daemon kept its records and held its log file. POSIX keeps the retry boundary because command children lead separate process groups that a daemon-group kill cannot reach. The published install smoke now prints the last daemon log lines when `stop` fails, so a recurrence can be diagnosed from the run itself.
 - The daemon could hang forever on shutdown when a client had stopped reading a response. Closing the HTTP server waits for every open connection, and a connection whose client stops reading a streamed file never finishes. The daemon had already closed its listener and stopped OpenCode, but it never exited or cleared `daemon.json` and `daemon.lock`, and `looptroop stop` gave up after 40 seconds. Once the daemon's own work has drained, shutdown now gives in-flight responses three seconds, then closes any connection still open. Request handlers still running after that are waited for before the final command cleanup, so a Git command one of them starts is still stopped. This caused the intermittent Windows failures of the published install smoke (#353, #366, #398, #415): the smoke fetched one of the interface's JavaScript files (417 KB) without reading the body, and Windows' loopback buffers can be too small to hold all of it. The smoke now reads the file to the end.
 - LoopTroop counts OpenCode's `session.step.first-token`, `session.archived`, and `session.unarchived` events when checking the live stream and session log. These events advance the sequence cursor without affecting which response belongs to the prompt.

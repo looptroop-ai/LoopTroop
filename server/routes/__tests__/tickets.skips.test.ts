@@ -4,18 +4,16 @@ import type { SkipEvent, SkipEventCounts } from '@shared/skipReceipt'
 import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
-import { attachProject } from '../../storage/projects'
 import {
   archiveActivePhaseAttempts,
   createFreshPhaseAttempts,
-  createTicket,
   ensureActivePhaseAttempt,
   patchTicket,
 } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { writeSkipReceipts } from '../../workflow/skipReceipts'
 import { ticketRouter } from '../tickets'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-ticket-route-skips-',
@@ -25,15 +23,10 @@ const repoManager = createFixtureRepoManager({
 })
 
 async function setupTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({ folderPath: repoDir, name: 'LoopTroop', shortname: 'LOOP' })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Skips route',
-    description: 'The audit trail is readable over HTTP.',
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skips route', description: 'The audit trail is readable over HTTP.',
   })
-  const init = await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
-  patchTicket(ticket.id, { status: 'WAITING_INTERVIEW_ANSWERS', branchName: init.branchName })
+  patchTicket(ticket.id, { status: 'WAITING_INTERVIEW_ANSWERS', branchName: ticket.externalId })
 
   const app = new Hono()
   app.route('/api', ticketRouter)

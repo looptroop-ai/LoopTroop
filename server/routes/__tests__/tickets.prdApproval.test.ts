@@ -6,10 +6,8 @@ import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
 import { safeAtomicWrite } from '../../io/atomicWrite'
-import { attachProject } from '../../storage/projects'
 import {
   createFreshPhaseAttempts,
-  createTicket,
   getLatestPhaseArtifact,
   getTicketByRef,
   getTicketPaths,
@@ -18,7 +16,6 @@ import {
   upsertLatestPhaseArtifact,
 } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { buildInterviewDocumentYaml } from '../../structuredOutput'
 import { buildYamlDocument } from '../../structuredOutput/yamlUtils'
 import { ticketRouter } from '../tickets'
@@ -29,6 +26,7 @@ import type { PrdDocument } from '../../structuredOutput/types'
 import { contentSha256 } from '../../lib/contentHash'
 import { listSkipEvents } from '../../workflow/skipReceipts'
 import * as skipReceiptWriter from '../../workflow/skipReceipts'
+import { createInitializedTestTicket } from '../../test/integration'
 
 vi.mock('../../machines/persistence', async () => {
   const storage = await import('../../storage/tickets')
@@ -63,26 +61,13 @@ const repoManager = createFixtureRepoManager({
 })
 
 async function setupPrdApprovalTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({
-    folderPath: repoDir,
-    name: 'LoopTroop',
-    shortname: 'LOOP',
-  })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'PRD approval',
-    description: 'Verify the PRD approval routes.',
-  })
-
-  const init = await initializeTicket({
-    projectFolder: repoDir,
-    externalId: ticket.externalId,
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'PRD approval', description: 'Verify the PRD approval routes.',
   })
 
   patchTicket(ticket.id, {
     status: 'WAITING_PRD_APPROVAL',
-    branchName: init.branchName,
+    branchName: ticket.externalId,
   })
 
   const paths = getTicketPaths(ticket.id)

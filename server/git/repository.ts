@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { DEFAULT_IGNORE_MODE, type IgnoreMode } from '@shared/ignoreMode'
-import { gitSucceeds, gitSyncSucceeds, runGitSyncOrThrow } from './runCommand'
+import { gitSucceeds, gitSyncSucceeds, runGitSync, runGitSyncOrThrow } from './runCommand'
 import { gitPushEnv } from './push'
 export { assertSafeRefName } from './ref'
 import { assertSafeRefName } from './ref'
@@ -157,13 +157,14 @@ export function applyIgnoreMode(
 
 /** True when every rule is already ignored, whichever file provides it. */
 export function areLoopTroopPathsIgnored(projectPath: string): boolean {
-  return LOOP_TROOP_EXCLUDE_RULES.every((rule) => {
-    // The leading slash is a pattern anchor and has to go, but the trailing one
-    // stays: it is what tells check-ignore the path is a directory. Without it
-    // a directory-only rule matches nothing until the directory exists on disk,
-    // so a correctly-configured project would be reported as unprotected right
-    // up until the moment it stopped mattering.
-    const candidate = rule.replace(/^\//, '')
-    return gitCommandSucceeds(projectPath, ['check-ignore', '--quiet', candidate])
-  })
+  // The leading slash is a pattern anchor and has to go, but the trailing one
+  // stays: it is what tells check-ignore the path is a directory. Without it
+  // a directory-only rule matches nothing until the directory exists on disk,
+  // so a correctly-configured project would be reported as unprotected right
+  // up until the moment it stopped mattering.
+  const candidates = LOOP_TROOP_EXCLUDE_RULES.map((rule) => rule.replace(/^\//, ''))
+  // One process for all of them: git prints the ignored ones. `--quiet` takes a single path only.
+  const result = runGitSync(projectPath, ['check-ignore', ...candidates])
+  const ignored = new Set(result.stdout.split(/\r?\n/))
+  return result.ok && candidates.every((candidate) => ignored.has(candidate))
 }

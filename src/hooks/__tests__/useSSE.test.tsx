@@ -91,6 +91,9 @@ class MockEventSource {
 
 describe('useSSE', () => {
   beforeEach(() => {
+    // Reconnect delays and the tests' waits for them run on a clock that advances itself.
+    vi.useFakeTimers()
+    vi.setTimerTickMode('nextTimerAsync')
     queryClient.clear()
     MockEventSource.instances = []
     __sessionStateForTests.reset()
@@ -107,6 +110,7 @@ describe('useSSE', () => {
     MockEventSource.instances = []
     __sessionStateForTests.reset()
     vi.restoreAllMocks()
+    vi.useRealTimers()
   })
 
   it('keeps a single EventSource for the same ticket and dispatches state changes to the latest callback after rerender', async () => {

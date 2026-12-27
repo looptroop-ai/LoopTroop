@@ -22,6 +22,8 @@ import {
 // Never add tests that hard-code ticket/project-specific fixture ids, refs, shortnames, or worktree names.
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+const isWindows = process.platform === 'win32'
+
 /**
  * How many test workers the machine can actually carry.
  *
@@ -40,14 +42,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
  * how this presented: three Windows jobs on one commit, three disjoint sets of
  * timeouts, none in the files the commit touched.
  *
- * Leaving one core for the runner keeps the pool from competing with the
- * process supervising it. The floor of 2 keeps a single-core runner making
- * progress, and the ceiling preserves the previous behaviour everywhere that
- * was already comfortable.
+ * Windows keeps one core back for the process supervising the pool. Linux and
+ * macOS use every core: the integration tests wait on git and the disk, and a
+ * worker fewer left a 3-core Mac runner on two. The floor of 2 keeps a
+ * single-core runner making progress, and the ceiling stops a large machine
+ * from starting more workers than the suite gains from.
  */
-const testMaxWorkers = Math.max(2, Math.min(6, availableParallelism() - 1))
-
-const isWindows = process.platform === 'win32'
+const testMaxWorkers = Math.max(2, Math.min(6, availableParallelism() - (isWindows ? 1 : 0)))
 
 /**
  * `server-integration` runs alone, and narrower, on Windows.
@@ -66,8 +67,7 @@ const isWindows = process.platform === 'win32'
  * how much of the contention is self-inflicted: this is the only bucket using
  * `pool: 'forks'` with `isolate: true` against real git worktrees and real
  * SQLite, and on a 4-vCPU `windows-latest` the shared count above puts three of
- * those in flight at once, each doing thousands of individual file operations
- * through Defender.
+ * those in flight at once, each doing thousands of individual file operations.
  *
  * So it gets its own group rather than a smaller share of the existing one:
  * vitest requires a single worker count per group, so a lower cap here is only
@@ -81,10 +81,14 @@ const isWindows = process.platform === 'win32'
  * it across six runs the same afternoon, so the cost is inside the lane's own
  * run-to-run spread, against a 30-minute job timeout.
  *
+ * The cap was two until CI moved Windows temporary files off the runner's OS
+ * disk (.github/actions/npm-ci), where most of that time went. Three then ran
+ * the whole suite 15-23% sooner than two, with no failure.
+ *
  * Windows only, on both axes. An unconditional `groupOrder: 1` would serialise
  * the integration bucket on Linux and macOS too, where none of this happens.
  */
-const integrationMaxWorkers = isWindows ? 2 : testMaxWorkers
+const integrationMaxWorkers = isWindows ? 3 : testMaxWorkers
 const integrationGroupOrder = isWindows ? 1 : 0
 
 const sharedResolve = {
@@ -99,6 +103,9 @@ const sharedEnv = {
   NODE_ENV: 'test',
   LOOPTROOP_OPENCODE_MODE: 'mock',
   LOOPTROOP_TEST_SILENT: '1',
+  // Workers, and the Node processes tests spawn, reuse each other's compiled
+  // and type-stripped code. Vitest switches this off itself under v8 coverage.
+  NODE_COMPILE_CACHE: resolve(__dirname, '.vitest-cache', 'node-compile'),
 }
 
 /**
@@ -129,6 +136,7 @@ const clientNodeTests = [
   'src/lib/__tests__/actionId.test.ts',
   'src/lib/__tests__/apiPaths.test.ts',
   'src/lib/__tests__/beadsDocument.test.ts',
+  'src/lib/__tests__/devApi.noWindow.test.ts',
   'src/lib/__tests__/errorOccurrences.test.ts',
   'src/lib/__tests__/executionSetupPlan.test.ts',
   'src/lib/__tests__/fetchError.test.ts',
@@ -369,7 +377,7 @@ const serverIntegrationTests = [
 
 /**
  * Where a CI shard writes its plan and its report. Set only by the Windows test
- * lanes, which split one run over two machines (see scripts/test-shards.ts);
+ * lanes, which split one run over several machines (see scripts/test-shards.ts);
  * every other run keeps Vitest's own sequencer and reporters.
  */
 const shardDir = process.env.VITEST_SHARD_DIR
@@ -463,9 +471,11 @@ export default defineConfig({
         plugins: [react()],
         test: {
           // jsdom tests need isolation (DOM/localStorage state must not leak between files).
+          // A vm pool keeps it, one fresh context per file, without loading jsdom
+          // again in a new process for each: that was most of this project's time.
           name: 'client-dom',
           environment: 'jsdom',
-          pool: 'forks',
+          pool: 'vmForks',
           fileParallelism: true,
           maxWorkers: testMaxWorkers,
           isolate: true,

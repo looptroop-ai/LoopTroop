@@ -23,7 +23,6 @@ import {
 } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
 import { claimInterviewBatch, markInterviewBatchStopPending } from '../../workflow/phases/interviewPhase'
-import { initializeTicket } from '../../ticket/initialize'
 
 vi.mock('../../opencode/sessionManager', () => ({
   abortTicketSessions: vi.fn(async () => true),
@@ -56,6 +55,7 @@ vi.mock('../../machines/persistence', async () => {
 
 import { ticketRouter } from '../tickets'
 import { abortTicketSessions } from '../../opencode/sessionManager'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-ticket-route-skip-',
@@ -77,26 +77,13 @@ describe('ticketRouter POST /tickets/:id/skip', () => {
   })
 
   it('skips the remaining interview questions and moves the ticket to interview approval', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop',
-      shortname: 'LOOP',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Skip route',
-      description: 'Verify interview skip route.',
-    })
-
-    const init = await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skip route', description: 'Verify interview skip route.',
     })
 
     patchTicket(ticket.id, {
       status: 'WAITING_INTERVIEW_ANSWERS',
-      branchName: init.branchName,
+      branchName: ticket.externalId,
     })
 
     const base = createInterviewSessionSnapshot({
@@ -215,15 +202,10 @@ describe('ticketRouter POST /tickets/:id/skip', () => {
   })
 
   it('refuses to skip the rest while an answer batch is still being processed', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({ folderPath: repoDir, name: 'LoopTroop', shortname: 'LOOP' })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Skip during batch',
-      description: 'Skip-all must not race an in-flight batch.',
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skip during batch', description: 'Skip-all must not race an in-flight batch.',
     })
-    const init = await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
-    patchTicket(ticket.id, { status: 'WAITING_INTERVIEW_ANSWERS', branchName: init.branchName })
+    patchTicket(ticket.id, { status: 'WAITING_INTERVIEW_ANSWERS', branchName: ticket.externalId })
 
     const base = createInterviewSessionSnapshot({
       winnerId: 'openai/gpt-5-mini',
@@ -363,26 +345,13 @@ describe('ticketRouter POST /tickets/:id/skip', () => {
   })
 
   it('refuses a skip reason attached to a question the person answered', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop',
-      shortname: 'LOOP',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Skip route reasons',
-      description: 'A reason only means something attached to a skip.',
-    })
-
-    const init = await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skip route reasons', description: 'A reason only means something attached to a skip.',
     })
 
     patchTicket(ticket.id, {
       status: 'WAITING_INTERVIEW_ANSWERS',
-      branchName: init.branchName,
+      branchName: ticket.externalId,
     })
 
     const base = createInterviewSessionSnapshot({
@@ -432,26 +401,13 @@ describe('ticketRouter POST /tickets/:id/skip', () => {
   })
 
   it('carries per-question and bulk reasons into the canonical interview', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop',
-      shortname: 'LOOP',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Skip route bulk reason',
-      description: 'The bulk reason fills gaps only.',
-    })
-
-    const init = await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Skip route bulk reason', description: 'The bulk reason fills gaps only.',
     })
 
     patchTicket(ticket.id, {
       status: 'WAITING_INTERVIEW_ANSWERS',
-      branchName: init.branchName,
+      branchName: ticket.externalId,
     })
 
     const base = createInterviewSessionSnapshot({

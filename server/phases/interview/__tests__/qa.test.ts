@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MockOpenCodeAdapter } from '../../../opencode/adapter'
 import { SILENT_READ_ONLY_PERMISSIONS } from '../../../opencode/toolPolicy'
 import { SequencedMockOpenCodeAdapter } from '../../../test/openCodeAdapters'
@@ -6,6 +6,12 @@ import { startInterviewSession, submitBatchToSession } from '../qa'
 import { buildPersistedBatch, createInterviewSessionSnapshot, recordBatchAnswers, recordPreparedBatch } from '../sessionState'
 import { TEST } from '../../../test/factories'
 import { CancelledError } from '../../../council/types'
+
+// Same number of retries, without the 1s + 3s + 7s of real waiting between them.
+vi.mock('../../../lib/constants', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../lib/constants')>(),
+  OPENCODE_SESSION_CREATE_RETRY_DELAYS_MS: [0, 0, 0],
+}))
 
 describe.concurrent('PROM4 interview session parsing', () => {
   const errorStages = ['initial prompt', 'initial parse', 'follow-up prompt', 'follow-up parse'] as const

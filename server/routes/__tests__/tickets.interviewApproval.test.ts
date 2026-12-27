@@ -5,9 +5,7 @@ import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
 import { safeAtomicWrite } from '../../io/atomicWrite'
-import { attachProject } from '../../storage/projects'
 import {
-  createTicket,
   createFreshPhaseAttempts,
   getLatestPhaseArtifact,
   getTicketByRef,
@@ -17,7 +15,6 @@ import {
   upsertLatestPhaseArtifact,
 } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { buildInterviewDocumentYaml } from '../../structuredOutput'
 import { ticketRouter } from '../tickets'
 import { buildInterviewDocument } from '../../test/factories'
@@ -62,6 +59,7 @@ vi.mock('../../opencode/sessionManager', () => ({
 }))
 
 import { abortTicketSessions } from '../../opencode/sessionManager'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-ticket-route-interview-approval-',
@@ -71,26 +69,13 @@ const repoManager = createFixtureRepoManager({
 })
 
 async function setupApprovalTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({
-    folderPath: repoDir,
-    name: 'LoopTroop',
-    shortname: 'LOOP',
-  })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Interview approval',
-    description: 'Verify the interview approval routes.',
-  })
-
-  const init = await initializeTicket({
-    projectFolder: repoDir,
-    externalId: ticket.externalId,
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'Interview approval', description: 'Verify the interview approval routes.',
   })
 
   patchTicket(ticket.id, {
     status: 'WAITING_INTERVIEW_APPROVAL',
-    branchName: init.branchName,
+    branchName: ticket.externalId,
   })
 
   const paths = getTicketPaths(ticket.id)

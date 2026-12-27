@@ -199,8 +199,9 @@ function isValidTicketWorktree(
   worktreePath: string,
   branchName: string,
 ): boolean {
-  if (!existsSync(worktreePath)) return false
-  if (!gitCommandSucceeds(['rev-parse', '--is-inside-work-tree'], worktreePath)) return false
+  // A linked worktree has its own `.git` file. Without one git answers for the checkout around the
+  // directory, which passes every check below when that checkout is on the ticket branch.
+  if (!existsSync(resolve(worktreePath, '.git'))) return false
 
   try {
     const currentBranch = runGit(
@@ -211,27 +212,19 @@ function isValidTicketWorktree(
     )
     if (currentBranch !== branchName) return false
 
-    // The common dir, because the project folder may itself be a linked worktree.
-    const repoCommonDir = resolveGitPath(
-      projectFolder,
-      runGit(
-        ['rev-parse', '--git-common-dir'],
-        projectFolder,
-        'INIT_WORKTREE_INVALID',
-        'Failed to inspect project repository git dir',
-      ),
-    )
-    const worktreeCommonDir = resolveGitPath(
-      worktreePath,
-      runGit(
-        ['rev-parse', '--git-common-dir'],
-        worktreePath,
-        'INIT_WORKTREE_INVALID',
-        'Failed to inspect ticket worktree common git dir',
-      ),
-    )
+    // The common dir, because the project folder may itself be a linked worktree. The
+    // git dir too: a ticket worktree has one of its own, which a `.git` pointing back
+    // at a checkout does not. One flag per call, since a path may contain a line break.
+    const gitDirectory = (directory: string, flag: '--git-common-dir' | '--git-dir') => realpathSync(resolveGitPath(
+      directory,
+      runGit(['rev-parse', flag], directory, 'INIT_WORKTREE_INVALID', `Failed to inspect git dir of ${directory}`),
+    ))
+    const commonDir = gitDirectory(worktreePath, '--git-common-dir')
+    const gitDir = gitDirectory(worktreePath, '--git-dir')
 
-    return realpathSync(repoCommonDir) === realpathSync(worktreeCommonDir)
+    return commonDir === gitDirectory(projectFolder, '--git-common-dir')
+      && gitDir !== commonDir
+      && gitDir !== gitDirectory(projectFolder, '--git-dir')
   } catch {
     return false
   }
@@ -320,10 +313,7 @@ async function materializeWorktree(
     return
   }
 
-  if (isValidTicketWorktree(projectFolder, worktreePath, branchName)) {
-    return
-  }
-
+  // The caller has just established that this is not a usable ticket worktree.
   if (!isPreStartTicketSkeleton(worktreePath)) {
     throw new TicketInitializationError(
       'INIT_WORKTREE_PATH_INVALID',
@@ -375,13 +365,12 @@ export async function initializeTicket(options: InitializeOptions): Promise<Init
   const reused = isValidTicketWorktree(projectFolder, worktreePath, branchName)
   if (!reused) {
     await materializeWorktree(projectFolder, worktreePath, branchName, baseBranchRef)
-  }
-
-  if (!isValidTicketWorktree(projectFolder, worktreePath, branchName)) {
-    throw new TicketInitializationError(
-      'INIT_WORKTREE_INVALID',
-      `Ticket worktree is invalid after initialization: ${worktreePath}`,
-    )
+    if (!isValidTicketWorktree(projectFolder, worktreePath, branchName)) {
+      throw new TicketInitializationError(
+        'INIT_WORKTREE_INVALID',
+        `Ticket worktree is invalid after initialization: ${worktreePath}`,
+      )
+    }
   }
 
   // The worktree gets the same guarantee as the project it came from, by

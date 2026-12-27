@@ -4,7 +4,12 @@
 # that can still refuse, and the git tag is created *last*, so a tag means the
 # release finished rather than that it started:
 #
-#   detect -> build -> verify-artifact -> draft-release
+#   detect -+-> binary --+
+#           |            +-> build -> attest-release-assets --+
+#           +-> pack ----+                                    |
+#                 +-------> verify-artifact, verify-readonly -+
+#                                             |
+#                                       draft-release
 #                                             |
 #                 +---------------------------+---------------------------+
 #                 v                                                       v
@@ -212,14 +217,14 @@ jobs:
           esac
 
   # ---------------------------------------------------------------------------
-  # The standalone binaries, before anything is packed.
+  # The standalone binaries, built while `pack` packs the rest.
   # ---------------------------------------------------------------------------
   # Each target is built on the runner that matches it: native SEA embeds the
   # selected Node runtime, so a cross-built one would carry the wrong runtime.
   # macOS x64 is absent because Node supports single-executable applications on
   # arm64 only there; Intel Macs keep Homebrew and npm.
   #
-  # These gate `build` rather than running beside it, because the release
+  # These gate `build`, which writes the final manifest, because the release
   # manifest has to record their checksums — WinGet's descriptor points at the
   # win-x64 archive by URL and hash, and that hash has exactly one source of
   # truth. That also means a retired runner image stops releases outright:
@@ -269,8 +274,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # No type check here: it emits nothing, and the `pack` job below runs it.
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # macOS ships bsdtar as `tar`, which rejects the reproducible flags.
       - name: Install GNU tar
@@ -440,29 +446,18 @@ jobs:
   # ---------------------------------------------------------------------------
   # Pack exactly once. Everything downstream consumes these bytes.
   # ---------------------------------------------------------------------------
-  build:
-    name: Build and pack
-    needs: [detect, binary]
-    # `always()` so a *deliberately* skipped matrix does not skip this too — and
-    # then an explicit check, because the default behaviour this replaces is the
-    # one that matters: a binary leg that *failed* must still stop the release
-    # rather than publish a version missing an architecture.
-    if: >-
-      always()
-      && needs.detect.outputs.proceed == 'true'
-      && (needs.binary.result == 'success'
-          || (needs.binary.result == 'skipped' && needs.detect.outputs.skip_binaries == 'true'))
+  # Beside the binary matrix, not behind it: nothing here needs an executable,
+  # and neither does the verification that installs and unpacks what this made.
+  pack:
+    name: Pack release files
+    needs: [detect]
+    if: needs.detect.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # Build is read-only. Attestation is isolated in its own download-only jobs
-    # below, so this job does not carry their write permissions.
     permissions:
       contents: read
     outputs:
-      tarball: ${{ steps.manifest.outputs.tarball }}
       sha256: ${{ steps.manifest.outputs.sha256 }}
-      integrity: ${{ steps.manifest.outputs.integrity }}
-      bundle: ${{ steps.manifest.outputs.bundle }}
       bundle_sha256: ${{ steps.manifest.outputs.bundle_sha256 }}
     steps:
       - name: Audit runner network activity
@@ -522,6 +517,106 @@ jobs:
       # removed as a strict subset of that workflow's `installer-ps1` leg.
       - name: Check the installer wrappers are in sync with their core
         run: npm run installers:check
+
+      # A manifest of everything but the executables, so the verification jobs
+      # can check these files while the executables are still being built.
+      # `build` writes the manifest the release is published with.
+      - name: Write the packed-files manifest
+        id: manifest
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          tarball="looptroop-${VERSION}.tgz"
+          bundle="looptroop-${VERSION}-bundle.tar.gz"
+          npm run release:manifest -- "${tarball}" \
+            --asset "${bundle}" --asset package-lock.json \
+            --asset scripts/install.sh --asset scripts/install.ps1
+          mkdir release-pack
+          cp "${tarball}" "${bundle}" package-lock.json scripts/install.sh scripts/install.ps1 release-manifest.json checksums.sha256 release-pack/
+          sha256=$(sha256sum "${tarball}" | cut -d ' ' -f 1)
+          bundle_sha256=$(sha256sum "${bundle}" | cut -d ' ' -f 1)
+          {
+            echo "sha256=${sha256}"
+            echo "bundle_sha256=${bundle_sha256}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the packed files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-pack
+          path: |
+            release-pack/*
+          if-no-files-found: error
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # The release: the packed files plus the executables, and one manifest.
+  # ---------------------------------------------------------------------------
+  # Nothing is built or packed again here, so no dependencies are installed.
+  build:
+    name: Build and pack
+    needs: [detect, pack, binary]
+    # `always()` so a *deliberately* skipped matrix does not skip this too — and
+    # then an explicit check, because the default behaviour this replaces is the
+    # one that matters: a binary leg that *failed* must still stop the release
+    # rather than publish a version missing an architecture.
+    if: >-
+      always()
+      && needs.detect.outputs.proceed == 'true'
+      && needs.pack.result == 'success'
+      && (needs.binary.result == 'success'
+          || (needs.binary.result == 'skipped' && needs.detect.outputs.skip_binaries == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Build is read-only. Attestation is isolated in its own download-only jobs
+    # below, so this job does not carry their write permissions.
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.manifest.outputs.tarball }}
+      sha256: ${{ steps.manifest.outputs.sha256 }}
+      integrity: ${{ steps.manifest.outputs.integrity }}
+      bundle: ${{ steps.manifest.outputs.bundle }}
+      bundle_sha256: ${{ steps.manifest.outputs.bundle_sha256 }}
+    steps:
+      - name: Audit runner network activity
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Pin npm
+        run: node scripts/pin-npm.mjs
+
+      - name: Download the packed files
+        uses: ./.github/actions/download-artifact
+        with:
+          name: release-pack
+
+      # The digests `pack` reported, passed beside the artefact rather than
+      # inside it: what is assembled below is what was packed and verified.
+      - name: Require the packed bytes
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          PACK_SHA256: ${{ needs.pack.outputs.sha256 }}
+          PACK_BUNDLE_SHA256: ${{ needs.pack.outputs.bundle_sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' \
+            "${PACK_SHA256}" "looptroop-${VERSION}.tgz" \
+            "${PACK_BUNDLE_SHA256}" "looptroop-${VERSION}-bundle.tar.gz" \
+            | sha256sum --check --strict
 
       # Binds the bytes to the commit. Every downstream job recomputes both
       # digests and refuses to proceed on a mismatch, so a corrupted or
@@ -589,11 +684,11 @@ jobs:
           if [ "${#binaries[@]}" -eq 0 ]; then
             echo "::warning::Writing a manifest with no standalone binaries, by operator request."
           fi
-          # release:manifest stores asset keys by basename, so these source paths
-          # still publish the public installer names install.sh and install.ps1.
+          # The installers and lockfile at the workspace root are `pack`'s, not
+          # this checkout's: the published copies are the verified ones.
           npm run release:manifest -- "${tarball}" \
             --asset "${bundle}" --asset package-lock.json \
-            --asset scripts/install.sh --asset scripts/install.ps1 \
+            --asset install.sh --asset install.ps1 \
             "${binaries[@]}"
           # Embedded JavaScript is single-quoted so the shell cannot expand its template literals.
           # shellcheck disable=SC2016
@@ -610,7 +705,7 @@ jobs:
           '
 
           rm -rf release-assets && mkdir -p release-assets
-          cp "${tarball}" "${bundle}" package-lock.json scripts/install.sh scripts/install.ps1 release-manifest.json checksums.sha256 release-assets/
+          cp "${tarball}" "${bundle}" package-lock.json install.sh install.ps1 release-manifest.json checksums.sha256 release-assets/
           find . -maxdepth 1 -type f \( -name 'looptroop-*-linux-*.tar.gz' -o -name 'looptroop-*-darwin-*.tar.gz' -o -name 'looptroop-*-win-*.zip' \) -exec cp {} release-assets/ \;
           # shellcheck disable=SC2016
           node -e '
@@ -626,6 +721,8 @@ jobs:
               process.exit(1)
             }
           '
+          # Digests too, the executables included: the last look before upload.
+          npm run release:verify-artifact -- "release-assets/${tarball}" release-assets/release-manifest.json --assets-dir release-assets
 
       - name: Upload the release artefacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -697,18 +794,13 @@ jobs:
   # ---------------------------------------------------------------------------
   verify-artifact:
     name: Verify artefact (${{ matrix.os }})
-    needs: [detect, build]
-    # `always()` for the same reason `build` has it: a *deliberately* skipped
-    # binary matrix must not skip everything downstream of it. GitHub propagates
-    # a skip through the graph even when an intermediate job ran via `always()`,
-    # so without this the `skip_binaries` bypass silently skipped verification,
-    # the draft, and therefore the whole release — the one path that exists to
-    # ship a security fix produced no verified artefact at all. Proved by
-    # dispatching it, not by reading it.
+    needs: [detect, pack]
+    # The binary matrix is not an ancestor, so neither a slow nor a skipped one
+    # holds this up. Nothing here runs an executable.
     if: >-
       always()
       && needs.detect.outputs.proceed == 'true'
-      && needs.build.result == 'success'
+      && needs.pack.result == 'success'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # All versioned artifact arguments use Bash environment-variable syntax.
@@ -742,10 +834,10 @@ jobs:
       - name: Pin npm
         run: node scripts/pin-npm.mjs
 
-      - name: Download the release artefacts
+      - name: Download the packed files
         uses: ./.github/actions/download-artifact
         with:
-          name: release-artefacts
+          name: release-pack
 
       # Every asset, not only the tarball: three of the four are consumed by
       # something other than npm, and a bundle that travelled with the wrong
@@ -778,12 +870,11 @@ jobs:
   # Windows runners do not reproduce.
   verify-readonly:
     name: Verify read-only install
-    needs: [detect, build]
-    # See `verify-artifact`: skipped binaries must not skip verification.
+    needs: [detect, pack]
     if: >-
       always()
       && needs.detect.outputs.proceed == 'true'
-      && needs.build.result == 'success'
+      && needs.pack.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -806,10 +897,10 @@ jobs:
       - name: Pin npm
         run: node scripts/pin-npm.mjs
 
-      - name: Download the release artefacts
+      - name: Download the packed files
         uses: ./.github/actions/download-artifact
         with:
-          name: release-artefacts
+          name: release-pack
 
       - name: Verify the artefact matches the manifest
         env:
@@ -840,12 +931,13 @@ jobs:
   # ---------------------------------------------------------------------------
   draft-release:
     name: Draft the GitHub release
-    needs: [detect, build, attest-binaries, attest-release-assets, verify-artifact, verify-readonly]
+    needs: [detect, pack, build, attest-binaries, attest-release-assets, verify-artifact, verify-readonly]
     # Every predecessor named explicitly, because `always()` removes the default
     # that would have stopped here on a failure.
     if: >-
       always()
       && needs.detect.outputs.proceed == 'true'
+      && needs.pack.result == 'success'
       && needs.build.result == 'success'
       && needs.attest-release-assets.result == 'success'
       && (needs.attest-binaries.result == 'success'
@@ -915,6 +1007,13 @@ jobs:
           ARTIFACT_DESTINATION: release-provenance
           ARTIFACT_MERGE: 'false'
         run: *extract_verified_artifact
+
+      # `verify-artifact` and `verify-readonly` saw the packed files only. The
+      # final set, executables included, is re-read here after its round trip.
+      - name: Verify every asset matches the manifest
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: node scripts/release-verify-artifact.ts "looptroop-${VERSION}.tgz" release-manifest.json --assets-dir .
 
       # Verify the manifest once: its signed digests cover every deterministic
       # release asset. Keep the original bundle as a separate release asset so
@@ -2707,6 +2806,7 @@ jobs:
     name: Report
     needs:
       - detect
+      - pack
       - build
       - attest-binaries
       - attest-release-assets
@@ -2745,6 +2845,7 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
           DRY_RUN: ${{ needs.detect.outputs.dry_run }}
           STATE: ${{ needs.detect.outputs.state }}
+          R_PACK: ${{ needs.pack.result }}
           R_BUILD: ${{ needs.build.result }}
           R_ATTEST_BIN: ${{ needs.attest-binaries.result }}
           R_ATTEST_ASSETS: ${{ needs.attest-release-assets.result }}
@@ -2793,6 +2894,7 @@ jobs:
             printf 'stage      result\n'
             printf '%s\n' '──────────────────────────────────────────────'
             printf 'state      %s\n' "${STATE}"
+            printf 'pack       %s\n' "${R_PACK}"
             printf 'build      %s  sha256 %s\n' "${R_BUILD}" "${SHA256:0:12}"
             printf 'attest bin %s\n' "${R_ATTEST_BIN}"
             printf 'attest pkg %s\n' "${R_ATTEST_ASSETS}"
@@ -2837,7 +2939,7 @@ jobs:
           if [ "${SKIP_BINARIES}" = "true" ]; then ATTEST_BIN_FOR_ISSUE=success; fi
 
           failed=""
-          for pair in "build:${R_BUILD}" "attest-binaries:${ATTEST_BIN_FOR_ISSUE}" \
+          for pair in "pack:${R_PACK}" "build:${R_BUILD}" "attest-binaries:${ATTEST_BIN_FOR_ISSUE}" \
                       "attest-release-assets:${R_ATTEST_ASSETS}" "verify-artifact:${R_VERIFY}" \
                       "verify-readonly:${R_READONLY}" "draft-release:${R_DRAFT}" \
                       "npm:${R_NPM}" "smoke:${R_SMOKE}" "finalize:${R_FINAL}" \

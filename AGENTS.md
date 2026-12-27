@@ -73,7 +73,7 @@ When I ask you to cut a release:
 1. Make sure everything you want in it is already merged to `main`.
 2. **On a new branch** (never on `main`), run `npm run release:bump -- X.Y.Z`. It writes the version, the changelog entry and the release notes.
 3. Run `npm run verify:version`, commit, push, open a PR.
-4. Wait for the checks, then merge it.
+4. Wait for the checks, then merge it. `main` does not require a branch to be up to date, so if anything else was merged while the bump was open, bring the branch up to date and wait again: the release workflow does not rerun the tests.
 5. Merging the bump to `main` is what starts the release workflow. It builds the binaries, verifies them on all three platforms, and drafts the GitHub release.
 6. It then runs to completion unattended — npm, the container image, and, for a stable release, every package channel. **There is no approval prompt.** Merging the bump PR is the approval.
 7. After the tag exists, ship the website: point `CLI_SOURCE_REF` in the website repository at the new tag, run `npm run sync:cli` there, and push.

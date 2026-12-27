@@ -259,7 +259,7 @@ describe('release workflow policy', () => {
     const verificationCommands = [
       ['npm run lint', 'lint'],
       ['npm run typecheck', 'typecheck'],
-      ['npm run build', 'build'],
+      ['npm run build:dist', 'build:dist'],
       ['npm run verify:no-native-addons', 'verify:no-native-addons'],
       ['npm run verify:package', 'verify:package'],
       ['npm run verify:version', 'verify:version'],
@@ -546,13 +546,19 @@ describe('release workflow policy', () => {
     expect(windowsResult.name).toBe('Test (windows-latest, ${{ matrix.lane }} floor)')
 
     const matrix = matrixJob.strategy?.matrix ?? {}
-    expect(Object.keys(matrix).sort(), 'test-matrix axes').toEqual(['include', 'label', 'os'])
+    expect(Object.keys(matrix).sort(), 'test-matrix axes').toEqual(['exclude', 'include', 'label', 'os'])
+    // One lane is left to the weekly run, on pull requests only: the macOS floor.
+    expect(matrix.exclude, 'what a pull request leaves out').toBe(
+      `\${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","label":"declared floor"}]' || '[]') }}`)
+    const binaryTargets = (jobs.binary as TestJob).strategy?.matrix?.target
+    expect(binaryTargets, 'only the macOS binary is left out of a pull request').toBe(
+      `\${{ fromJSON(github.event_name == 'pull_request' && '["linux-x64","linux-arm64","win-x64"]' || '["linux-x64","linux-arm64","darwin-arm64","win-x64"]') }}`)
     const combinations = (matrix.os as string[]).flatMap((os) => (matrix.label as string[]).map((label) => `${os}, ${label}`))
     for (const entry of matrix.include as MatrixEntry[]) {
       expect(combinations, 'an include only adds keys to an existing lane').toContain(`${String(entry.os)}, ${String(entry.label)}`)
     }
     const windowsMatrix = windows.strategy?.matrix ?? {}
-    expect(windowsMatrix).toEqual({ lane: ['toolchain', 'declared'], shard: [1, 2] })
+    expect(windowsMatrix).toEqual({ lane: ['toolchain', 'declared'], shard: [1, 2, 3] })
     expect(windowsResult.strategy?.matrix).toEqual({ lane: ['toolchain', 'declared'] })
     const lanes = [...combinations, ...(windowsMatrix.lane as string[]).map((lane) => `windows-latest, ${lane} floor`)]
     expect(lanes.sort(), 'every platform runs both floors').toEqual(
@@ -645,7 +651,7 @@ describe('release workflow policy', () => {
     expect(homebrew, 'Homebrew is the last step').toBe(steps.length - 1)
 
     // One failed install path must not hide the others: each step after the build runs unless the run was cancelled.
-    const buildStep = steps.findIndex((step) => step.run === 'npm run build')
+    const buildStep = steps.findIndex((step) => step.run === 'npm run build:dist')
     for (const step of steps.slice(buildStep + 1)) {
       expect(String(step.if ?? ''), `smoke-install: ${String(step.name ?? step.id)} runs after an earlier failure`).toContain('!cancelled()')
     }
@@ -1471,12 +1477,12 @@ describe('release workflow policy', () => {
   })
 
   /**
-   * Each Windows lane runs on two machines, split by the file times main
-   * recorded; the result job fails unless both halves passed and together ran
+   * Each Windows lane runs on several machines, split by the file times main
+   * recorded; the result job fails unless every shard passed and together ran
    * every file. Its gate step shares Packaging's name, which is how the
    * re-run workflow tells a consequence from a finding.
    */
-  it('splits each Windows lane by recorded times and proves the halves ran every file', () => {
+  it('splits each Windows lane by recorded times and proves the shards ran every file', () => {
     const jobs = workflows.get('ci.yml')!.jobs!
     const shards = (jobs['test-windows'] as Job & { strategy: { matrix: { shard: number[] } } }).strategy.matrix.shard
     const steps = jobs['test-windows']!.steps ?? []
@@ -1557,17 +1563,17 @@ describe('release workflow policy', () => {
 
   /**
    * GitHub's macOS shortage cancels jobs that never got a machine, which turns
-   * a run red for nothing. This re-runs a run's failed jobs, at most twice, when
+   * a run red for nothing. This re-runs a run's failed jobs, at most three times, when
    * every failure is either such a job or a gate repeating one; anything that
    * ran and failed is a finding and is left alone.
    */
-  it('re-runs only jobs that never got a machine, at most twice, holding nothing but actions: write', () => {
+  it('re-runs only jobs that never got a machine, at most three times, holding nothing but actions: write', () => {
     const workflow = workflows.get('rerun-unacquired.yml') as (Workflow & { on?: Record<string, unknown> }) | undefined
     if (!workflow) throw new Error('rerun-unacquired.yml missing')
     expect(workflow.on).toEqual({ workflow_run: { workflows: ['CI'], types: ['completed'] } })
     expect(workflow.permissions).toEqual({})
     const job = workflow.jobs!.rerun!
-    expect(job.if).toBe("github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3")
+    expect(job.if).toBe("github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4")
     expect(job.permissions).toEqual({ actions: 'write' })
     expect((job.steps ?? []).filter((step) => step.uses !== undefined), 'checks nothing out, runs nothing from the run').toEqual([])
     expect(JSON.stringify(job)).not.toContain('secrets.')
@@ -1673,9 +1679,8 @@ describe('release workflow policy', () => {
    * Renovate used to rebase every open pull request of its own after every
    * merge to main, and every rebase was a full CI run, mostly for pull requests
    * that would be rebased again before anyone merged them; it made up two
-   * thirds of all CI runs. Now it rebases only on a conflict, and whoever
-   * merges ticks the rebase box first, because main requires an up-to-date
-   * branch.
+   * thirds of all CI runs. Now it rebases only on a conflict; whoever merges
+   * can tick the rebase box to test against the current main first.
    */
   it('lets Renovate rebase only on conflict', () => {
     const renovate = JSON.parse(readFileSync(join(repo, '.github/renovate.json'), 'utf8')) as { rebaseWhen?: string }

@@ -181,12 +181,21 @@ function gnuTar() {
  * redistributing Node, and Node's licence — which carries the notices of
  * everything Node itself bundles, OpenSSL and ICU among them — has to travel
  * with it. Fetched for the exact version embedded rather than vendored, so it
- * can never describe a different runtime from the one inside.
+ * can never describe a different runtime from the one inside. The running
+ * runtime is the embedded one, and official Node archives (setup-node's
+ * included) ship its LICENSE, so the network is only a fallback: raw GitHub
+ * answering 503 has failed builds that were otherwise complete.
  *
  * Failing loudly if it cannot be fetched is deliberate. An archive that
  * silently omits it is the one outcome that is not acceptable.
  */
 async function nodeLicense() {
+  const bin = dirname(process.execPath)
+  const local = join(process.platform === 'win32' ? bin : dirname(bin), 'LICENSE')
+  if (existsSync(local)) {
+    const text = readFileSync(local, 'utf8')
+    if (text.startsWith('Node.js is licensed')) return text
+  }
   const url = `https://raw.githubusercontent.com/nodejs/node/${process.version}/LICENSE`
   const response = await fetch(url)
   if (!response.ok) {
@@ -238,7 +247,7 @@ async function writeArchive(binary) {
     // time is already fixed, and `TZ=UTC` keeps ZIP's DOS local time stable
     // wherever this runs.
     const entries = readdirSync(staging).sort().map((entry) => `${name}/${entry}`)
-    execFileSync(toolPath('7z'), ['a', '-tzip', '-mx=9', '-mtc=off', '-mta=off', out, ...entries], {
+    execFileSync(toolPath('7z'), ['a', '-tzip', '-mx=5', '-mtc=off', '-mta=off', out, ...entries], {
       cwd: stagingRoot,
       env: { ...process.env, TZ: 'UTC' },
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -250,7 +259,7 @@ async function writeArchive(binary) {
       '--owner=0', '--group=0', '--numeric-owner',
       '--format=pax',
       '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime',
-      '--use-compress-program=gzip -9 -n',
+      '--use-compress-program=gzip -6 -n',
       '-cf', out,
       '-C', stagingRoot,
       name,

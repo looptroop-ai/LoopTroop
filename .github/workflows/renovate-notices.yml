@@ -8,7 +8,7 @@
 # back, so those pull requests are green on arrival.
 #
 # Two jobs, and the split is the point. Regenerating means running `npm ci` and
-# `npm run build` from the pull request's branch — install scripts, build
+# `npm run build:client` from the pull request's branch — install scripts, build
 # scripts, config files, all of it code from the branch. The write credential
 # must not be anywhere that code can reach:
 #
@@ -33,6 +33,9 @@ name: Renovate notices
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+    # The notices follow the dependency tree, so nothing else can make them stale
+    # on a Renovate branch. Verify's `licenses:check` still catches the rest.
+    paths: [package.json, package-lock.json]
 
 permissions:
   contents: read
@@ -99,8 +102,8 @@ jobs:
       # The generator reads dist/client/bundled-packages.json, which the Vite
       # build emits. Without this step it silently omits every inlined frontend
       # package and writes a file that is wrong rather than merely stale.
-      - name: Build application
-        run: npm run build
+      - name: Build the client bundle
+        run: npm run build:client
 
       - name: Regenerate third-party notices
         run: npm run licenses:generate

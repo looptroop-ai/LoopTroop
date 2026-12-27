@@ -1,9 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { appendLogEvent } from '../../log/executionLog'
 import { getCommandLogContext, withCommandLoggingAsync } from '../../log/commandLogger'
+import { clearProjectDatabaseCache } from '../../db/project'
 import { attachProject } from '../../storage/projects'
 import { createTicket, getTicketPaths } from '../../storage/tickets'
 import { TEST } from '../../test/factories'
@@ -111,6 +112,67 @@ describe('initializeTicket', () => {
     expect(git(first.worktreePath, ['branch', '--show-current'])).toBe(ticket.externalId)
     const second = await initializeTicket({ projectFolder: linkedProject, externalId: ticket.externalId })
     expect(second.reused).toBe(true)
+  })
+
+  it('does not take the ticket folder for a worktree when the project checkout is on the ticket branch', async () => {
+    const repoDir = repoManager.createRepo()
+    const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
+    const ticket = createTicket({ projectId: project.id, title: 'Branch checked out by hand' })
+    git(repoDir, ['checkout', '-b', ticket.externalId])
+
+    // Git refuses a second checkout of the branch. Reusing the plain folder would run the ticket in the project.
+    await expect(initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId }))
+      .rejects.toMatchObject({ code: 'INIT_WORKTREE_CREATE_FAILED' })
+    expect(existsSync(join(getTicketPaths(ticket.id)!.worktreePath, '.ticket'))).toBe(true)
+  })
+
+  it('refuses a ticket folder whose .git points at the project checkout', async () => {
+    const repoDir = repoManager.createRepo()
+    const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
+    const ticket = createTicket({ projectId: project.id, title: 'Pointer back to the checkout' })
+    git(repoDir, ['checkout', '-b', ticket.externalId])
+    const { worktreePath } = getTicketPaths(ticket.id)!
+    mkdirSync(worktreePath, { recursive: true })
+    writeFileSync(join(worktreePath, '.git'), `gitdir: ${join(repoDir, '.git')}\n`)
+
+    // Branch and common dir both match; only the missing admin directory of its own gives it away.
+    await expect(initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId }))
+      .rejects.toMatchObject({ code: 'INIT_WORKTREE_PATH_INVALID' })
+  })
+
+  it.runIf(process.platform !== 'win32')('reuses the worktree of a project whose folder name has a line break', async () => {
+    const created = repoManager.createRepo()
+    const repoDir = `${created}\nsecond`
+    renameSync(created, repoDir)
+    // The repo manager only knows the original name, so this test removes the renamed one.
+    try {
+      const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
+      const ticket = createTicket({ projectId: project.id, title: 'Line break in the path' })
+
+      await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
+      expect((await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })).reused).toBe(true)
+    } finally {
+      clearProjectDatabaseCache()
+      rmSync(repoDir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails when the worktree it has just created is not on the ticket branch', async () => {
+    const repoDir = repoManager.createRepo()
+    const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
+    const ticket = createTicket({ projectId: project.id, title: 'Moved off its branch' })
+    const real = gitCommands.runGitSync
+    const spy = vi.spyOn(gitCommands, 'runGitSync').mockImplementation((directory, args, options) => {
+      const result = real(directory, args, options)
+      return args.join(' ') === 'branch --show-current' && directory !== repoDir ? { ...result, stdout: 'elsewhere' } : result
+    })
+
+    try {
+      await expect(initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId }))
+        .rejects.toMatchObject({ code: 'INIT_WORKTREE_INVALID' })
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('materializes a reserved ticket skeleton when command logs are persisted during initialization', async () => {

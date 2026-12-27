@@ -18,6 +18,7 @@ import { initializeTicket } from '../../ticket/initialize'
 import { ticketRouter } from '../tickets'
 import { beadsRouter } from '../beads'
 import { contentSha256 } from '../../lib/contentHash'
+import { createInitializedTestTicket } from '../../test/integration'
 
 vi.mock('../../machines/persistence', async () => {
   const storage = await import('../../storage/tickets')
@@ -86,26 +87,13 @@ function sampleBeadsJsonl(): string {
 }
 
 async function setupBeadsApprovalTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({
-    folderPath: repoDir,
-    name: 'LoopTroop',
-    shortname: 'LOOP',
-  })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Beads approval',
-    description: 'Verify the beads approval routes.',
-  })
-
-  const init = await initializeTicket({
-    projectFolder: repoDir,
-    externalId: ticket.externalId,
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'Beads approval', description: 'Verify the beads approval routes.',
   })
 
   patchTicket(ticket.id, {
     status: 'WAITING_BEADS_APPROVAL',
-    branchName: init.branchName,
+    branchName: ticket.externalId,
   })
 
   const paths = getTicketPaths(ticket.id)

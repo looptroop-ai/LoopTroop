@@ -880,7 +880,9 @@ describe('installer core', () => {
 
       // Starts, and then only ever reports itself as present-but-not-answering.
       archive = buildArchive('0.5.9', stubProgram('0.5.9', { status: 'not-answering' }))
-      const result = await runInstaller(['--binary', '--prefix', prefix], { LOOPTROOP_STUB_STATE: stubState })
+      const result = await runInstaller(['--binary', '--prefix', prefix], {
+        LOOPTROOP_STUB_STATE: stubState, LOOPTROOP_INSTALL_DAEMON_WAIT_MS: '3000',
+      })
 
       expectExit(result, 1)
       expect(result.stderr).toContain('would not start')
@@ -1160,7 +1162,9 @@ describe('installer core', () => {
         '',
       ].join('\n'))
 
-      const result = await runInstaller(['--binary', '--prefix', prefix], { LOOPTROOP_STUB_STATE: stubState })
+      const result = await runInstaller(['--binary', '--prefix', prefix], {
+        LOOPTROOP_STUB_STATE: stubState, LOOPTROOP_INSTALL_DAEMON_WAIT_MS: '3000',
+      })
 
       expectExit(result, 1)
       expect(result.stderr).toContain('would not start')
@@ -1882,9 +1886,11 @@ describe('installer wrappers', () => {
       // interrupt. It ends on its own if nothing reaches it, rather than
       // outliving the test run.
       const run = runWrapper(['--tarball', tarball], {
-        npm: '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 99.9.9; exit 0; fi\nsleep 30\n',
+        npm: '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 99.9.9; exit 0; fi\necho NPM-RUNNING\nsleep 30\n',
       })
-      await waitForOutput(run, 'Installing with npm')
+      // The installer's own line comes before npm exists; a signal sent then
+      // interrupts nothing and the test sits out the whole sleep.
+      await waitForOutput(run, 'NPM-RUNNING')
 
       // Only while it is still running: once it has exited, its pid — and so
       // the group id, which is the same number — can belong to something else,

@@ -12,11 +12,12 @@ on:
   # clock was spent queueing. Both copies also reported under the same
   # required check names, which GitHub documents as ambiguous.
   pull_request:
-  # main takes a pull request only when it is up to date and Packaging passed,
-  # so a merge usually holds exactly the code that pull request's last run
-  # tested. The merge check below finds those merges, and their run skips the
-  # rest: it would prove nothing new while holding the machines the next pull
-  # request waits for. Any other push to main runs in full.
+  # main takes a pull request only when Packaging passed. If main has not moved
+  # since that run, the merge holds exactly the code it tested. The merge check
+  # below finds those merges, and their run skips the rest: it would prove
+  # nothing new while holding the machines the next pull request waits for. Any
+  # other push to main, a merge of a branch that had fallen behind included,
+  # runs in full.
   push:
     branches: [main]
   # What a run on main refreshes for pull requests, the npm cache and the
@@ -128,6 +129,17 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
+      # A Renovate toolchain bump has moved `.nvmrc` without the image several
+      # times. Policy tests catch it, but only after every platform has started.
+      - name: Check the container image is on the toolchain Node
+        run: |
+          set -euo pipefail
+          version=$(sed 's/^v//' .nvmrc)
+          if grep '^FROM node:' scripts/Dockerfile | grep -v "^FROM node:${version}-"; then
+            echo "::error file=scripts/Dockerfile::These images are not on Node ${version}, the version in .nvmrc."
+            exit 1
+          fi
+
       - name: Install dependencies
         uses: ./.github/actions/npm-ci
 
@@ -143,8 +155,8 @@ jobs:
         run: npm run licenses:check
 
       # One snapshot per run of the per-file times main recorded for the
-      # Windows test lanes, handed to all four halves as an artifact. Both
-      # halves of a lane, and a re-run of either, then split the same way even
+      # Windows test lanes, handed to all six shards as an artifact. The
+      # shards of a lane, and a re-run of any, then split the same way even
       # when main records new times in between; and the cache stays on Linux,
       # because an entry saved on Linux never restores on Windows (the paths
       # and archive formats differ, and so does the cache version). A lane
@@ -320,7 +332,7 @@ jobs:
       - name: Build application
         id: build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run build
+        run: npm run build:dist
 
       # Guards the packaging premise: a native addon needs a compiler on the
       # user's machine and cannot go into a standalone binary.
@@ -448,9 +460,14 @@ jobs:
       fail-fast: false
       matrix:
         # Every platform runs both, because a macOS-only regression would
-        # otherwise reach users.
+        # otherwise reach users — except that a pull request leaves the macOS
+        # declared-floor lane to the weekly run. GitHub often never gives a
+        # macOS job a machine, so each one a pull request asks for is another
+        # chance to wait; the floor is still tested here on Ubuntu and Windows,
+        # and installed on macOS by the install smoke test.
         os: [ubuntu-latest, macos-latest]
         label: [toolchain floor, declared floor]
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest","label":"declared floor"}]' || '[]') }}
         include:
           - os: ubuntu-latest
             label: toolchain floor
@@ -511,6 +528,13 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/npm-ci
 
+      # The tests rebuild their Git repositories and databases on every run, so
+      # on Linux those live in RAM: about 32,000 fsync calls stop waiting on the
+      # disk. The system calls still run, unlike with a preloaded fsync stub.
+      - name: Keep test temp files in memory
+        if: runner.os == 'Linux'
+        run: echo "TMPDIR=$(mktemp -d /dev/shm/tests.XXXXXX)" >> "$GITHUB_ENV"
+
       - name: Test
         if: ${{ !matrix.coverage && !matrix.shuffle }}
         run: npm run test
@@ -542,12 +566,12 @@ jobs:
   # The two Windows lanes were the slowest in the workflow, 16 to 20 minutes on
   # one machine: nearly all of it git worktrees and SQLite files on a
   # filesystem with far more per-call overhead than the other two. So each lane
-  # is split over two machines. The split follows the per-file times main
+  # is split over three machines. The split follows the per-file times main
   # recorded on its last run (scripts/test-shards.ts) rather than Vitest's
   # split by file count, which can hand one machine most of the slow files;
   # with no recording yet it falls back to an even split by count.
   test-windows:
-    name: Test shard ${{ matrix.shard }}/2 (windows-latest, ${{ matrix.lane }} floor)
+    name: Test shard ${{ matrix.shard }}/3 (windows-latest, ${{ matrix.lane }} floor)
     needs: install-check
     if: ${{ !cancelled() && needs.install-check.result == 'success' }}
     runs-on: windows-latest
@@ -556,7 +580,7 @@ jobs:
       fail-fast: false
       matrix:
         lane: [toolchain, declared]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: Audit runner network activity
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -567,7 +591,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The declared lane skips this download: the image's own Node is new
+      # enough to read the floor below.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: matrix.lane == 'toolchain'
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
@@ -593,7 +620,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       # The snapshot install-check took for this run (see there), so the two
-      # halves of the lane split the same way.
+      # shards of the lane split the same way.
       - name: Download this run's test timings
         uses: ./.github/actions/download-artifact
         with:
@@ -606,7 +633,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           VITEST_SHARD_DIR: ${{ runner.temp }}/test-shard
           VITEST_SHARD_TIMINGS: ${{ runner.temp }}/test-timings/windows-${{ matrix.lane }}.json
-        run: npm run test -- --shard="${SHARD}/2"
+        run: npm run test -- --shard="${SHARD}/3"
 
       # Whatever happened, a timeout included, so the result job can tell a
       # shard that failed or stopped from one that never ran.
@@ -621,11 +648,11 @@ jobs:
           overwrite: true
 
   # One status per Windows lane, under the name the lane always reported, so
-  # branch protection keeps matching it. It passes only if both halves ran and
+  # branch protection keeps matching it. It passes only if every shard ran and
   # passed, and together ran every test file exactly once: a split that drops
   # a file would otherwise pass in silence, which is worse than slow.
-  # `always()` so a failed or lost half still reports here, except on a merge
-  # the merge check found already tested, where no half ran at all.
+  # `always()` so a failed or lost shard still reports here, except on a merge
+  # the merge check found already tested, where no shard ran at all.
   test-windows-result:
     name: Test (windows-latest, ${{ matrix.lane }} floor)
     needs: [merge-check, test-windows]
@@ -670,11 +697,11 @@ jobs:
       - name: Require every needed job to have succeeded
         id: require
         if: ${{ !cancelled() }}
-        run: node scripts/test-shards.ts require --dir "${RUNNER_TEMP}/shards" --count 2
+        run: node scripts/test-shards.ts require --dir "${RUNNER_TEMP}/shards" --count 3
 
       - name: Check the shards together ran every test file
         if: ${{ !cancelled() && steps.require.outcome == 'success' }}
-        run: node scripts/test-shards.ts cover --dir "${RUNNER_TEMP}/shards" --count 2
+        run: node scripts/test-shards.ts cover --dir "${RUNNER_TEMP}/shards" --count 3
 
       # Only balance depends on it, so failing to record times must not turn the
       # lane's required check red; the save below then does not run.
@@ -869,7 +896,7 @@ jobs:
           changed="$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")"
           while IFS= read -r path; do
             case "${path}" in
-              .github/workflows/*|.github/actions/*|package.json|package-lock.json|scripts/install.sh|scripts/install.ps1|\
+              .github/workflows/*|.github/actions/*|scripts/install.sh|scripts/install.ps1|\
               scripts/installer-core.mjs|scripts/installer-core.d.mts|scripts/smoke-installer.mjs|\
               scripts/smoke-lib.mjs|scripts/smoke-lib.d.mts|scripts/smoke-published.mjs|scripts/smoke-published.d.mts|scripts/tool-path.ts|\
               scripts/package-manifests.ts|server/cli/processControl.ts|server/lib/processIdentity.ts|server/test/tempDir.ts|\
@@ -1000,7 +1027,7 @@ jobs:
 
       - name: Build application
         id: build
-        run: npm run build
+        run: npm run build:dist
 
       # The two installer wrappers are what looptroop.ovh/install serves, and the
       # core they embed is unit-tested. What is not covered by that is the
@@ -1136,9 +1163,9 @@ jobs:
       # npm's launcher runs whichever npm is installed in the global prefix, if
       # there is one, instead of the npm beside its Node. On Linux and macOS
       # that prefix is the Node install itself, so switching Node switches npm.
-      # On Windows it is %APPDATA%\npm, shared by every Node, so the npm 12
-      # pinned for the build above still won: this step once reported "bundled
-      # npm 12.0.2" on a Node that ships 11.12.1. An empty prefix leaves the
+      # On Windows it is %APPDATA%\npm, shared by every Node, so an npm 12
+      # installed there still wins: this step once reported "bundled npm 12.0.2"
+      # on a Node that ships 11.12.1. An empty prefix leaves the
       # launcher nothing to prefer. The smoke installs with its own `--prefix`,
       # which npm's launcher deliberately does not read, so the install itself
       # is unaffected. The comparison below fails the job if it ever leaks again.
@@ -1186,7 +1213,7 @@ jobs:
       - name: Update Homebrew
         id: brew-update
         if: ${{ !cancelled() && steps.bundle.outcome == 'success' && (runner.os == 'macOS' || steps.linuxbrew.outcome == 'success') }}
-        run: brew update --quiet
+        run: brew update --quiet || { sleep 30; brew update --quiet; }
 
       # `--strip-node` on macOS only, and it is the point of the step there:
       # node@24 is keg-only, so the formula has to put the keg's node on PATH
@@ -1349,7 +1376,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # The image installs the packed tarball, not the checkout, so what runs in
       # the container is what a user would get. Nothing verifies these bytes
@@ -1419,7 +1446,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # Twice, from clean staging directories, requiring identical bytes. A
       # formula, a Scoop manifest and a nuspec each carry the bundle's hash, so
@@ -1455,6 +1482,10 @@ jobs:
   # macOS x64 is absent deliberately: Node supports single-executable
   # applications on arm64 only there, so Intel Macs keep Homebrew and npm.
   #
+  # A pull request skips the macOS binary for the same reason as the macOS
+  # declared-floor tests: one machine fewer to wait for. The weekly run builds
+  # it, and the release builds and verifies its own before publishing anything.
+  #
   # The macOS runner is pinned rather than floating so the OS the binary is
   # built on is a decision rather than something that moves underneath it. It is
   # not what decides the binary's minimum macOS version — the native builder
@@ -1466,16 +1497,12 @@ jobs:
     name: Binary (${{ matrix.target }})
     needs: install-check
     if: ${{ !cancelled() && needs.install-check.result == 'success' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","win-x64":"windows-latest"}')[matrix.target] }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, target: linux-x64 }
-          - { os: ubuntu-24.04-arm, target: linux-arm64 }
-          - { os: macos-15, target: darwin-arm64 }
-          - { os: windows-latest, target: win-x64 }
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["linux-x64","linux-arm64","win-x64"]' || '["linux-x64","linux-arm64","darwin-arm64","win-x64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1492,7 +1519,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # macOS ships bsdtar as `tar`, and the reproducible flags the archive
       # needs — `--sort`, `--mtime`, the pax options — are GNU extensions it
@@ -1683,7 +1710,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # Root for `mount --bind` (CAP_SYS_ADMIN), and the interpreter resolved
       # before sudo so it is the Node this job pinned rather than whatever
@@ -1703,11 +1730,12 @@ jobs:
   # lane moves on by itself when the toolchain does: typed as "26", it spent
   # three weeks testing the toolchain's own major after the toolchain moved
   # there. Breakage here is upstream news rather than a defect, so it warns
-  # without blocking.
+  # without blocking — and, being news about Node rather than about a change, it
+  # runs on the weekly run and untested pushes to main, not on pull requests.
   early-warning:
     name: Early warning (ubuntu, next Node major)
     needs: merge-check
-    if: ${{ !cancelled() && needs.merge-check.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.merge-check.outputs.tested != 'true' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true

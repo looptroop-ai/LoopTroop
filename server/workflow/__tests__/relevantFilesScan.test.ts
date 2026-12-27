@@ -2,15 +2,13 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createActor } from 'xstate'
 import { existsSync, readFileSync } from 'node:fs'
 import { ticketMachine } from '../../machines/ticketMachine'
-import { attachProject } from '../../storage/projects'
-import { createTicket, getLatestPhaseArtifact, getTicketPaths } from '../../storage/tickets'
+import { getLatestPhaseArtifact, getTicketPaths } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
 import {
   TEST,
   makeTicketContextFromTicket,
 } from '../../test/factories'
 import { resetTestDb } from '../../test/integration'
-import { initializeTicket } from '../../ticket/initialize'
 import { OPENCODE_PROVIDER_AUTH_FAILED } from '@shared/errorCodes'
 import { SessionManager } from '../../opencode/sessionManager'
 
@@ -34,6 +32,7 @@ vi.mock('../runOpenCodePrompt', () => ({
 }))
 
 import { handleRelevantFilesScan } from '../runner'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-relevant-files-',
@@ -45,21 +44,8 @@ const repoManager = createFixtureRepoManager({
 })
 
 async function createInitializedTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({
-    folderPath: repoDir,
-    name: 'LoopTroop',
-    shortname: 'LOOP',
-  })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Harden relevant files scanning',
-    description: 'Retry malformed relevant-files output and block on failure.',
-  })
-
-  await initializeTicket({
-    projectFolder: repoDir,
-    externalId: ticket.externalId,
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'Harden relevant files scanning', description: 'Retry malformed relevant-files output and block on failure.',
   })
 
   const paths = getTicketPaths(ticket.id)

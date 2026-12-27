@@ -15,6 +15,7 @@ vi.mock('../../storage/tickets', () => ({
   getTicketByRef: getTicketMock,
   findProjectExecutionBandConflict: bandMock,
   getLatestPhaseArtifact: vi.fn(),
+  getActivePhaseAttempt: vi.fn(),
   getTicketPaths: vi.fn(),
 }))
 vi.mock('../../routes/tickets', async () => {

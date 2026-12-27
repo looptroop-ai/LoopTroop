@@ -904,7 +904,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "If setup-plan generation fails, the rejected `modelOutput` is diagnostic-only. The structured view shows the failure state and errors, and the full malformed output stays in Raw diagnostics. The ticket is not globally blocked.",
       "The approved setup plan is not the same thing as the final execution setup profile. The profile is created only in the next phase after readiness is verified and any approved temporary setup is run inside LoopTroop-owned runtime paths, preferably under `.ticket/runtime/execution-setup/**`.",
       "Setup-plan generation and its OpenCode session belong to Drafting Workspace Setup Plan. This approval gate does not run AI work merely because it is open.",
-      "Unattended mode: LoopTroop approves a plan that passed validation and records `unattended` as the approver. A plan that failed is regenerated at most twice and then waits for you, as does one that comes back after three approvals. It also waits while another ticket of the project is executing.",
+      "Unattended mode: LoopTroop approves a plan that passed validation and records `unattended` as the approver. A plan that failed is regenerated at most twice and then waits for you, as does one that comes back after three approvals. It also waits while another ticket of the project is executing. A plan you pulled back by editing it during or after runtime setup is yours to approve.",
     ],
   },
   PREPARING_EXECUTION_ENV: {

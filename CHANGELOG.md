@@ -59,7 +59,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - With it on, LoopTroop skips the interview questions, approves the interview, PRD, bead plan and execution setup plan once they pass the same checks as a manual approval, and finishes pull request review without merging. The pull request stays a draft for you to merge.
 - Approval receipts, approved documents and skip receipts record these steps as `unattended` or `system`, so you can tell afterwards what nobody reviewed.
 - Manual QA and AI questions are locked Off for an unattended ticket.
-- A ticket in Blocked Error still waits for you. A setup plan that fails validation is regenerated at most twice, and a bead or setup plan approval waits while another ticket of the project is executing.
+- A ticket in Blocked Error still waits for you. A setup plan that fails validation is regenerated at most twice, a setup plan you pull back to edit waits for your approval, and a bead or setup plan approval waits while another ticket of the project is executing.
 - The database schema version changed, so a database from an earlier build has to be recreated.
 
 ### Performance

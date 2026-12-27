@@ -30,6 +30,7 @@ import {
 import { ticketRouter } from '../routes/tickets'
 import {
   findProjectExecutionBandConflict,
+  getActivePhaseAttempt,
   getLatestPhaseArtifact,
   getTicketByRef,
   getTicketPaths,
@@ -89,6 +90,12 @@ function approve(ticketId: string, action: string, content: string | null): Prom
 }
 
 async function passSetupPlanGate(ticketId: string, attempts: SetupPlanAttempts): Promise<string | null> {
+  // Editing the plan during or after runtime setup returns the ticket here with no
+  // live generation attempt. A person asked for that, so the approval is theirs.
+  if (getActivePhaseAttempt(ticketId, 'GENERATING_EXECUTION_SETUP_PLAN') === null) {
+    return 'Unattended mode stopped here: the execution setup plan was returned for editing. Review it and approve it yourself.'
+  }
+
   // A failed generation lands in the same state as a good one, and the route
   // accepts either: only a person, or this check, tells them apart.
   const report = readGeneratedExecutionSetupPlanReport(ticketId)

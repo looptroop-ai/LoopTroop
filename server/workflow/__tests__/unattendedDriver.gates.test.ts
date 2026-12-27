@@ -3,6 +3,7 @@
  * routes: each human gate is passed, and recorded as passed by the app.
  */
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Hono } from 'hono'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { initializeDatabase } from '../../db/init'
@@ -23,10 +24,12 @@ import {
   serializeInterviewSessionSnapshot,
 } from '../../phases/interview/sessionState'
 import { claimPlanningEdit, releasePlanningEdit } from '../../routes/ticketHandlers/routeUtils'
+import { ticketRouter } from '../../routes/tickets'
 import { buildInterviewDocumentYaml } from '../../structuredOutput'
 import { buildYamlDocument } from '../../structuredOutput/yamlUtils'
 import {
   createTicket,
+  ensureActivePhaseAttempt,
   getLatestPhaseArtifact,
   getTicketByRef,
   insertPhaseArtifact,
@@ -69,6 +72,7 @@ vi.mock('../../machines/persistence', async () => {
   const storage = await import('../../storage/tickets')
   return {
     createTicketActor: vi.fn(),
+    revertTicketToApprovalStatus: vi.fn((ticketRef: string, status: string) => storage.patchTicket(String(ticketRef), { status })),
     ensureActorForTicket: vi.fn(() => ({ id: 'mock-actor' })),
     sendTicketEvent: vi.fn((ticketRef: string | number, event: { type: string }) => {
       const status = NEXT_STATUS[event.type]
@@ -102,6 +106,8 @@ function receipt(ticketId: string, phase: string): Record<string, unknown> {
 }
 
 function writeSetupReport(ticketId: string, ready: boolean) {
+  // As the workflow does on entering the drafting status.
+  ensureActivePhaseAttempt(ticketId, 'GENERATING_EXECUTION_SETUP_PLAN')
   upsertLatestPhaseArtifact(ticketId, 'execution_setup_plan_report', 'GENERATING_EXECUTION_SETUP_PLAN', JSON.stringify({
     status: ready ? 'draft' : 'failed',
     ready,
@@ -293,6 +299,26 @@ describe('unattended driver gates', () => {
 
     expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL', used)).toContain('keeps coming back')
     expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
+  })
+
+  it('leaves a setup plan that a person pulled back for editing', async () => {
+    const { ticket } = await setupTicket('BLOCKED_ERROR')
+    // The first draft failed validation and the second was approved.
+    saveSetupPlan(ticket.id, ticket.externalId)
+    writeSetupReport(ticket.id, false)
+    patchTicket(ticket.id, {
+      errorMessage: 'npm ci failed',
+      xstateSnapshot: JSON.stringify({ context: { previousStatus: 'PREPARING_EXECUTION_ENV' } }),
+    })
+    const app = new Hono()
+    app.route('/api', ticketRouter)
+    const response = await app.request(`/api/tickets/${ticket.id}/edit-execution-setup-plan`, { method: 'POST' })
+    expect(response.status).toBe(200)
+    expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
+    vi.mocked(sendTicketEvent).mockClear()
+
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL', attempts())).toContain('returned for editing')
+    expect(sendTicketEvent).not.toHaveBeenCalled()
   })
 
   it('finishes at pull request review without merging', async () => {

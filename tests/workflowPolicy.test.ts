@@ -259,7 +259,7 @@ describe('release workflow policy', () => {
     const verificationCommands = [
       ['npm run lint', 'lint'],
       ['npm run typecheck', 'typecheck'],
-      ['npm run build', 'build'],
+      ['npm run build:dist', 'build:dist'],
       ['npm run verify:no-native-addons', 'verify:no-native-addons'],
       ['npm run verify:package', 'verify:package'],
       ['npm run verify:version', 'verify:version'],
@@ -645,7 +645,7 @@ describe('release workflow policy', () => {
     expect(homebrew, 'Homebrew is the last step').toBe(steps.length - 1)
 
     // One failed install path must not hide the others: each step after the build runs unless the run was cancelled.
-    const buildStep = steps.findIndex((step) => step.run === 'npm run build')
+    const buildStep = steps.findIndex((step) => step.run === 'npm run build:dist')
     for (const step of steps.slice(buildStep + 1)) {
       expect(String(step.if ?? ''), `smoke-install: ${String(step.name ?? step.id)} runs after an earlier failure`).toContain('!cancelled()')
     }

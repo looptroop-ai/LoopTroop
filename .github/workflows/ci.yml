@@ -320,7 +320,7 @@ jobs:
       - name: Build application
         id: build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm run build
+        run: npm run build:dist
 
       # Guards the packaging premise: a native addon needs a compiler on the
       # user's machine and cannot go into a standalone binary.
@@ -1000,7 +1000,7 @@ jobs:
 
       - name: Build application
         id: build
-        run: npm run build
+        run: npm run build:dist
 
       # The two installer wrappers are what looptroop.ovh/install serves, and the
       # core they embed is unit-tested. What is not covered by that is the
@@ -1349,7 +1349,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # The image installs the packed tarball, not the checkout, so what runs in
       # the container is what a user would get. Nothing verifies these bytes
@@ -1419,7 +1419,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # Twice, from clean staging directories, requiring identical bytes. A
       # formula, a Scoop manifest and a nuspec each carry the bundle's hash, so
@@ -1492,7 +1492,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # macOS ships bsdtar as `tar`, and the reproducible flags the archive
       # needs — `--sort`, `--mtime`, the pax options — are GNU extensions it
@@ -1683,7 +1683,7 @@ jobs:
         uses: ./.github/actions/npm-ci
 
       - name: Build application
-        run: npm run build
+        run: npm run build:dist
 
       # Root for `mount --bind` (CAP_SYS_ADMIN), and the interpreter resolved
       # before sudo so it is the Node this job pinned rather than whatever

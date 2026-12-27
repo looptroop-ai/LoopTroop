@@ -238,7 +238,7 @@ async function writeArchive(binary) {
     // time is already fixed, and `TZ=UTC` keeps ZIP's DOS local time stable
     // wherever this runs.
     const entries = readdirSync(staging).sort().map((entry) => `${name}/${entry}`)
-    execFileSync(toolPath('7z'), ['a', '-tzip', '-mx=9', '-mtc=off', '-mta=off', out, ...entries], {
+    execFileSync(toolPath('7z'), ['a', '-tzip', '-mx=5', '-mtc=off', '-mta=off', out, ...entries], {
       cwd: stagingRoot,
       env: { ...process.env, TZ: 'UTC' },
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -250,7 +250,7 @@ async function writeArchive(binary) {
       '--owner=0', '--group=0', '--numeric-owner',
       '--format=pax',
       '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime',
-      '--use-compress-program=gzip -9 -n',
+      '--use-compress-program=gzip -6 -n',
       '-cf', out,
       '-C', stagingRoot,
       name,

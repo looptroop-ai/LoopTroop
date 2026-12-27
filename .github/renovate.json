@@ -10,7 +10,7 @@
     "* 0-5 * * *"
   ],
   "prConcurrentLimit": 10,
-  "prHourlyLimit": 0,
+  "prHourlyLimit": 2,
   "automerge": false,
   "rebaseWhen": "conflicted",
   "labels": [

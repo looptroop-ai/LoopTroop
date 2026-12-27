@@ -263,7 +263,7 @@ request's older run; a run on `main` always finishes.
   random order.
 - `Packaging` decides whether a pull request can merge. It waits on every job
   except the Codecov upload and the advisory early-warning lane, which tests
-  the next Node major. A job added to the workflow is gated once it is in
+  the next Node major and does not run on pull requests. A job added to the workflow is gated once it is in
   Packaging's `needs`, and a test fails if it is missing. It also reads every
   job's own result, because GitHub reports a matrix as passed when one of its
   legs never got a machine.

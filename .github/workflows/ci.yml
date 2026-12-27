@@ -869,7 +869,7 @@ jobs:
           changed="$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")"
           while IFS= read -r path; do
             case "${path}" in
-              .github/workflows/*|.github/actions/*|package.json|package-lock.json|scripts/install.sh|scripts/install.ps1|\
+              .github/workflows/*|.github/actions/*|scripts/install.sh|scripts/install.ps1|\
               scripts/installer-core.mjs|scripts/installer-core.d.mts|scripts/smoke-installer.mjs|\
               scripts/smoke-lib.mjs|scripts/smoke-lib.d.mts|scripts/smoke-published.mjs|scripts/smoke-published.d.mts|scripts/tool-path.ts|\
               scripts/package-manifests.ts|server/cli/processControl.ts|server/lib/processIdentity.ts|server/test/tempDir.ts|\
@@ -1703,11 +1703,12 @@ jobs:
   # lane moves on by itself when the toolchain does: typed as "26", it spent
   # three weeks testing the toolchain's own major after the toolchain moved
   # there. Breakage here is upstream news rather than a defect, so it warns
-  # without blocking.
+  # without blocking — and, being news about Node rather than about a change, it
+  # runs on the weekly run and untested pushes to main, not on pull requests.
   early-warning:
     name: Early warning (ubuntu, next Node major)
     needs: merge-check
-    if: ${{ !cancelled() && needs.merge-check.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.merge-check.outputs.tested != 'true' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true

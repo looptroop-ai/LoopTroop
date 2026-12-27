@@ -95,6 +95,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Open interview, PRD and beads drafts no longer render again for every streamed log line.
 - The command guard resolves each protected folder once per command (`rm` with 5,000 paths: 4.9 s to 0.8 s), and long runs of backslashes no longer slow it down.
 - CI and release jobs no longer type-check while building: `npm run build:dist` builds the same output without `tsc`, which emits nothing here. Renovate's notices workflow builds only the client bundle and runs only when the manifests change, the release PR installs dependencies once, and the WinGet submission uses a sparse, blobless clone instead of writing and deleting all of winget-pkgs.
+- Pull request CI no longer runs the advisory next-Node lane (it runs weekly and on untested pushes), the Windows gate no longer boots for a plain dependency bump, and Renovate opens at most two pull requests an hour so a batch does not queue behind itself.
 
 ### Changed
 

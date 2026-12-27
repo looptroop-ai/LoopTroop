@@ -8,7 +8,7 @@
 # back, so those pull requests are green on arrival.
 #
 # Two jobs, and the split is the point. Regenerating means running `npm ci` and
-# `npm run build` from the pull request's branch — install scripts, build
+# `npm run build:client` from the pull request's branch — install scripts, build
 # scripts, config files, all of it code from the branch. The write credential
 # must not be anywhere that code can reach:
 #

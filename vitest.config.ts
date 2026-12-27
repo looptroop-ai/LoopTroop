@@ -377,7 +377,7 @@ const serverIntegrationTests = [
 
 /**
  * Where a CI shard writes its plan and its report. Set only by the Windows test
- * lanes, which split one run over two machines (see scripts/test-shards.ts);
+ * lanes, which split one run over several machines (see scripts/test-shards.ts);
  * every other run keeps Vitest's own sequencer and reporters.
  */
 const shardDir = process.env.VITEST_SHARD_DIR

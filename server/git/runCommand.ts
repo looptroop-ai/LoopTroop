@@ -555,6 +555,18 @@ function rememberCoreSshCommandProbe(key: string, status: number | null, configu
 }
 
 /**
+ * Commands that only read refs, config values or paths. They open no transport,
+ * run no hook and read no object (so a partial clone cannot lazily fetch), which
+ * leaves `core.sshCommand` nothing to decide and the probe a wasted process.
+ */
+function cannotUseSsh([command, ...rest]: string[]): boolean {
+  if (command === 'config') return rest[0] === '--get'
+  if (command === 'branch') return rest.length === 1 && rest[0] === '--show-current'
+  // `^ ~ : @` are revision syntax that makes git open objects.
+  return command === 'rev-parse' && !rest.some((arg) => /[\^~:@]/.test(arg))
+}
+
+/**
  * How a `runGit*` call reaches git: the directory as the working directory,
  * and the familiar `-C <dir>` form only in what is shown.
  *
@@ -575,7 +587,7 @@ function gitInvocation(directory: string, args: string[], options: RunCommandOpt
   // process.env is slow, and nothing can change it within this synchronous run.
   const processEnv = { ...process.env }
   let preserveCoreSshCommand = false
-  if (!hasExplicitSshOverride(options)) {
+  if (!hasExplicitSshOverride(options) && !cannotUseSsh(args)) {
     // GIT_SSH_COMMAND takes precedence over every Git config scope. Inspect
     // the effective config before adding our non-interactive fallback so a
     // repository's configured key, wrapper, or agent remains authoritative.
@@ -610,7 +622,7 @@ async function gitInvocationAsync(directory: string, args: string[], options: Ru
   options: RunCommandOptions
 }> {
   let preserveCoreSshCommand = false
-  if (!hasExplicitSshOverride(options)) {
+  if (!hasExplicitSshOverride(options) && !cannotUseSsh(args)) {
     // GIT_SSH_COMMAND takes precedence over every Git config scope. Inspect
     // the effective config before adding our non-interactive fallback so a
     // repository's configured key, wrapper, or agent remains authoritative.

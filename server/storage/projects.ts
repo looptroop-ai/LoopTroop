@@ -465,10 +465,7 @@ export function getProjectRootById(id: number): string | undefined {
   return getAttachedRow(id)?.folderPath
 }
 
-export function getExistingProjectMetadata(projectRootOrFolder: string): ExistingProjectMetadata | null {
-  const projectRoot = resolveGitRepoRoot(projectRootOrFolder)
-  if (!projectRoot) return null
-
+function getExistingProjectMetadata(projectRoot: string): ExistingProjectMetadata | null {
   const projectDb = getExistingProjectDatabase(projectRoot)
   if (!projectDb) return null
   const { db } = projectDb

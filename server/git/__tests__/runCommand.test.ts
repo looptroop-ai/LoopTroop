@@ -252,6 +252,33 @@ describe('server/git/runCommand', () => {
     }
   })
 
+  it.runIf(process.platform !== 'win32').each([
+    { args: ['rev-parse', '--show-toplevel'], reads: false },
+    { args: ['config', '--get', 'user.name'], reads: false },
+    { args: ['rev-parse', 'HEAD^{tree}'], reads: true },
+    { args: ['status', '--porcelain'], reads: true },
+  ])('asks for core.sshCommand only before a command that could use it: $args', ({ args, reads }) => {
+    const root = makeTempDir('run-command-ssh-probe-scope-')
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      execFileSync('git', ['-C', root, 'init'], { stdio: 'pipe' })
+      clock.mockReturnValue(Date.now())
+      runGitSync(root, args, { log: false })
+
+      const marker = join(root, 'ssh-wrapper-used')
+      const wrapper = join(root, 'ssh-wrapper.sh')
+      writeFileSync(wrapper, `#!/bin/sh\nprintf configured > "${marker}"\nexit 1\n`, { mode: 0o755 })
+      execFileSync('git', ['-C', root, 'config', 'core.sshCommand', `${wrapper} --configured`], { stdio: 'pipe' })
+
+      // Only an answer remembered from the command above can hide the new wrapper.
+      runGitSync(root, ['ls-remote', 'ssh://example.invalid/unused.git'], { log: false })
+      expect(existsSync(marker)).toBe(!reads)
+    } finally {
+      clock.mockRestore()
+      removeTempDir(root)
+    }
+  })
+
   it.runIf(process.platform !== 'win32')('reads core.sshCommand again when the environment git inherits changes', () => {
     const root = makeTempDir('run-command-ssh-probe-env-')
     const otherHome = makeTempDir('run-command-ssh-probe-home-')

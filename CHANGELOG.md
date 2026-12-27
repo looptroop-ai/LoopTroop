@@ -11,6 +11,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Summary
 
+- Starting a ticket whose branch you had checked out in the project folder can no longer run the ticket inside your own checkout.
 - LoopTroop now needs OpenCode 2.2.6 or newer. OpenCode 1 is no longer supported, and OpenCode 2.0.0 to 2.2.5 are refused because of a remote code execution flaw.
 - Stopping a stuck Windows daemon now force-stops its process tree after the cleanup window instead of leaving `daemon.json` and `daemon.lock` behind.
 - The daemon no longer hangs on shutdown when a browser or other client stops reading a response, which used to leave `looptroop stop` waiting and the daemon's records behind.
@@ -53,6 +54,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Performance
 
+- LoopTroop starts fewer git processes, which matters most on Windows: starting a ticket takes 15 instead of 21, restarting it 13 instead of 19, and commands that only read refs, paths or config values no longer ask git for `core.sshCommand` first.
 - Each log scope is now filtered and sorted once per update and shared by every panel that reads it, instead of once per panel on every streamed line.
 - Log timestamps are parsed once per distinct value; log sorts used to re-parse the same timestamps on every comparison.
 - `useTicketArtifactBundle` returns the same artifact array until a scope's data actually changes, so the council, review and artifact panels stop re-parsing large draft and vote artifacts on every render.
@@ -128,6 +130,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Fixed
 
+- A reserved ticket folder is only treated as the ticket's worktree when it has its own `.git` file. Without that check, git answered for the project checkout around it, so with the ticket branch checked out in the project the folder passed every check and the ticket would have run there.
 - On Windows, when `looptroop stop` has waited the full cleanup window for a daemon that recorded `shutdownPending` and is still alive, it now verifies the daemon's identity and force-stops its process tree, then clears `daemon.json` and `daemon.lock`. Previously it returned a retryable incomplete shutdown even after the listener was closed, so a stuck Windows daemon kept its records and held its log file. POSIX keeps the retry boundary because command children lead separate process groups that a daemon-group kill cannot reach. The published install smoke now prints the last daemon log lines when `stop` fails, so a recurrence can be diagnosed from the run itself.
 - The daemon could hang forever on shutdown when a client had stopped reading a response. Closing the HTTP server waits for every open connection, and a connection whose client stops reading a streamed file never finishes. The daemon had already closed its listener and stopped OpenCode, but it never exited or cleared `daemon.json` and `daemon.lock`, and `looptroop stop` gave up after 40 seconds. Once the daemon's own work has drained, shutdown now gives in-flight responses three seconds, then closes any connection still open. Request handlers still running after that are waited for before the final command cleanup, so a Git command one of them starts is still stopped. This caused the intermittent Windows failures of the published install smoke (#353, #366, #398, #415): the smoke fetched one of the interface's JavaScript files (417 KB) without reading the body, and Windows' loopback buffers can be too small to hold all of it. The smoke now reads the file to the end.
 - LoopTroop counts OpenCode's `session.step.first-token`, `session.archived`, and `session.unarchived` events when checking the live stream and session log. These events advance the sequence cursor without affecting which response belongs to the prompt.

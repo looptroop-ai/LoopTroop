@@ -199,8 +199,9 @@ function isValidTicketWorktree(
   worktreePath: string,
   branchName: string,
 ): boolean {
-  if (!existsSync(worktreePath)) return false
-  if (!gitCommandSucceeds(['rev-parse', '--is-inside-work-tree'], worktreePath)) return false
+  // A linked worktree has its own `.git` file. Without one git answers for the checkout around the
+  // directory, which passes every check below when that checkout is on the ticket branch.
+  if (!existsSync(resolve(worktreePath, '.git'))) return false
 
   try {
     const currentBranch = runGit(
@@ -320,10 +321,7 @@ async function materializeWorktree(
     return
   }
 
-  if (isValidTicketWorktree(projectFolder, worktreePath, branchName)) {
-    return
-  }
-
+  // The caller has just established that this is not a usable ticket worktree.
   if (!isPreStartTicketSkeleton(worktreePath)) {
     throw new TicketInitializationError(
       'INIT_WORKTREE_PATH_INVALID',
@@ -375,13 +373,12 @@ export async function initializeTicket(options: InitializeOptions): Promise<Init
   const reused = isValidTicketWorktree(projectFolder, worktreePath, branchName)
   if (!reused) {
     await materializeWorktree(projectFolder, worktreePath, branchName, baseBranchRef)
-  }
-
-  if (!isValidTicketWorktree(projectFolder, worktreePath, branchName)) {
-    throw new TicketInitializationError(
-      'INIT_WORKTREE_INVALID',
-      `Ticket worktree is invalid after initialization: ${worktreePath}`,
-    )
+    if (!isValidTicketWorktree(projectFolder, worktreePath, branchName)) {
+      throw new TicketInitializationError(
+        'INIT_WORKTREE_INVALID',
+        `Ticket worktree is invalid after initialization: ${worktreePath}`,
+      )
+    }
   }
 
   // The worktree gets the same guarantee as the project it came from, by

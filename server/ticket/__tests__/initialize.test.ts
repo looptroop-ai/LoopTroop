@@ -113,6 +113,18 @@ describe('initializeTicket', () => {
     expect(second.reused).toBe(true)
   })
 
+  it('does not take the ticket folder for a worktree when the project checkout is on the ticket branch', async () => {
+    const repoDir = repoManager.createRepo()
+    const project = attachProject({ folderPath: repoDir, name: TEST.projectName, shortname: TEST.shortname })
+    const ticket = createTicket({ projectId: project.id, title: 'Branch checked out by hand' })
+    git(repoDir, ['checkout', '-b', ticket.externalId])
+
+    // Git refuses a second checkout of the branch. Reusing the plain folder would run the ticket in the project.
+    await expect(initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId }))
+      .rejects.toMatchObject({ code: 'INIT_WORKTREE_CREATE_FAILED' })
+    expect(existsSync(join(getTicketPaths(ticket.id)!.worktreePath, '.ticket'))).toBe(true)
+  })
+
   it('materializes a reserved ticket skeleton when command logs are persisted during initialization', async () => {
     const repoDir = repoManager.createRepo()
     const project = attachProject({

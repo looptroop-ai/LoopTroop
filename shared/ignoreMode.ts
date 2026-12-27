@@ -1,4 +1,4 @@
-// CI timing measurement 2. Temporary: this branch is never merged.
+// CI timing measurement 3. Temporary: this branch is never merged.
 /**
  * How LoopTroop's own working files are kept out of a project's git history.
  *

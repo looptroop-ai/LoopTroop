@@ -104,6 +104,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Each Windows test lane runs on three machines instead of two.
 - A pull request asks for two Mac jobs instead of four, since GitHub often never assigns one: the macOS declared-floor tests and the macOS standalone binary run weekly, on manual runs and on untested pushes to `main`.
 - The Windows declared-floor test shards no longer download the toolchain Node only to read the floor.
+- Releases and release rehearsals are a few minutes shorter: the release files are packed and verified while the standalone binaries are still building, and the binaries join them afterwards.
 
 ### Changed
 

@@ -1,5 +1,6 @@
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { load } from 'js-yaml'
@@ -235,5 +236,49 @@ describe('release provenance workflow', () => {
       `upload stderr: ${result.upload?.stderr || '(empty or subprocess did not run)'}; draft stderr: ${result.draft?.stderr || '(empty)'}`,
     ).toBe(1)
     expect(result.calls).toContain('release upload v1.2.3 release-provenance.sigstore.json --clobber')
+  })
+})
+
+describe('release pack and binary split', () => {
+  const jobs = workflow.jobs ?? {}
+
+  it('verifies the packed files without the binaries, and the final set before drafting', () => {
+    for (const name of ['verify-artifact', 'verify-readonly']) {
+      expect(jobs[name]!.needs, name).toEqual(['detect', 'pack'])
+      expect(step(jobs[name]!, 'Download the packed files').with).toEqual({ name: 'release-pack' })
+    }
+    expect(jobs.build!.needs).toEqual(['detect', 'pack', 'binary'])
+    expect(runScript(jobs.build!, 'Write the release manifest')).toContain('--assets-dir release-assets')
+    expect(draftJob.needs).toEqual(expect.arrayContaining(['pack', 'build', 'verify-artifact', 'verify-readonly']))
+    const check = step(draftJob, 'Verify every asset matches the manifest')
+    expect(check.run).toContain('node scripts/release-verify-artifact.ts')
+    expect(check.run).toContain('--assets-dir .')
+    expect(draftSteps.indexOf(check)).toBeLessThan(draftSteps.indexOf(step(draftJob, 'Create or update the draft release')))
+    expect(jobs.report!.needs).toContain('pack')
+  })
+
+  // The job runs on ubuntu only, and `sha256sum` is its tool.
+  it.skipIf(process.platform !== 'linux')('assembles only the bytes pack reported', () => {
+    const run = runScript(jobs.build!, 'Require the packed bytes')
+    const directory = mkdtempSync(join(tmpdir(), 'looptroop-packed-bytes-'))
+    const digest = (name: string) => {
+      writeFileSync(join(directory, name), name)
+      return createHash('sha256').update(name).digest('hex')
+    }
+    try {
+      const tarball = digest('looptroop-1.2.3.tgz')
+      const bundle = digest('looptroop-1.2.3-bundle.tar.gz')
+      const status = (PACK_SHA256: string, PACK_BUNDLE_SHA256: string) => spawnSync('bash', ['-c', run], {
+        cwd: directory,
+        env: { ...process.env, VERSION: '1.2.3', PACK_SHA256, PACK_BUNDLE_SHA256 },
+      }).status
+      expect(status(tarball, bundle)).toBe(0)
+      expect(status(bundle, bundle)).not.toBe(0)
+      expect(status(tarball, tarball)).not.toBe(0)
+      expect(status('', '')).not.toBe(0)
+      expect(status(tarball, '')).not.toBe(0)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 })

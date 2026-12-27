@@ -10,7 +10,6 @@ import { attachProject } from '../../storage/projects'
 import { createTicket, getTicketByRef, patchTicket } from '../../storage/tickets'
 import { ensureActivePhaseAttempt } from '../../storage/ticketPhaseAttempts'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { abortTicketSessions } from '../../opencode/sessionManager'
 import { cancelTicket } from '../../workflow/runner'
 
@@ -23,6 +22,7 @@ vi.mock('../../opencode/contextBuilder', async () => (await import('../../test/r
 vi.mock('../../machines/persistence', async () => (await import('../../test/routeMocks')).machinesPersistenceMock())
 
 import { ticketRouter } from '../tickets'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-ticket-route-delete-',
@@ -44,35 +44,22 @@ describe('ticketRouter DELETE /tickets/:id', () => {
   })
 
   it('deletes a terminal ticket after removing its worktree without recreating the reserved path', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop',
-      shortname: 'LOOP',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Delete route',
-      description: 'Regression coverage for lifecycle cleanup.',
-    })
-
-    const init = await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { repoDir, ticket, paths: ticketPaths } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Delete route', description: 'Regression coverage for lifecycle cleanup.',
     })
 
     patchTicket(ticket.id, {
       status: 'COMPLETED',
-      branchName: init.branchName,
+      branchName: ticket.externalId,
     })
 
     const app = new Hono()
     app.route('/api', ticketRouter)
 
-    const worktreePath = init.worktreePath
-    const executionLogPath = `${init.ticketDir}/runtime/execution-log.jsonl`
-    const debugLogPath = `${init.ticketDir}/runtime/execution-log.debug.jsonl`
-    const aiLogPath = `${init.ticketDir}/runtime/execution-log.ai.jsonl`
+    const worktreePath = ticketPaths.worktreePath
+    const executionLogPath = `${ticketPaths.ticketDir}/runtime/execution-log.jsonl`
+    const debugLogPath = `${ticketPaths.ticketDir}/runtime/execution-log.debug.jsonl`
+    const aiLogPath = `${ticketPaths.ticketDir}/runtime/execution-log.ai.jsonl`
     mkdirSync(dirname(debugLogPath), { recursive: true })
     writeFileSync(debugLogPath, '{"type":"debug"}\n')
     writeFileSync(aiLogPath, '{"audience":"ai"}\n')
@@ -103,19 +90,9 @@ describe('ticketRouter DELETE /tickets/:id', () => {
   })
 
   it('deletes a ticket that has phase attempts without a foreign-key constraint failure', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop FK',
-      shortname: 'FK',
+    const { ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop FK', shortname: 'FK', title: 'FK regression', description: 'Ensure ticket_phase_attempts rows are deleted before the ticket row.',
     })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'FK regression',
-      description: 'Ensure ticket_phase_attempts rows are deleted before the ticket row.',
-    })
-
-    await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
 
     // Create a phase attempt row (the child that previously caused FK constraint failures).
     ensureActivePhaseAttempt(ticket.id, 'WAITING_INTERVIEW_APPROVAL')
@@ -134,22 +111,10 @@ describe('ticketRouter DELETE /tickets/:id', () => {
   })
 
   it('retains a terminal ticket until its remote sessions stop', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop stop check',
-      shortname: 'STOP',
+    const { ticket, paths: ticketPaths } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop stop check', shortname: 'STOP', title: 'Remote stop check', description: 'Do not delete while OpenCode stop is uncertain.',
     })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Remote stop check',
-      description: 'Do not delete while OpenCode stop is uncertain.',
-    })
-    const init = await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
-    })
-    patchTicket(ticket.id, { status: 'CANCELED', branchName: init.branchName })
+    patchTicket(ticket.id, { status: 'CANCELED', branchName: ticket.externalId })
     const app = new Hono()
     app.route('/api', ticketRouter)
     vi.mocked(abortTicketSessions).mockClear()
@@ -158,7 +123,7 @@ describe('ticketRouter DELETE /tickets/:id', () => {
     const first = await app.request(`/api/tickets/${ticket.id}`, { method: 'DELETE' })
     expect(first.status).toBe(409)
     expect(getTicketByRef(ticket.id)).toBeDefined()
-    expect(existsSync(init.worktreePath)).toBe(true)
+    expect(existsSync(ticketPaths.worktreePath)).toBe(true)
 
     const second = await app.request(`/api/tickets/${ticket.id}`, { method: 'DELETE' })
     expect(second.status).toBe(200)

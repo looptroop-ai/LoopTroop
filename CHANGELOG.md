@@ -98,6 +98,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - Pull request CI no longer runs the advisory next-Node lane (it runs weekly and on untested pushes), the Windows gate no longer boots for a plain dependency bump, and Renovate opens at most two pull requests an hour so a batch does not queue behind itself.
 - Standalone binary archives use the compressors' default levels, which cuts their build time by about a minute on Windows for downloads under 2% larger.
 - Fewer CI re-runs: the binary build reads Node's licence from the runtime itself instead of downloading it, a timing-sensitive Git test is given room, `brew update` is retried once, jobs GitHub never gave a machine to are re-run up to three times, and a toolchain bump that leaves the Dockerfile behind fails before the other platforms start.
+- Server tests start far fewer processes and no longer sit out real waits: an initialized test ticket is built once per file and copied (72% fewer Git processes in the affected files), and the installer rollback, interview retry and doctor tests no longer wait on real delays. `LOOPTROOP_INSTALL_DAEMON_WAIT_MS` shortens the installer's daemon wait for tests; the default stays 30 seconds.
 
 ### Changed
 

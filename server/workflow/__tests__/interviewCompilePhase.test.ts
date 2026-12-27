@@ -12,11 +12,9 @@ import { parseUiArtifactCompanionArtifact } from '@shared/artifactCompanions'
 import { parseUiRefinementDiffArtifact } from '@shared/refinementDiffArtifacts'
 import type { DraftPhaseResult, DraftProgressEvent } from '../../council/types'
 import type { refineDraft } from '../../council/refiner'
-import { attachProject } from '../../storage/projects'
-import { createTicket, getLatestPhaseArtifact, getTicketPaths, upsertLatestPhaseArtifact } from '../../storage/tickets'
+import { getLatestPhaseArtifact, getTicketPaths, upsertLatestPhaseArtifact } from '../../storage/tickets'
 import { TEST, makeTicketContextFromTicket as makeTicketContext } from '../../test/factories'
 import { createInitializedTestTicket, createTestRepoManager, resetTestDb } from '../../test/integration'
-import { initializeTicket } from '../../ticket/initialize'
 import { MockOpenCodeAdapter } from '../../opencode/adapter'
 import { getOpenCodeAdapter } from '../../opencode/factory'
 import { interviewQASessions, phaseIntermediate } from '../phases/state'
@@ -399,21 +397,8 @@ describe('interview workflow phases', () => {
   })
 
   it('persists interview ui refinement diffs from parsed inline changes so inspiration tooltips survive slimming', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop',
-      shortname: 'LOOP',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Restore interview inspiration tooltip',
-      description: 'Keep prompt output single-source while saving UI-only inspiration metadata separately.',
-    })
-
-    await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { repoDir, ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Restore interview inspiration tooltip', description: 'Keep prompt output single-source while saving UI-only inspiration metadata separately.',
     })
 
     const winnerDraftContent = [
@@ -565,21 +550,8 @@ describe('interview workflow phases', () => {
   })
 
   it('restores interview inspiration tooltips when the refiner cites a source question as plain text', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop',
-      shortname: 'LOOP',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Hydrate scalar inspiration question text',
-      description: 'Persist tooltip-ready interview inspiration even when the model returns source text without question metadata.',
-    })
-
-    await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { repoDir, ticket } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop', shortname: 'LOOP', title: 'Hydrate scalar inspiration question text', description: 'Persist tooltip-ready interview inspiration even when the model returns source text without question metadata.',
     })
 
     const winnerDraftContent = [

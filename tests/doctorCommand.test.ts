@@ -61,6 +61,10 @@ describe('doctor command', () => {
       ? '@echo off\r\nif "%1"=="--version" echo gh version 2.75.0 (test)\r\nif "%1"=="auth" echo Logged in to github.com account test\r\nexit /b 0\r\n'
       : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "gh version 2.75.0 (test)"; else echo "Logged in to github.com account test"; fi\n')
     if (process.platform !== 'win32') chmodSync(gh, 0o700)
+    // `npm --version` is a whole Node start, a second on Windows, in every case.
+    const npm = join(dir, process.platform === 'win32' ? 'npm.cmd' : 'npm')
+    writeFileSync(npm, process.platform === 'win32' ? '@echo off\r\necho 11.0.0\r\n' : '#!/bin/sh\necho 11.0.0\n')
+    if (process.platform !== 'win32') chmodSync(npm, 0o700)
     vi.stubEnv('PATH', `${dir}${delimiter}${process.env.PATH ?? ''}`)
     vi.stubEnv('LOOPTROOP_TRUSTED_EXECUTABLE_DIRS', dir)
     return dir
@@ -90,13 +94,6 @@ describe('doctor command', () => {
 
   it('reports attached-project ignore state and a database it cannot read', async () => {
     const configDir = useConfigDir()
-    // These repeated checks exercise database state, so npm's host startup cost
-    // must not decide whether the case fits its timeout.
-    const npm = join(configDir, process.platform === 'win32' ? 'npm.cmd' : 'npm')
-    writeFileSync(npm, process.platform === 'win32'
-      ? '@echo off\r\necho 11.0.0\r\nexit /b 0\r\n'
-      : '#!/bin/sh\necho 11.0.0\n')
-    if (process.platform !== 'win32') chmodSync(npm, 0o700)
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 404 }))
     const [{ db, sqlite, APP_DB_PATH, closeDatabase }, { initializeDatabase }, { attachedProjects }, schemaVersion] = await Promise.all([
       import('../server/db/index'),

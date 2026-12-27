@@ -5,10 +5,7 @@ import { Hono } from 'hono'
 import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
-import { attachProject } from '../../storage/projects'
-import { createTicket } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import * as containedPath from '../../lib/containedPath'
 
 vi.mock('../../workflow/runner', async () => (await import('../../test/routeMocks')).workflowRunnerMock())
@@ -20,6 +17,7 @@ vi.mock('../../opencode/contextBuilder', async () => (await import('../../test/r
 vi.mock('../../machines/persistence', async () => (await import('../../test/routeMocks')).machinesPersistenceMock())
 
 import { ticketRouter } from '../tickets'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-ticket-route-size-',
@@ -41,11 +39,10 @@ describe('ticketRouter GET /tickets/:id/size', () => {
   })
 
   it('returns 400 when a ticket artifact root escapes its worktree', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({ folderPath: repoDir, name: 'Size containment', shortname: 'SIZE' })
-    const ticket = createTicket({ projectId: project.id, title: 'Unsafe workspace', description: '' })
-    const init = await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
-    const ticketDir = join(init.worktreePath, '.ticket')
+    const { repoDir, ticket, paths: ticketPaths } = await createInitializedTestTicket(repoManager, {
+      projectName: 'Size containment', shortname: 'SIZE', title: 'Unsafe workspace', description: '',
+    })
+    const ticketDir = join(ticketPaths.worktreePath, '.ticket')
     const outsideTicket = join(repoDir, 'outside-ticket')
     renameSync(ticketDir, outsideTicket)
     symlinkSync(outsideTicket, ticketDir, 'junction')
@@ -59,13 +56,12 @@ describe('ticketRouter GET /tickets/:id/size', () => {
   })
 
   it('skips a nested directory whose real path leaves the project', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({ folderPath: repoDir, name: 'Size containment', shortname: 'SIZE' })
-    const ticket = createTicket({ projectId: project.id, title: 'Swapped directory', description: '' })
-    const init = await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
-    mkdirSync(join(init.worktreePath, 'swapped'), { recursive: true })
-    writeFileSync(join(init.worktreePath, 'swapped', 'outside.bin'), 'x'.repeat(4096))
-    writeFileSync(join(init.worktreePath, 'kept.txt'), 'kept')
+    const { ticket, paths: ticketPaths } = await createInitializedTestTicket(repoManager, {
+      projectName: 'Size containment', shortname: 'SIZE', title: 'Swapped directory', description: '',
+    })
+    mkdirSync(join(ticketPaths.worktreePath, 'swapped'), { recursive: true })
+    writeFileSync(join(ticketPaths.worktreePath, 'swapped', 'outside.bin'), 'x'.repeat(4096))
+    writeFileSync(join(ticketPaths.worktreePath, 'kept.txt'), 'kept')
     // Stands in for a directory replaced by a link between the lstat and the read,
     // which a test cannot time: its real path is reported outside the project.
     const realEscapesRoot = containedPath.escapesRoot
@@ -89,29 +85,16 @@ describe('ticketRouter GET /tickets/:id/size', () => {
   })
 
   it('calculates the size of a ticket worktree path recursively', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({
-      folderPath: repoDir,
-      name: 'LoopTroop Size',
-      shortname: 'SIZE',
-    })
-    const ticket = createTicket({
-      projectId: project.id,
-      title: 'Size route test',
-      description: 'Checks size reporting.',
-    })
-
-    const init = await initializeTicket({
-      projectFolder: repoDir,
-      externalId: ticket.externalId,
+    const { ticket, paths: ticketPaths } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop Size', shortname: 'SIZE', title: 'Size route test', description: 'Checks size reporting.',
     })
 
     const app = new Hono()
     app.route('/api', ticketRouter)
 
-    // Create some files under init.worktreePath to calculate size
-    const file1 = join(init.worktreePath, 'test1.txt')
-    const nestedDir = join(init.worktreePath, 'nested')
+    // Create some files under the worktree to calculate size
+    const file1 = join(ticketPaths.worktreePath, 'test1.txt')
+    const nestedDir = join(ticketPaths.worktreePath, 'nested')
     const file2 = join(nestedDir, 'test2.txt')
 
     mkdirSync(nestedDir, { recursive: true })
@@ -119,7 +102,7 @@ describe('ticketRouter GET /tickets/:id/size', () => {
     writeFileSync(file2, 'world!') // 6 bytes
 
     // Create a mock log file inside .ticket/runtime to check logs breakdown
-    const ticketDir = join(init.worktreePath, '.ticket')
+    const ticketDir = join(ticketPaths.worktreePath, '.ticket')
     const runtimeDir = join(ticketDir, 'runtime')
     mkdirSync(runtimeDir, { recursive: true })
 
@@ -170,16 +153,15 @@ describe('ticketRouter GET /tickets/:id/size', () => {
   })
 
   it('sums wide and deep trees exactly when the scan has to queue work', async () => {
-    const repoDir = repoManager.createRepo()
-    const project = attachProject({ folderPath: repoDir, name: 'LoopTroop Wide Size', shortname: 'WIDE' })
-    const ticket = createTicket({ projectId: project.id, title: 'Wide size route test' })
-    const init = await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
+    const { ticket, paths: ticketPaths } = await createInitializedTestTicket(repoManager, {
+      projectName: 'LoopTroop Wide Size', shortname: 'WIDE', title: 'Wide size route test',
+    })
 
     // More entries than the scan runs at once, so queued reads must still be counted.
-    const wideDir = join(init.worktreePath, 'wide')
+    const wideDir = join(ticketPaths.worktreePath, 'wide')
     mkdirSync(wideDir)
     for (let index = 1; index <= 70; index++) writeFileSync(join(wideDir, `file-${index}.txt`), 'x'.repeat(index))
-    const deepDir = join(init.worktreePath, 'deep', 'a', 'b', 'c')
+    const deepDir = join(ticketPaths.worktreePath, 'deep', 'a', 'b', 'c')
     mkdirSync(deepDir, { recursive: true })
     writeFileSync(join(deepDir, 'leaf.txt'), 'leaf!') // 5 bytes
 

@@ -5,7 +5,6 @@ import { Hono } from 'hono'
 import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
-import { attachProject } from '../../storage/projects'
 import {
   createTicket,
   ensureActivePhaseAttempt,
@@ -18,7 +17,6 @@ import {
   upsertLatestPhaseArtifact,
 } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { ticketRouter } from '../tickets'
 import { contentSha256 } from '../../lib/contentHash'
 import { revertTicketToApprovalStatus, sendTicketEvent } from '../../machines/persistence'
@@ -31,6 +29,7 @@ import * as routeUtils from '../ticketHandlers/routeUtils'
 import * as workflowRunner from '../../workflow/runner'
 import * as executionLog from '../../log/executionLog'
 import * as sessionManager from '../../opencode/sessionManager'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const shellCommand = (script: string) => ({
   mode: 'shell' as const,
@@ -207,26 +206,13 @@ const repoManager = createFixtureRepoManager({
 })
 
 async function setupExecutionSetupPlanTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({
-    folderPath: repoDir,
-    name: 'LoopTroop',
-    shortname: 'LOOP',
-  })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Execution setup plan approval',
-    description: 'Verify the execution setup plan approval routes.',
-  })
-
-  const init = await initializeTicket({
-    projectFolder: repoDir,
-    externalId: ticket.externalId,
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'Execution setup plan approval', description: 'Verify the execution setup plan approval routes.',
   })
 
   patchTicket(ticket.id, {
     status: 'WAITING_EXECUTION_SETUP_APPROVAL',
-    branchName: init.branchName,
+    branchName: ticket.externalId,
   })
   const paths = getTicketPaths(ticket.id)
   if (!paths) throw new Error('Ticket workspace not initialized')

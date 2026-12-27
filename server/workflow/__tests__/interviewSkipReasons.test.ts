@@ -13,10 +13,8 @@ import {
   resolveSkippedQuestionIdsForSkipAll,
   serializeInterviewSessionSnapshot,
 } from '../../phases/interview/sessionState'
-import { attachProject } from '../../storage/projects'
-import { createTicket, getLatestPhaseArtifact, getTicketPaths, upsertLatestPhaseArtifact } from '../../storage/tickets'
+import { getLatestPhaseArtifact, getTicketPaths, upsertLatestPhaseArtifact } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import {
   claimInterviewBatch,
   handleInterviewQABatch,
@@ -26,6 +24,7 @@ import {
 import { listSkipEvents } from '../skipReceipts'
 import { countSkipEvents } from '@shared/skipReceipt'
 import * as atomicWrite from '../../io/atomicWrite'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const { isMockOpenCodeModeMock } = vi.hoisted(() => ({
   isMockOpenCodeModeMock: vi.fn(() => false),
@@ -103,14 +102,9 @@ function buildCoverageBatchSnapshot() {
 }
 
 async function makeStartedTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({ folderPath: repoDir, name: 'LoopTroop', shortname: 'LOOP' })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Interview skip reasons',
-    description: 'Reasons travel with the interview.',
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'Interview skip reasons', description: 'Reasons travel with the interview.',
   })
-  await initializeTicket({ projectFolder: repoDir, externalId: ticket.externalId })
   return ticket
 }
 

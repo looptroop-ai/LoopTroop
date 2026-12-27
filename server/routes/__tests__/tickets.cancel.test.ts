@@ -9,7 +9,6 @@ import { clearProjectDatabaseCache } from '../../db/project'
 import { attachProject } from '../../storage/projects'
 import { createTicket, DISPLAY_ONLY_MOCK_BRANCH_NAME, getTicketByRef, patchTicket } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { getTicketAiLogPath, getTicketDebugLogPath, getTicketExecutionLogPath } from '../../storage/paths'
 import { listSkipEvents } from '../../workflow/skipReceipts'
 import { abortTicketSessions } from '../../opencode/sessionManager'
@@ -24,6 +23,7 @@ vi.mock('../../machines/persistence', async () => (await import('../../test/rout
 
 import { ensureActorForTicket, sendTicketEvent } from '../../machines/persistence'
 import { ticketRouter } from '../tickets'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const repoManager = createFixtureRepoManager({
   templatePrefix: 'looptroop-ticket-route-cancel-',
@@ -32,24 +32,13 @@ const repoManager = createFixtureRepoManager({
   },
 })
 
-async function createCancelableTicket(repoDir: string) {
-  const project = attachProject({
-    folderPath: repoDir,
-    name: 'CancelTest',
-    shortname: 'CNCL',
-  })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'Cancel route test',
-    description: 'Regression coverage for cancel cleanup.',
-  })
-  const init = await initializeTicket({
-    projectFolder: repoDir,
-    externalId: ticket.externalId,
+async function createCancelableTicket() {
+  const { repoDir, project, ticket, paths } = await createInitializedTestTicket(repoManager, {
+    projectName: 'CancelTest', shortname: 'CNCL', title: 'Cancel route test', description: 'Regression coverage for cancel cleanup.',
   })
   patchTicket(ticket.id, {
     status: 'DRAFTING_PRD',
-    branchName: init.branchName,
+    branchName: ticket.externalId,
   })
   // Write a real execution log file so we can assert it exists/is removed.
   const logPath = getTicketExecutionLogPath(repoDir, ticket.externalId)
@@ -59,7 +48,7 @@ async function createCancelableTicket(repoDir: string) {
   writeFileSync(logPath, '{"type":"test"}\n')
   writeFileSync(debugLogPath, '{"type":"debug"}\n')
   writeFileSync(aiLogPath, '{"audience":"ai"}\n')
-  return { project, ticket, init }
+  return { repoDir, project, ticket, paths }
 }
 
 describe('ticketRouter POST /tickets/:id/cancel', () => {
@@ -79,7 +68,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it.each([false, true])('rejects cancellation during cleanup (display mock: %s)', async (mock) => {
-    const { ticket } = await createCancelableTicket(repoManager.createRepo())
+    const { ticket } = await createCancelableTicket()
     patchTicket(ticket.id, { status: 'CLEANING_ENV', ...(mock ? { branchName: DISPLAY_ONLY_MOCK_BRANCH_NAME } : {}) })
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST', body: JSON.stringify({ deleteTicket: true }), headers: { 'Content-Type': 'application/json' },
@@ -92,9 +81,8 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('cancels a ticket without cleanup when no body is sent', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket, init } = await createCancelableTicket(repoDir)
-    const worktreePath = init.worktreePath
+    const { repoDir, ticket, paths } = await createCancelableTicket()
+    const worktreePath = paths.worktreePath
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -118,8 +106,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('does not report cancellation or delete content until the remote stop is confirmed', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket, init } = await createCancelableTicket(repoDir)
+    const { ticket, paths } = await createCancelableTicket()
     vi.mocked(abortTicketSessions)
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true)
@@ -132,7 +119,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
 
     expect(first.status).toBe(409)
     expect(getTicketByRef(ticket.id)?.status).toBe('DRAFTING_PRD')
-    expect(existsSync(init.worktreePath)).toBe(true)
+    expect(existsSync(paths.worktreePath)).toBe(true)
 
     const second = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -142,13 +129,12 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
 
     expect(second.status).toBe(200)
     expect(getTicketByRef(ticket.id)).toBeDefined()
-    expect(existsSync(init.worktreePath)).toBe(false)
+    expect(existsSync(paths.worktreePath)).toBe(false)
     expect(vi.mocked(abortTicketSessions)).toHaveBeenCalledTimes(2)
   })
 
   it('removes only the execution logs when deleteLog=true and deleteContent=false', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket, init } = await createCancelableTicket(repoDir)
+    const { repoDir, ticket, paths } = await createCancelableTicket()
     const logPath = getTicketExecutionLogPath(repoDir, ticket.externalId)
     const debugLogPath = getTicketDebugLogPath(repoDir, ticket.externalId)
     const aiLogPath = getTicketAiLogPath(repoDir, ticket.externalId)
@@ -167,7 +153,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
     // Ticket still exists.
     expect(getTicketByRef(ticket.id)).toBeDefined()
     // Worktree still exists.
-    expect(existsSync(init.worktreePath)).toBe(true)
+    expect(existsSync(paths.worktreePath)).toBe(true)
     // Logs are removed.
     expect(existsSync(logPath)).toBe(false)
     expect(existsSync(debugLogPath)).toBe(false)
@@ -175,8 +161,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('removes the worktree and branch when deleteContent=true', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket, init } = await createCancelableTicket(repoDir)
+    const { repoDir, ticket, paths } = await createCancelableTicket()
     const logPath = getTicketExecutionLogPath(repoDir, ticket.externalId)
     const debugLogPath = getTicketDebugLogPath(repoDir, ticket.externalId)
     const aiLogPath = getTicketAiLogPath(repoDir, ticket.externalId)
@@ -191,7 +176,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
     // Ticket still exists in DB.
     expect(getTicketByRef(ticket.id)).toBeDefined()
     // Worktree is gone.
-    expect(existsSync(init.worktreePath)).toBe(false)
+    expect(existsSync(paths.worktreePath)).toBe(false)
     expect(existsSync(logPath)).toBe(false)
     expect(existsSync(debugLogPath)).toBe(false)
     expect(existsSync(aiLogPath)).toBe(false)
@@ -205,8 +190,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('removes worktree and log when both deleteContent and deleteLog are true', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket, init } = await createCancelableTicket(repoDir)
+    const { repoDir, ticket, paths } = await createCancelableTicket()
     const logPath = getTicketExecutionLogPath(repoDir, ticket.externalId)
     const debugLogPath = getTicketDebugLogPath(repoDir, ticket.externalId)
     const aiLogPath = getTicketAiLogPath(repoDir, ticket.externalId)
@@ -219,15 +203,14 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
 
     expect(response.status).toBe(200)
     expect(getTicketByRef(ticket.id)).toBeDefined()
-    expect(existsSync(init.worktreePath)).toBe(false)
+    expect(existsSync(paths.worktreePath)).toBe(false)
     expect(existsSync(logPath)).toBe(false)
     expect(existsSync(debugLogPath)).toBe(false)
     expect(existsSync(aiLogPath)).toBe(false)
   })
 
   it('completely deletes the ticket and all files when deleteTicket=true', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket, init } = await createCancelableTicket(repoDir)
+    const { repoDir, ticket, paths } = await createCancelableTicket()
     const logPath = getTicketExecutionLogPath(repoDir, ticket.externalId)
     const debugLogPath = getTicketDebugLogPath(repoDir, ticket.externalId)
     const aiLogPath = getTicketAiLogPath(repoDir, ticket.externalId)
@@ -242,7 +225,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
     // The ticket record is completely deleted from DB.
     expect(getTicketByRef(ticket.id)).toBeUndefined()
     // Worktree and logs are gone.
-    expect(existsSync(init.worktreePath)).toBe(false)
+    expect(existsSync(paths.worktreePath)).toBe(false)
     expect(existsSync(logPath)).toBe(false)
     expect(existsSync(debugLogPath)).toBe(false)
     expect(existsSync(aiLogPath)).toBe(false)
@@ -250,8 +233,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
 
 
   it('keeps the cancel reason on the ticket row and in the skip trail', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket } = await createCancelableTicket(repoDir)
+    const { ticket } = await createCancelableTicket()
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -273,8 +255,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('keeps the reason on the ticket row when the artifacts are deleted with it', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket } = await createCancelableTicket(repoDir)
+    const { ticket } = await createCancelableTicket()
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -289,8 +270,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('rejects a malformed cancel payload instead of cancelling with defaults', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket } = await createCancelableTicket(repoDir)
+    const { ticket } = await createCancelableTicket()
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -304,7 +284,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('rejects malformed JSON before attempting cancellation', async () => {
-    const { ticket } = await createCancelableTicket(repoManager.createRepo())
+    const { ticket } = await createCancelableTicket()
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -320,8 +300,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
 
 
   it('keeps receipts when only the logs are deleted', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket } = await createCancelableTicket(repoDir)
+    const { repoDir, ticket } = await createCancelableTicket()
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -338,8 +317,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('leaves no skip trail at all when the ticket itself is deleted', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket } = await createCancelableTicket(repoDir)
+    const { ticket } = await createCancelableTicket()
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -355,8 +333,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('normalizes a whitespace-only cancel reason to null', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket } = await createCancelableTicket(repoDir)
+    const { ticket } = await createCancelableTicket()
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {
       method: 'POST',
@@ -376,8 +353,7 @@ describe('ticketRouter POST /tickets/:id/cancel', () => {
   })
 
   it('returns 409 when trying to cancel a terminal ticket', async () => {
-    const repoDir = repoManager.createRepo()
-    const { ticket } = await createCancelableTicket(repoDir)
+    const { ticket } = await createCancelableTicket()
     patchTicket(ticket.id, { status: 'CANCELED' })
 
     const response = await app.request(`/api/tickets/${ticket.id}/cancel`, {

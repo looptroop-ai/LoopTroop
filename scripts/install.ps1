@@ -121,6 +121,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const REPO = process.env.LOOPTROOP_INSTALL_REPO || 'looptroop-ai/LoopTroop'
 // Overridable so the tests can serve a fixture release index from localhost.
 const API = process.env.LOOPTROOP_INSTALL_API || 'https://api.github.com'
+// Overridable so the rollback tests do not sit out the real wait.
+const DAEMON_START_WAIT_MS = Number(process.env.LOOPTROOP_INSTALL_DAEMON_WAIT_MS) || 30_000
 const MANIFEST_ASSET = 'release-manifest.json'
 const TARBALL_PATTERN = /^looptroop-.+\.tgz$/
 
@@ -2814,7 +2816,7 @@ function startDaemon(binary) {
   // 30s: a daemon that is coming up answers in about two, so this is already
   // an order of magnitude of headroom. Waiting longer would not rescue a build
   // that is going to fail — it would only make every rollback slower to reach.
-  return waitFor(() => daemonAnswering(binary) === true, 30_000)
+  return waitFor(() => daemonAnswering(binary) === true, DAEMON_START_WAIT_MS)
 }
 
 /** Polls until `condition` holds, or gives up. */

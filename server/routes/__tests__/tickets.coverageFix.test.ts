@@ -5,18 +5,16 @@ import { initializeDatabase } from '../../db/init'
 import { sqlite } from '../../db/index'
 import { clearProjectDatabaseCache } from '../../db/project'
 import { safeAtomicWrite } from '../../io/atomicWrite'
-import { attachProject } from '../../storage/projects'
 import {
-  createTicket,
   getTicketPaths,
   patchTicket,
 } from '../../storage/tickets'
 import { createFixtureRepoManager } from '../../test/fixtureRepo'
-import { initializeTicket } from '../../ticket/initialize'
 import { buildInterviewDocumentYaml } from '../../structuredOutput'
 import { buildYamlDocument } from '../../structuredOutput/yamlUtils'
 import { buildInterviewDocument, buildPrdDocument } from '../../test/factories'
 import { contentSha256 } from '../../lib/contentHash'
+import { createInitializedTestTicket } from '../../test/integration'
 
 const { performCoverageExtraFixMock } = vi.hoisted(() => ({
   performCoverageExtraFixMock: vi.fn(),
@@ -64,26 +62,13 @@ const repoManager = createFixtureRepoManager({
 })
 
 async function setupPrdApprovalTicket() {
-  const repoDir = repoManager.createRepo()
-  const project = attachProject({
-    folderPath: repoDir,
-    name: 'LoopTroop',
-    shortname: 'LOOP',
-  })
-  const ticket = createTicket({
-    projectId: project.id,
-    title: 'PRD approval',
-    description: 'Verify coverage fix routes.',
-  })
-
-  const init = await initializeTicket({
-    projectFolder: repoDir,
-    externalId: ticket.externalId,
+  const { ticket } = await createInitializedTestTicket(repoManager, {
+    projectName: 'LoopTroop', shortname: 'LOOP', title: 'PRD approval', description: 'Verify coverage fix routes.',
   })
 
   patchTicket(ticket.id, {
     status: 'WAITING_PRD_APPROVAL',
-    branchName: init.branchName,
+    branchName: ticket.externalId,
     lockedMainImplementer: 'openai/gpt-5-codex',
   })
 

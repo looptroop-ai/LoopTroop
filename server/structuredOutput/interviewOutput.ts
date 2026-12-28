@@ -1230,9 +1230,9 @@ function normalizeInterviewCompletePayload(value: unknown, shouldAllowQuestionsO
   }
 }
 
-function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings: string[], maxBatchSize: number) {
+function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings: string[], maxBatchSize: number, allowEmpty: boolean) {
   const rejectionReasons: string[] = []
-  const repaired = repairInterviewBatchFieldTags(candidate, rejectionReasons)
+  const repaired = repairInterviewBatchFieldTags(candidate, rejectionReasons, allowEmpty)
   if (!repaired) {
     if (INTERVIEW_BATCH_FIELD_TAG_LINE.test(candidate) && rejectionReasons.length > 0) {
       throw new Error(`Interview batch field tags could not be repaired safely: ${rejectionReasons[0]} Return batch_number, progress, is_final_free_form, ai_commentary and questions as plain YAML fields; preserve all emitted values.`)
@@ -1246,7 +1246,7 @@ function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings:
     const normalized = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(repaired.content, {
       nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
       repairWarnings,
-    }), maxBatchSize)
+    }), maxBatchSize, allowEmpty)
     if (aliasConflicts.length > 0) {
       throw new Error(`Interview batch field-tag recovery has conflicting aliases: ${aliasConflicts.join(' ')}`)
     }
@@ -1435,7 +1435,7 @@ export function normalizeInterviewTurnOutput(
   for (const candidate of batchCandidates) {
     const candidateWarnings: string[] = []
     try {
-      const normalizedBatch = parseRepairedInterviewBatchCandidate(candidate, candidateWarnings, maxBatchSize)
+      const normalizedBatch = parseRepairedInterviewBatchCandidate(candidate, candidateWarnings, maxBatchSize, allowEmptyBatch)
       if (normalizedBatch) return buildTaggedBatchResult(candidate, normalizedBatch, candidateWarnings)
     } catch (error) {
       lastError = getErrorMessage(error)

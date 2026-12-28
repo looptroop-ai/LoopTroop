@@ -89,6 +89,26 @@ describe('interview output normalization edge cases', () => {
     expect(normalizeInterviewTurnOutput(tagged('INTERVIEW_BATCH', { batch_number: 1, progress: { current: 1, total: 1 } }), 5, true).ok).toBe(false)
   })
 
+  it('accepts an empty list written with field tags only for a caller that allows it', () => {
+    const empty = [
+      '<INTERVIEW_BATCH>',
+      '<batch_number>1</batch_number>',
+      '<progress>',
+      '  <current>1</current>',
+      '  <total>1</total>',
+      '</progress>',
+      '<is_final_free_form>false</is_final_free_form>',
+      '<ai_commentary>Nothing is open.</ai_commentary>',
+      'questions: []',
+      '</INTERVIEW_BATCH>',
+    ].join('\n')
+
+    expect(normalizeInterviewTurnOutput(empty).ok).toBe(false)
+    const allowed = normalizeInterviewTurnOutput(empty, 5, true)
+    expect(allowed.ok && allowed.value.kind === 'batch' ? allowed.value.batch.questions : null).toEqual([])
+    expect(allowed.ok && allowed.repairWarnings.some(warning => warning.includes('field tag'))).toBe(true)
+  })
+
   it('rejects complete interview envelopes without answers and final schema fields', () => {
     const noAnswers = normalizeInterviewTurnOutput(tagged('INTERVIEW_COMPLETE', { status: 'complete' }))
     const noFinalSchema = normalizeInterviewTurnOutput(tagged('INTERVIEW_COMPLETE', { answers: [{ id: 'Q01', answer: 'Ship it' }] }))

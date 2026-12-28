@@ -110,6 +110,20 @@ describe('CouncilView', () => {
     expect(screen.queryByText('Loading phase data…')).not.toBeInTheDocument()
   })
 
+  it.each([
+    { phase: 'COMPILING_INTERVIEW', title: 'Fast Track: Interview', summary: 'The main implementer is writing your questions.' },
+    { phase: 'DRAFTING_BEADS', title: 'Fast Track: Beads', summary: 'The main implementer is writing the bead plan.' },
+  ])('shows only the main implementer in $phase for a Fast Track ticket', ({ phase, title, summary }) => {
+    const ticket = makeTicket({ status: phase, effectiveFastTrackEnabled: true, lockedCouncilMembers: ['openai/gpt-5.4'] })
+
+    render(<CouncilView phase={phase} ticket={ticket} />)
+
+    expect(screen.getByText(title)).toBeInTheDocument()
+    expect(screen.getByText(summary)).toBeInTheDocument()
+    expect(screen.queryByText(/AI Council|council/i)).not.toBeInTheDocument()
+    expect(screen.getByTestId('phase-artifacts-panel')).toHaveTextContent(`${phase}:${TEST.ticketId}:1:openai/gpt-5.4`)
+  })
+
   it('waits for attempt history before presenting live artifacts or member controls', () => {
     mockUseTicketPhaseAttempts.mockReturnValue({ data: undefined, isPending: true })
 

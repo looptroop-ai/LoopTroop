@@ -1229,6 +1229,31 @@ describe('Approval surfaces on a failed request', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(refetchArtifacts).toHaveBeenCalledTimes(1)
   })
+  it('does not wait for coverage on a Fast Track plan, which never runs it', async () => {
+    mockUseTicketArtifacts.mockReturnValue({
+      artifacts: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error('Failed to load ticket artifacts (HTTP 503: busy)'),
+      refetch: vi.fn(),
+    })
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input)
+      if (url.endsWith('/attempts')) return createJsonResponse([])
+      if (url === `/api/tickets/${encodeURIComponent(TEST.ticketId)}/beads/raw`) {
+        return createBeadsRawResponse(
+          [{ id: 'b1', title: 'One', status: 'pending', testCommands: [{ mode: 'process', program: 'npm', args: ['test'], cwd: '.', env: {} }] }],
+          { contentSha256: 'abc' },
+        )
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+
+    renderApprovalView(makeTicket({ status: 'WAITING_BEADS_APPROVAL', effectiveFastTrackEnabled: true }), 'beads')
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Approve/ })).toBeEnabled())
+    expect(screen.queryByText(/coverage/i)).not.toBeInTheDocument()
+  })
   /**
    * A tracker with a line nobody could read.
    *

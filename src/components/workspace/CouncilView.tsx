@@ -130,9 +130,17 @@ function getCouncilDomain(phase: string): string {
   return ''
 }
 
+/** Fast Track has no council, so these steps say what the main implementer does alone. */
+const FAST_TRACK_SUMMARIES: Record<string, string> = {
+  SCANNING_RELEVANT_FILES: 'AI is reading relevant source files to build context for planning.',
+  COMPILING_INTERVIEW: 'The main implementer is writing your questions.',
+  DRAFTING_BEADS: 'The main implementer is writing the bead plan.',
+}
+
 export function CouncilView({ phase, ticket }: CouncilViewProps) {
   const step = getCouncilStepLabel(phase)
   const domain = getCouncilDomain(phase)
+  const fastTrackSummary = ticket.effectiveFastTrackEnabled ? FAST_TRACK_SUMMARIES[phase] : undefined
   const isDrafting = step === 'Drafting'
   const isVoting = step === 'Voting'
   const isVerifying = step === 'Verifying Coverage'
@@ -200,25 +208,29 @@ export function CouncilView({ phase, ticket }: CouncilViewProps) {
           <CardHeader className="px-3 py-1.5">
             <CardTitle className="text-[13px] flex items-center gap-1.5">
               {archivedAttemptNumber == null ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              AI Council: {domain} {step}
+              {fastTrackSummary ? `Fast Track: ${domain}` : `AI Council: ${domain} ${step}`}
             </CardTitle>
           </CardHeader>
           <CardContent className="px-3 pb-1.5 pt-0">
             <p className="text-[11px] leading-[15px] text-muted-foreground">
-              {phase === 'SCANNING_RELEVANT_FILES' && 'AI is reading relevant source files to build richer context for council deliberation.'}
-              {isDrafting && phase !== 'SCANNING_RELEVANT_FILES' && `Each council model is independently generating a ${domain.toLowerCase()} draft.`}
-              {isVoting && `Council members are scoring all ${domain.toLowerCase()} drafts.`}
-              {step === 'Refining' && `Winning model incorporates best ideas from other drafts.`}
-              {isVerifying && `Winning model verifies ${domain.toLowerCase()} covers all requirements.`}
-              {isExpanding && 'Winning model expands the validated implementation plan into execution-ready bead records.'}
-              {voteSummary && (
-                <span className="font-semibold">
-                  {' · '}
-                  {voteSummary.completedCount}/{voteSummary.total} complete ·{' '}
-                  <span className={voteSummary.leaderLabel === 'Winner' ? 'text-primary font-bold' : undefined}>
-                    {voteSummary.leaderLabel}: {getModelDisplayName(voteSummary.leaderModelId)} · {voteSummary.leaderTotal} pts
-                  </span>
-                </span>
+              {fastTrackSummary ?? (
+                <>
+                  {phase === 'SCANNING_RELEVANT_FILES' && 'AI is reading relevant source files to build richer context for council deliberation.'}
+                  {isDrafting && phase !== 'SCANNING_RELEVANT_FILES' && `Each council model is independently generating a ${domain.toLowerCase()} draft.`}
+                  {isVoting && `Council members are scoring all ${domain.toLowerCase()} drafts.`}
+                  {step === 'Refining' && `Winning model incorporates best ideas from other drafts.`}
+                  {isVerifying && `Winning model verifies ${domain.toLowerCase()} covers all requirements.`}
+                  {isExpanding && 'Winning model expands the validated implementation plan into execution-ready bead records.'}
+                  {voteSummary && (
+                    <span className="font-semibold">
+                      {' · '}
+                      {voteSummary.completedCount}/{voteSummary.total} complete ·{' '}
+                      <span className={voteSummary.leaderLabel === 'Winner' ? 'text-primary font-bold' : undefined}>
+                        {voteSummary.leaderLabel}: {getModelDisplayName(voteSummary.leaderModelId)} · {voteSummary.leaderTotal} pts
+                      </span>
+                    </span>
+                  )}
+                </>
               )}
             </p>
           </CardContent>

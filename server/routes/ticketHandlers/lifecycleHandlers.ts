@@ -297,6 +297,10 @@ export async function handleStartTicket(c: Context) {
     currentContext.localProject.fastTrackOverride,
     currentProfile?.fastTrackEnabled,
   )
+  // Fast Track has no council, so only the model that runs is locked and listed.
+  const lockedCouncilMembers = fastTrackResolution.enabled
+    ? [modelSelection.mainImplementer]
+    : modelSelection.councilMembers
   // Fast Track asks at most a handful of questions, once, with no coverage follow-ups.
   const lockedInterviewQuestions = fastTrackResolution.enabled
     ? FAST_TRACK_MAX_INTERVIEW_QUESTIONS
@@ -382,7 +386,7 @@ export async function handleStartTicket(c: Context) {
       startedAt,
       lockedMainImplementer: modelSelection.mainImplementer,
       lockedMainImplementerVariant: lockedMainImplementerVariant,
-      lockedCouncilMembers: modelSelection.councilMembers,
+      lockedCouncilMembers,
       lockedCouncilMemberVariants: lockedCouncilMemberVariants,
       lockedInterviewQuestions,
       lockedCoverageFollowUpBudgetPercent,
@@ -451,7 +455,7 @@ export async function handleStartTicket(c: Context) {
       type: 'START',
       lockedMainImplementer: modelSelection.mainImplementer,
       lockedMainImplementerVariant: lockedMainImplementerVariant,
-      lockedCouncilMembers: modelSelection.councilMembers,
+      lockedCouncilMembers,
       lockedCouncilMemberVariants: lockedCouncilMemberVariants,
       lockedInterviewQuestions,
       lockedCoverageFollowUpBudgetPercent,

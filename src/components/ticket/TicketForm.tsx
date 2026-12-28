@@ -72,6 +72,8 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
   const [aiQuestionsOverride, setAiQuestionsOverride] = useState<AiQuestionsOverride>(null)
   const [aiQuestionWindowOverride, setAiQuestionWindowOverride] = useState<AiQuestionWindowOverride>(null)
   const [unattendedOverride, setUnattendedOverride] = useState<boolean | null>(null)
+  const [fastTrackOverride, setFastTrackOverride] = useState<boolean | null>(null)
+  const [fastTrackInterviewOverride, setFastTrackInterviewOverride] = useState<boolean | null>(null)
   const [hasAiQuestionWaitError, setHasAiQuestionWaitError] = useState(false)
   const [createdTicket, setCreatedTicket] = useState<Ticket | null>(null)
   const [isCreatingAndStarting, setIsCreatingAndStarting] = useState(false)
@@ -95,6 +97,8 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
     aiQuestionsOverride,
     aiQuestionWindowOverride,
     unattendedOverride,
+    fastTrackOverride,
+    fastTrackInterviewOverride,
   })
   if (ticketBaselineRef.current === null) ticketBaselineRef.current = draftSnapshot
   const draftSnapshotRef = useRef(draftSnapshot)
@@ -129,6 +133,8 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
     aiQuestionsOverride,
     aiQuestionWindowOverride,
     unattendedOverride,
+    fastTrackOverride,
+    fastTrackInterviewOverride,
   })
 
   const recordSubmittedSnapshot = (submittedSnapshot: string) => {
@@ -151,7 +157,7 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
       title,
       description,
       priority,
-      ...(ticket.status === 'DRAFT' ? { manualQaOverride, aiQuestionsOverride, aiQuestionWindowOverride, unattendedOverride } : {}),
+      ...(ticket.status === 'DRAFT' ? { manualQaOverride, aiQuestionsOverride, aiQuestionWindowOverride, unattendedOverride, fastTrackOverride, fastTrackInterviewOverride } : {}),
     }
     updateTicket(updateInput, {
       onSuccess: (updated: Ticket) => {
@@ -244,6 +250,10 @@ export const TicketForm = ({ onClose, onDirtyChange, onEditingChange }: TicketFo
             onAiQuestionWindowChange={setAiQuestionWindowOverride}
             unattendedOverride={unattendedOverride}
             onUnattendedChange={setUnattendedOverride}
+            fastTrackOverride={fastTrackOverride}
+            onFastTrackChange={setFastTrackOverride}
+            fastTrackInterviewOverride={fastTrackInterviewOverride}
+            onFastTrackInterviewChange={setFastTrackInterviewOverride}
             hasWaitError={hasAiQuestionWaitError}
             onValidationChange={setHasAiQuestionWaitError}
           />

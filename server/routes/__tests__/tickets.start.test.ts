@@ -686,6 +686,9 @@ describe('ticketRouter POST /tickets/:id/start', () => {
       lockedFastTrackInterviewEnabled: interview,
       lockedManualQaEnabled: !fastTrack,
       lockedInterviewQuestions: fastTrack ? 5 : 30,
+      lockedCouncilMembers: fastTrack
+        ? ['openai/codex-mini-latest']
+        : ['openai/codex-mini-latest', 'openai/gpt-5.3-codex', 'anthropic/claude-sonnet-4'],
     })
     expect(vi.mocked(sendTicketEvent).mock.lastCall?.[1]).toMatchObject({
       type: 'START', lockedFastTrackEnabled: fastTrack, lockedFastTrackInterviewEnabled: interview,

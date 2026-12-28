@@ -34,6 +34,8 @@ interface Profile {
   manualQaEnabled: boolean
   aiQuestionsEnabled: boolean
   unattendedEnabled: boolean
+  fastTrackEnabled: boolean
+  fastTrackInterviewEnabled: boolean
   /** Milliseconds a mid-run question waits for an answer. */
   aiQuestionWindow: number
   gitHookPolicy: GitHookPolicy
@@ -70,6 +72,8 @@ interface CreateProfileInput {
   manualQaEnabled?: boolean
   aiQuestionsEnabled?: boolean
   unattendedEnabled?: boolean
+  fastTrackEnabled?: boolean
+  fastTrackInterviewEnabled?: boolean
   aiQuestionWindow?: number
   gitHookPolicy?: GitHookPolicy
   ignoreMode?: IgnoreMode

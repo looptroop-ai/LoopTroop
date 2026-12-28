@@ -23,6 +23,11 @@ describe.concurrent('status text lookups', () => {
   it('falls back to a readable label for an unrecognised status', () => {
     expect(getStatusUserLabel('SOME_FUTURE_STATUS')).toBe('SOME FUTURE STATUS')
   })
+
+  it('names Fast Track plan drafting without the council', () => {
+    expect(getStatusUserLabel('DRAFTING_BEADS', { fastTrack: true })).toBe('Drafting Blueprint')
+    expect(getStatusUserLabel('DRAFTING_BEADS', { fastTrack: false })).toBe('Council Drafting Blueprint')
+  })
 })
 
 describe.concurrent('getCascadeEditWarningMessage', () => {

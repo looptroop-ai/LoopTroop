@@ -22,6 +22,8 @@ export const initialProjectAiSettings = (project?: Project) => ({
   aiQuestionsOverride: project?.aiQuestionsOverride ?? null,
   aiQuestionWindowOverride: project?.aiQuestionWindowOverride ?? null,
   unattendedOverride: project?.unattendedOverride ?? null,
+  fastTrackOverride: project?.fastTrackOverride ?? null,
+  fastTrackInterviewOverride: project?.fastTrackInterviewOverride ?? null,
 })
 
 export const resolveProjectManualQa = (value: ManualQaOverride | undefined, inherited: boolean | undefined) => (

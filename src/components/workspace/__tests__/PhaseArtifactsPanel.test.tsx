@@ -2697,6 +2697,12 @@ describe('PhaseArtifactsPanel', () => {
     expect(screen.getByText('Validate refinement attribution safely')).toBeInTheDocument()
   })
 
+  it('offers no plan card at approval when no plan document was saved, as in Fast Track', () => {
+    renderWithProviders(<TestPhaseArtifactsPanel phase="WAITING_BEADS_APPROVAL" isCompleted={false} preloadedArtifacts={[]} />)
+
+    expect(screen.queryByRole('button', { name: /Implementation Plan|Refined Beads/i })).not.toBeInTheDocument()
+  })
+
   it.each([
     { phase: 'VERIFYING_BEADS_COVERAGE' as const },
     { phase: 'WAITING_BEADS_APPROVAL' as const },

@@ -42,6 +42,15 @@ describe('BeadsApprovalEditor accessibility', () => {
     expect(screen.getByRole('note', { name: 'External files: linked/config.json' })).toBeInTheDocument()
   })
 
+  it('leaves PRD References out when the ticket has no PRD, unless a bead names one', () => {
+    const view = render(<BeadsApprovalEditor beads={[bead]} onChange={() => {}} hasPrd={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /Accessible bead/ }))
+    expect(screen.queryByRole('group', { name: 'PRD References' })).not.toBeInTheDocument()
+
+    view.rerender(<BeadsApprovalEditor beads={[{ ...bead, prdRefs: ['EPIC-1'] }]} onChange={() => {}} hasPrd={false} />)
+    expect(screen.getByRole('group', { name: 'PRD References' })).toBeInTheDocument()
+  })
+
   it('exposes disclosure state and labels every structured field', () => {
     render(<ControlledEditor />)
 

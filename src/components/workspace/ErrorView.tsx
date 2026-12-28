@@ -978,12 +978,15 @@ export function ErrorView({
     primaryErrorMessage,
     diagnostics,
   );
-  const statusLabelOptions = isLiveCodingError
-    ? {
-        currentBead: ticket.runtime.currentBead ?? ticket.currentBead,
-        totalBeads: ticket.runtime.totalBeads ?? ticket.totalBeads,
-      }
-    : {};
+  const statusLabelOptions = {
+    fastTrack: ticket.effectiveFastTrackEnabled,
+    ...(isLiveCodingError
+      ? {
+          currentBead: ticket.runtime.currentBead ?? ticket.currentBead,
+          totalBeads: ticket.runtime.totalBeads ?? ticket.totalBeads,
+        }
+      : {}),
+  };
   const normalizedPrimaryError = normalizeErrorText(primaryErrorMessage);
   const normalizedDiagnosticSummary = normalizeErrorText(diagnosticSummary);
   const hasDiagnosticSummary =

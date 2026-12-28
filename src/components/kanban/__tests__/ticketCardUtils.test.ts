@@ -16,6 +16,20 @@ describe('getWorkflowRingProgress', () => {
     })
   })
 
+  it('counts only the statuses a Fast Track ticket visits', () => {
+    const fastTrack = { effectiveFastTrackEnabled: true, effectiveFastTrackInterviewEnabled: true }
+    const noInterview = { effectiveFastTrackEnabled: true, effectiveFastTrackInterviewEnabled: false }
+    const standard = getStatusProgress('CODING')!
+
+    // Fewer statuses stand before and after CODING, and the interview drops two more.
+    expect(getStatusProgress('CODING', fastTrack)).not.toBe(standard)
+    expect(getStatusProgress('CODING', noInterview)).not.toBe(getStatusProgress('CODING', fastTrack))
+    expect(getStatusProgress('CODING', { effectiveFastTrackEnabled: false })).toBe(standard)
+    expect(getWorkflowRingProgress('CODING', fastTrack)?.percent).toBe(getStatusProgress('CODING', fastTrack))
+    // The current status always counts, even one Fast Track normally skips.
+    expect(getStatusProgress('DRAFTING_PRD', fastTrack)).toBeGreaterThan(0)
+  })
+
   it('returns null when the status has no meaningful workflow progress', () => {
     expect(getWorkflowRingProgress('DRAFT')).toBeNull()
     expect(getWorkflowRingProgress('NOT_A_STATUS')).toBeNull()

@@ -38,6 +38,7 @@ const mockProfileState = vi.hoisted(() => ({
     aiQuestionsEnabled?: boolean
     aiQuestionWindow?: number
     unattendedEnabled?: boolean
+    fastTrackEnabled?: boolean
   } | undefined,
   isLoading: false,
 }))
@@ -236,6 +237,8 @@ describe('ProjectForm', () => {
   it.each([
     { label: 'AI questions', path: '/configuration#ai-questions' },
     { label: 'AI question wait', path: '/configuration#ai-question-wait' },
+    { label: 'Fast Track', path: '/configuration#fast-track' },
+    { label: 'Fast Track interview', path: '/configuration#fast-track-interview' },
   ])('keeps the project $label help beside its label in Advanced', ({ label, path }) => {
     render(<ProjectForm onClose={vi.fn()} project={makeCreatedProject()} />, { wrapper: Wrapper })
     fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
@@ -243,6 +246,26 @@ describe('ProjectForm', () => {
 
     expect(help).toHaveAttribute('href', `${__LOOPTROOP_DOCS_ORIGIN__}${path}`)
     expect(requireElement(help.parentElement, `${label} help row`)).toContainElement(screen.getByText(label))
+  })
+
+  it('saves Fast Track for a project and shows Manual QA Off without changing the saved choice', () => {
+    render(<ProjectForm onClose={vi.fn()} project={makeCreatedProject({ manualQaOverride: true })} />, { wrapper: Wrapper })
+    fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+    const group = (name: string) => within(screen.getByRole('radiogroup', { name }))
+    for (const radio of group('Fast Track interview setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+
+    fireEvent.click(group('Fast Track setting').getByRole('radio', { name: 'On' }))
+
+    for (const radio of group('Manual QA setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+    expect(group('Manual QA setting').getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
+    for (const radio of group('AI questions setting').getAllByRole('radio')) expect(radio).toBeEnabled()
+    fireEvent.click(group('Fast Track interview setting').getByRole('radio', { name: 'Off' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    expect(mockProjectMutations.update.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ fastTrackOverride: true, fastTrackInterviewOverride: false, manualQaOverride: true }),
+      expect.any(Object),
+    )
   })
 
   it('saves unattended mode for a project, which can also inherit it', () => {
@@ -259,12 +282,18 @@ describe('ProjectForm', () => {
     const unattended = screen.getByRole('radiogroup', { name: 'Unattended mode setting' })
     expect(within(unattended).getByRole('radio', { name: 'Inherit' })).toHaveAttribute('aria-checked', 'true')
     expect(unattended.parentElement).toHaveTextContent('Inherits On from Configuration.')
-    expect(unattended.parentElement).toHaveTextContent('While this is On, Manual QA and AI questions are Off.')
-    // A ticket may still turn unattended off, so the project keeps both settings editable.
-    for (const radio of within(screen.getByRole('radiogroup', { name: 'AI questions setting' })).getAllByRole('radio')) expect(radio).toBeEnabled()
+    expect(unattended.parentElement).toHaveTextContent('While this is On, Manual QA, AI questions and the Fast Track interview are Off.')
+    const group = (name: string) => within(screen.getByRole('radiogroup', { name }))
+    for (const name of ['Manual QA setting', 'AI questions setting', 'Fast Track interview setting']) {
+      for (const radio of group(name).getAllByRole('radio')) expect(radio).toBeDisabled()
+    }
+    expect(group('Manual QA setting').getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
+    expect(group('AI questions setting').getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true')
 
     fireEvent.click(within(unattended).getByRole('radio', { name: 'Off' }))
     expect(unattended.parentElement).not.toHaveTextContent('While this is On')
+    for (const radio of group('AI questions setting').getAllByRole('radio')) expect(radio).toBeEnabled()
+    expect(group('AI questions setting').getByRole('radio', { name: 'Inherit' })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
 
     expect(mockProjectMutations.update.mutate).toHaveBeenCalledWith(
@@ -938,6 +967,8 @@ describe('ProjectForm', () => {
           activeTicketCount: 2,
           aiQuestionsOverride: true,
           aiQuestionWindowOverride: 5 * 60_000,
+          fastTrackOverride: false,
+          fastTrackInterviewOverride: false,
           gitHookPolicy: 'use_native_hooks',
           manualQaOverride: true,
           ignoreMode: 'skip',
@@ -973,6 +1004,8 @@ describe('ProjectForm', () => {
         manualQaOverride: true,
         aiQuestionsOverride: true,
         aiQuestionWindowOverride: 5 * 60_000,
+        fastTrackOverride: false,
+        fastTrackInterviewOverride: false,
         ignoreMode: 'skip',
       }),
       expect.any(Object),

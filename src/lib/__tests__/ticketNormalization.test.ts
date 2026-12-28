@@ -290,6 +290,22 @@ describe('normalizeTicketPatch', () => {
     expect(normalizeTicketPatch({ id: '1:NORM-1', ...inherited })).toMatchObject(inherited)
   })
 
+  it('carries the Fast Track fields', () => {
+    const fields = {
+      fastTrackOverride: true,
+      fastTrackInterviewOverride: false,
+      effectiveFastTrackEnabled: true,
+      effectiveFastTrackSource: 'project',
+      effectiveFastTrackInterviewEnabled: false,
+      effectiveFastTrackInterviewSource: 'profile',
+    }
+
+    expect(normalizeTicketPatch({ id: '1:NORM-1', ...fields })).toMatchObject(fields)
+    expect(normalizeTicketPatch({ id: '1:NORM-1', effectiveFastTrackSource: 'nobody' })).not.toHaveProperty('effectiveFastTrackSource')
+    const inherited = { fastTrackOverride: null, fastTrackInterviewOverride: null }
+    expect(normalizeTicketPatch({ id: '1:NORM-1', ...inherited })).toMatchObject(inherited)
+  })
+
   it('normalises the fields it does carry', () => {
     const patch = normalizeTicketPatch({
       id: '1:NORM-1',

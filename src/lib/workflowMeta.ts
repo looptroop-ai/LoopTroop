@@ -21,6 +21,8 @@ export interface StatusLabelOptions {
   questionIndex?: number | null
   questionTotal?: number | null
   errorMessage?: string | null
+  /** A Fast Track ticket has no council, so one label says so differently. */
+  fastTrack?: boolean | null
 }
 
 /**
@@ -140,6 +142,8 @@ export function getStatusUserLabel(status: string, options: StatusLabelOptions =
   if (status === 'BLOCKED_ERROR') {
     return formatBlockedErrorLabel(options.errorMessage)
   }
+
+  if (status === 'DRAFTING_BEADS' && options.fastTrack) return 'Drafting Blueprint'
 
   return (isWorkflowPhaseId(status) ? BASE_STATUS_LABELS[status] : undefined)
     ?? status.replace(/_/g, ' ')

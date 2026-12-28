@@ -25,4 +25,4 @@ export const UNATTENDED_OPTIONS: readonly TriStateOption[] = [ON, OFF]
 export const UNATTENDED_INHERITABLE_OPTIONS: readonly TriStateOption[] = [INHERIT, ON, OFF]
 
 export const UNATTENDED_DESCRIPTION = 'Run from start to finish without asking you anything.'
-export const UNATTENDED_ON_NOTE = 'While this is On, Manual QA and AI questions are Off.'
+export const UNATTENDED_ON_NOTE = 'While this is On, Manual QA, AI questions and the Fast Track interview are Off.'

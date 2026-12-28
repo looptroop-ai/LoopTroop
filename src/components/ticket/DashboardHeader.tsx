@@ -26,7 +26,7 @@ import { TicketDescriptionViewer } from './TicketDescriptionViewer'
 import { TicketExternalId } from './TicketExternalId'
 import { CancelTicketDialog } from './CancelTicketDialog'
 import { describeSettingSource } from '@/lib/aiQuestionSetting'
-import { formatAiQuestionWindow } from '@shared/aiQuestions'
+import { formatAiQuestionWindow, type SettingSource } from '@shared/aiQuestions'
 import { apiTicketPath } from '@/lib/apiPaths'
 
 interface DashboardHeaderProps {
@@ -51,6 +51,19 @@ function ProjectIcon({
 function getPriorityLabel(priority: number): string {
   const labels: Record<number, string> = { 1: 'Very High', 2: 'High', 3: 'Normal', 4: 'Low', 5: 'Very Low' }
   return labels[priority] ?? 'Normal'
+}
+
+/** An On/Off setting in the Details list, with the level that set it. */
+function OnOffDetailRow({ label, enabled, source }: { label: string; enabled: boolean; source?: SettingSource }) {
+  return (
+    <div className="flex items-center justify-between gap-3 text-xs">
+      <span>{label}</span>
+      <span className="flex items-center gap-1.5">
+        <Badge variant="outline" className="h-5 px-2 text-[10px] font-medium">{enabled ? 'On' : 'Off'}</Badge>
+        {source && <span className="text-muted-foreground">from {describeSettingSource(source)}</span>}
+      </span>
+    </div>
+  )
 }
 
 function formatDuration(durationMs: number): string {
@@ -371,8 +384,9 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
     currentBead: runtime.currentBead,
     totalBeads: runtime.totalBeads,
     errorMessage: ticket.errorMessage,
+    fastTrack: ticket.effectiveFastTrackEnabled,
   })
-  const workflowRingProgress = getWorkflowRingProgress(ticket.status)
+  const workflowRingProgress = getWorkflowRingProgress(ticket.status, ticket)
   // One colour for every status. `getStatusRingColor` took a status and
   // ignored it, which read as a per-status palette that did not exist.
   const ringColor = 'text-muted-foreground'
@@ -599,20 +613,22 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
               const rawCouncilVariants = isDraft
                 ? profileCouncil.variants
                 : (ticket.lockedCouncilMemberVariants ?? {})
-              const rawMembers: string[] = isDraft ? profileCouncil.members : lockedCouncilMembers
+              // Fast Track has no council: only the main implementer is locked.
+              const isFastTrack = ticket.effectiveFastTrackEnabled === true
+              const rawMembers: string[] = isFastTrack ? [] : isDraft ? profileCouncil.members : lockedCouncilMembers
               const otherMembers = (rawMembers.length > 0 && rawMembers[0] === mainModel) ? rawMembers.slice(1) : rawMembers
               if (!mainModel && otherMembers.length === 0) return null
               return (
                 <div className="col-span-2 border-t-[4px] border-border pt-2 mt-1">
                   <span className="text-xs font-medium text-muted-foreground">
-                    {isDraft ? 'Current Council' : 'Models Selected'}
+                    {isDraft ? (isFastTrack ? 'Current Model' : 'Current Council') : 'Models Selected'}
                   </span>
                   <div className="mt-1 space-y-1 text-xs text-muted-foreground">
                     {mainModel && (
                       <div className="flex justify-between items-center">
                         <div className="flex flex-col space-y-1">
                           <span>Main Implementer</span>
-                          <span>Council Member A</span>
+                          {!isFastTrack && <span>Council Member A</span>}
                         </div>
                         <div className="flex items-center gap-2">
                           {mainVariant && <EffortBadge variant={mainVariant} />}
@@ -642,17 +658,13 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
               <span className="text-xs font-medium text-muted-foreground">Advanced Settings</span>
               <div className="mt-1 space-y-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2">
                 {typeof ticket.effectiveUnattendedEnabled === 'boolean' && (
-                  <div className="flex items-center justify-between gap-3 text-xs">
-                    <span>Unattended mode</span>
-                    <span className="flex items-center gap-1.5">
-                      <Badge variant="outline" className="h-5 px-2 text-[10px] font-medium">
-                        {ticket.effectiveUnattendedEnabled ? 'On' : 'Off'}
-                      </Badge>
-                      {ticket.effectiveUnattendedSource && (
-                        <span className="text-muted-foreground">from {describeSettingSource(ticket.effectiveUnattendedSource)}</span>
-                      )}
-                    </span>
-                  </div>
+                  <OnOffDetailRow label="Unattended mode" enabled={ticket.effectiveUnattendedEnabled} source={ticket.effectiveUnattendedSource} />
+                )}
+                {typeof ticket.effectiveFastTrackEnabled === 'boolean' && (
+                  <OnOffDetailRow label="Fast Track" enabled={ticket.effectiveFastTrackEnabled} source={ticket.effectiveFastTrackSource} />
+                )}
+                {ticket.effectiveFastTrackEnabled && typeof ticket.effectiveFastTrackInterviewEnabled === 'boolean' && (
+                  <OnOffDetailRow label="Fast Track interview" enabled={ticket.effectiveFastTrackInterviewEnabled} source={ticket.effectiveFastTrackInterviewSource} />
                 )}
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <span>Manual QA checkpoint</span>
@@ -662,17 +674,7 @@ export function DashboardHeader({ ticket }: DashboardHeaderProps) {
                 </div>
                 {/* Frozen once the ticket starts, so the source is worth naming. */}
                 {typeof ticket.effectiveAiQuestionsEnabled === 'boolean' && (
-                  <div className="flex items-center justify-between gap-3 text-xs">
-                    <span>AI questions</span>
-                    <span className="flex items-center gap-1.5">
-                      <Badge variant="outline" className="h-5 px-2 text-[10px] font-medium">
-                        {ticket.effectiveAiQuestionsEnabled ? 'On' : 'Off'}
-                      </Badge>
-                      {ticket.effectiveAiQuestionsSource && (
-                        <span className="text-muted-foreground">from {describeSettingSource(ticket.effectiveAiQuestionsSource)}</span>
-                      )}
-                    </span>
-                  </div>
+                  <OnOffDetailRow label="AI questions" enabled={ticket.effectiveAiQuestionsEnabled} source={ticket.effectiveAiQuestionsSource} />
                 )}
                 {typeof ticket.effectiveAiQuestionWindow === 'number' && (
                   <div className="flex items-center justify-between gap-3 text-xs">

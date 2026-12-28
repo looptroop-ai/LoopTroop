@@ -10,6 +10,8 @@ interface BeadsApprovalEditorProps {
   beads: NormalizedBead[]
   disabled?: boolean
   onChange: (beads: NormalizedBead[]) => void
+  /** False for a Fast Track ticket, which has no PRD for a bead to reference. */
+  hasPrd?: boolean
 }
 
 function StringListEditor({
@@ -75,7 +77,7 @@ function StringListEditor({
   )
 }
 
-export function BeadsApprovalEditor({ beads, disabled, onChange }: BeadsApprovalEditorProps) {
+export function BeadsApprovalEditor({ beads, disabled, onChange, hasPrd = true }: BeadsApprovalEditorProps) {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null)
   const editorId = useId()
 
@@ -216,11 +218,13 @@ export function BeadsApprovalEditor({ beads, disabled, onChange }: BeadsApproval
                   <StringListEditor idPrefix={fieldId(index, 'anti-patterns')} labelId={fieldLabelId(index, 'anti-patterns')} label="Anti-pattern" items={bead.contextGuidance.anti_patterns} onChange={(items) => { updateBead(index, { contextGuidance: { ...bead.contextGuidance, anti_patterns: items } }) }} disabled={disabled} placeholder="Anti-pattern..." />
                 </div>
 
-                {/* PRD Refs */}
-                <div>
-                  <div id={fieldLabelId(index, 'prd-refs')} className="text-[10px] font-semibold uppercase tracking-widest text-foreground/60 block mb-1">PRD References</div>
-                  <StringListEditor idPrefix={fieldId(index, 'prd-refs')} labelId={fieldLabelId(index, 'prd-refs')} label="PRD reference" items={bead.prdRefs} onChange={(items) => { updateBead(index, { prdRefs: items }) }} disabled={disabled} placeholder="EPIC-1, US-1-1..." />
-                </div>
+                {/* PRD Refs, kept when a bead already has some */}
+                {(hasPrd || bead.prdRefs.length > 0) && (
+                  <div>
+                    <div id={fieldLabelId(index, 'prd-refs')} className="text-[10px] font-semibold uppercase tracking-widest text-foreground/60 block mb-1">PRD References</div>
+                    <StringListEditor idPrefix={fieldId(index, 'prd-refs')} labelId={fieldLabelId(index, 'prd-refs')} label="PRD reference" items={bead.prdRefs} onChange={(items) => { updateBead(index, { prdRefs: items }) }} disabled={disabled} placeholder="EPIC-1, US-1-1..." />
+                  </div>
+                )}
 
                 {/* Dependencies: blocked_by */}
                 <div>

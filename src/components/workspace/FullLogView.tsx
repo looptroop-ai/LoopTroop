@@ -329,6 +329,7 @@ export function FullLogView({ ticket }: FullLogViewProps) {
       currentBead: ticket.runtime.currentBead,
       totalBeads: ticket.runtime.totalBeads,
       errorMessage: ticket.errorMessage,
+      fastTrack: ticket.effectiveFastTrackEnabled,
     }
   }, [ticket])
 
@@ -816,7 +817,7 @@ export function FullLogView({ ticket }: FullLogViewProps) {
                         <PhaseDelimiter
                           phase={item.group.phase}
                           label={item.group.phase === 'CODING' ? 'Implementing' : undefined}
-                          labelOptions={item.group.phase === 'BLOCKED_ERROR' ? beadLabelOptions : undefined}
+                          labelOptions={item.group.phase === 'BLOCKED_ERROR' ? beadLabelOptions : { fastTrack: ticket?.effectiveFastTrackEnabled }}
                         />
                       )
                     : item.type === 'bead'
@@ -828,7 +829,7 @@ export function FullLogView({ ticket }: FullLogViewProps) {
                   <PhaseDelimiter
                     phase={group.phase}
                     label={group.phase === 'CODING' ? 'Implementing' : undefined}
-                    labelOptions={group.phase === 'BLOCKED_ERROR' ? beadLabelOptions : undefined}
+                    labelOptions={group.phase === 'BLOCKED_ERROR' ? beadLabelOptions : { fastTrack: ticket?.effectiveFastTrackEnabled }}
                   />
                   {group.phase === 'CODING' && group.beadSections !== undefined ? (
                     <>

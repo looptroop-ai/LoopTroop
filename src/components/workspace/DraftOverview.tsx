@@ -75,8 +75,8 @@ export const DraftCouncilSection = ({ council, isProfileLoading }: DraftCouncilP
     <div className="w-full flex justify-center">
       <div className="inline-flex max-w-full flex-col items-center gap-1 rounded-md border border-dashed border-border/70 bg-muted/25 px-2.5 py-1.5 text-center">
         <div className="flex items-center gap-1">
-          <span className="text-[9px] font-medium uppercase tracking-[0.22em] text-muted-foreground">Current Council Members</span>
-          <DraftCouncilInfo />
+          <span className="text-[9px] font-medium uppercase tracking-[0.22em] text-muted-foreground">{council.isFastTrack ? 'Current Model' : 'Current Council Members'}</span>
+          <DraftCouncilInfo isFastTrack={council.isFastTrack} />
         </div>
         {council.members.length > 0 ? <DraftCouncilList council={council} /> : <p className="text-[10px] text-muted-foreground">No council members are configured yet.</p>}
       </div>
@@ -84,13 +84,15 @@ export const DraftCouncilSection = ({ council, isProfileLoading }: DraftCouncilP
   )
 }
 
-export const DraftCouncilInfo = () => (
+export const DraftCouncilInfo = ({ isFastTrack }: { isFastTrack: boolean }) => (
   <Tooltip>
     <TooltipTrigger asChild>
-      <button type="button" className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-border/70 text-[8px] font-semibold leading-none text-muted-foreground transition-colors hover:bg-muted/60" aria-label="Council member info">i</button>
+      <button type="button" className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-border/70 text-[8px] font-semibold leading-none text-muted-foreground transition-colors hover:bg-muted/60" aria-label={isFastTrack ? 'Model info' : 'Council member info'}>i</button>
     </TooltipTrigger>
     <TooltipContent className="max-w-56 text-[11px] leading-snug">
-      If you start this ticket now, these council members will stay fixed for the entire ticket lifecycle. To change the models, go to Configuration first.
+      {isFastTrack
+        ? 'Fast Track has no council. If you start this ticket now, this model will stay fixed for the entire ticket lifecycle. To change it, go to Configuration first.'
+        : 'If you start this ticket now, these council members will stay fixed for the entire ticket lifecycle. To change the models, go to Configuration first.'}
     </TooltipContent>
   </Tooltip>
 )

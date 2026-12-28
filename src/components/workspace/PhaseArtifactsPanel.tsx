@@ -506,7 +506,10 @@ export const PhaseArtifactsPanel = memo(function PhaseArtifactsPanel({ phase, is
     })
 
     if (phase !== 'VERIFYING_PRD_COVERAGE' && phase !== 'VERIFYING_BEADS_COVERAGE') {
-      return baseArtifacts
+      // Fast Track saves the plan without a plan document, so there is no card to open at approval.
+      return phase === 'WAITING_BEADS_APPROVAL'
+        ? baseArtifacts.filter((artifact) => artifact.id !== 'refined-beads' || findDbContent(artifact) !== null)
+        : baseArtifacts
     }
 
     const isBeadsCoveragePhase = phase === 'VERIFYING_BEADS_COVERAGE'

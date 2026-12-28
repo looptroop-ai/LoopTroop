@@ -9,6 +9,7 @@ import { AdvancedSettings, AdvancedSettingRow } from '@/components/settings/Adva
 import { InheritableDurationField } from '@/components/settings/InheritableDurationField'
 import { TriStateSetting } from '@/components/settings/TriStateSetting'
 import { UnattendedSettingRow } from '@/components/settings/UnattendedSettingRow'
+import { FastTrackSettingRow } from '@/components/settings/FastTrackSettingRow'
 import { AI_QUESTIONS_INHERITABLE_OPTIONS, AI_QUESTION_WAIT_HINT, AI_QUESTION_WAIT_HELP, AI_QUESTION_WAIT_DISABLED_HINT } from '@/components/settings/aiQuestionOptions'
 import type { AiQuestionsOverride, AiQuestionWindowOverride } from '@/lib/aiQuestionSetting'
 import type { ManualQaOverride } from '@/lib/manualQaSetting'
@@ -160,6 +161,10 @@ interface ProjectAdvancedSectionProps {
   onAiQuestionWindowChange: (value: AiQuestionWindowOverride) => void
   unattendedOverride: boolean | null
   onUnattendedChange: (value: boolean | null) => void
+  fastTrackOverride: boolean | null
+  onFastTrackChange: (value: boolean | null) => void
+  fastTrackInterviewOverride: boolean | null
+  onFastTrackInterviewChange: (value: boolean | null) => void
   gitHookPolicy: GitHookPolicy
   onGitHookPolicyChange: (value: GitHookPolicy) => void
   ignoreMode: IgnoreMode
@@ -169,24 +174,24 @@ interface ProjectAdvancedSectionProps {
   isBusy: boolean
 }
 
-const ProjectManualQaRow = ({ profile, manualQaOverride, onManualQaChange }: Pick<ProjectAdvancedSectionProps, 'profile' | 'manualQaOverride' | 'onManualQaChange'>) => (
+const ProjectManualQaRow = ({ profile, manualQaOverride, onManualQaChange, forcedOff }: Pick<ProjectAdvancedSectionProps, 'profile' | 'manualQaOverride' | 'onManualQaChange'> & { forcedOff: boolean }) => (
   <AdvancedSettingRow
     label="Manual QA checkpoint"
     help={<ConfigurationDocsLink docsPath="/configuration#manual-qa" label="project Manual QA checkpoint" description="Choose whether tickets in this project pause for your verification. Open the Manual QA documentation." />}
     description="Choose whether newly started tickets pause for your QA checklist after final tests."
   >
-    <ManualQaSetting idPrefix="project-manual-qa" value={manualQaOverride} onChange={value => onManualQaChange(value ?? false)} inheritedEnabled={profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled} compact />
+    <ManualQaSetting idPrefix="project-manual-qa" value={forcedOff ? false : manualQaOverride} onChange={value => onManualQaChange(value ?? false)} inheritedEnabled={profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled} disabled={forcedOff} compact />
   </AdvancedSettingRow>
 )
 
 interface ProjectAiQuestionsRowProps {
   inheritedEnabled: boolean
-  profileLoading: boolean
+  disabled: boolean
   value: AiQuestionsOverride
   onChange: (value: AiQuestionsOverride) => void
 }
 
-const ProjectAiQuestionsRow = ({ inheritedEnabled, profileLoading, value, onChange }: ProjectAiQuestionsRowProps) => (
+const ProjectAiQuestionsRow = ({ inheritedEnabled, disabled, value, onChange }: ProjectAiQuestionsRowProps) => (
   <AdvancedSettingRow
     label="AI questions"
     className="border-t border-border pt-3"
@@ -199,7 +204,7 @@ const ProjectAiQuestionsRow = ({ inheritedEnabled, profileLoading, value, onChan
       options={AI_QUESTIONS_INHERITABLE_OPTIONS}
       value={value}
       onChange={onChange}
-      disabled={profileLoading}
+      disabled={disabled}
       footer={value === null && <p className="mt-1 text-right text-xs text-muted-foreground">Inherits <span className="font-medium text-foreground">{inheritedEnabled ? 'On' : 'Off'}</span> from Configuration.</p>}
     />
   </AdvancedSettingRow>
@@ -246,12 +251,18 @@ const ProjectIgnoreModeRow = ({ ignoreMode, onIgnoreModeChange, isEditing, isBus
 
 export const ProjectAdvancedSection = (props: ProjectAdvancedSectionProps) => {
   const inheritedEnabled = props.profile?.aiQuestionsEnabled ?? PROFILE_DEFAULTS.aiQuestionsEnabled
-  const enabled = props.aiQuestionsOverride ?? inheritedEnabled
+  // Start locks Manual QA and AI questions Off for these, so they are shown Off without touching the saved choice.
+  const inheritedUnattended = { enabled: props.profile?.unattendedEnabled ?? PROFILE_DEFAULTS.unattendedEnabled, source: 'profile' as const }
+  const inheritedFastTrack = { enabled: props.profile?.fastTrackEnabled ?? PROFILE_DEFAULTS.fastTrackEnabled, source: 'profile' as const }
+  const unattended = props.unattendedOverride ?? inheritedUnattended.enabled
+  const fastTrack = props.fastTrackOverride ?? inheritedFastTrack.enabled
+  const enabled = !unattended && (props.aiQuestionsOverride ?? inheritedEnabled)
   return (
     <AdvancedSettings isOpen={props.isOpen} onToggle={props.onToggle} hasWaitError={props.hasWaitError}>
-      <UnattendedSettingRow scope="project" value={props.unattendedOverride} onChange={props.onUnattendedChange} inherited={{ enabled: props.profile?.unattendedEnabled ?? PROFILE_DEFAULTS.unattendedEnabled, source: 'profile' }} disabled={props.profileLoading} />
-      <ProjectManualQaRow profile={props.profile} manualQaOverride={props.manualQaOverride} onManualQaChange={props.onManualQaChange} />
-      <ProjectAiQuestionsRow inheritedEnabled={inheritedEnabled} profileLoading={props.profileLoading} value={props.aiQuestionsOverride} onChange={props.onAiQuestionsChange} />
+      <UnattendedSettingRow scope="project" value={props.unattendedOverride} onChange={props.onUnattendedChange} inherited={inheritedUnattended} disabled={props.profileLoading} />
+      <FastTrackSettingRow scope="project" value={props.fastTrackOverride} onChange={props.onFastTrackChange} interviewValue={props.fastTrackInterviewOverride} onInterviewChange={props.onFastTrackInterviewChange} inherited={inheritedFastTrack} inheritedInterview={{ enabled: props.profile?.fastTrackInterviewEnabled ?? PROFILE_DEFAULTS.fastTrackInterviewEnabled, source: 'profile' }} unattended={unattended} disabled={props.profileLoading} />
+      <ProjectManualQaRow profile={props.profile} manualQaOverride={props.manualQaOverride} onManualQaChange={props.onManualQaChange} forcedOff={unattended || fastTrack} />
+      <ProjectAiQuestionsRow inheritedEnabled={inheritedEnabled} disabled={props.profileLoading || unattended} value={unattended ? false : props.aiQuestionsOverride} onChange={props.onAiQuestionsChange} />
       <ProjectAiQuestionWaitRow profile={props.profile} profileLoading={props.profileLoading} enabled={enabled} aiQuestionWindowOverride={props.aiQuestionWindowOverride} onAiQuestionWindowChange={props.onAiQuestionWindowChange} onWaitValidationChange={props.onWaitValidationChange} />
       <ProjectGitHookRow profile={props.profile} gitHookPolicy={props.gitHookPolicy} onGitHookPolicyChange={props.onGitHookPolicyChange} />
       {props.showIgnoreMode && <ProjectIgnoreModeRow ignoreMode={props.ignoreMode} onIgnoreModeChange={props.onIgnoreModeChange} isEditing={props.isEditing} isBusy={props.isBusy} />}

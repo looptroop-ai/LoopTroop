@@ -647,8 +647,8 @@ function normalizePatchScalars(raw: Record<string, unknown>): Record<string, unk
   for (const key of ['currentBead', 'totalBeads', 'percentComplete', 'aiQuestionWindowOverride', 'lockedInterviewQuestions', 'lockedCoverageFollowUpBudgetPercent', 'lockedMaxCoveragePasses', 'lockedMaxPrdCoveragePasses', 'lockedMaxBeadsCoveragePasses', 'lockedStructuredRetryCount']) {
     copyPatchNullableNumber(raw, patch, key)
   }
-  for (const key of ['isDisplayOnlyMock', 'hasPastErrors', 'effectiveUnattendedEnabled']) copyPatchBoolean(raw, patch, key)
-  for (const key of ['manualQaOverride', 'aiQuestionsOverride', 'unattendedOverride']) copyPatchNullableBoolean(raw, patch, key)
+  for (const key of ['isDisplayOnlyMock', 'hasPastErrors', 'effectiveUnattendedEnabled', 'effectiveFastTrackEnabled', 'effectiveFastTrackInterviewEnabled']) copyPatchBoolean(raw, patch, key)
+  for (const key of ['manualQaOverride', 'aiQuestionsOverride', 'unattendedOverride', 'fastTrackOverride', 'fastTrackInterviewOverride']) copyPatchNullableBoolean(raw, patch, key)
   if (raw.completionDisposition === null || raw.completionDisposition === 'merged' || raw.completionDisposition === 'closed_unmerged') {
     patch.completionDisposition = raw.completionDisposition
   }
@@ -675,7 +675,7 @@ function normalizePatchScalars(raw: Record<string, unknown>): Record<string, unk
     if (raw[key] === null && key === 'lockedGitHookPolicy') patch[key] = null
     else if (isGitHookPolicy(raw[key])) patch[key] = raw[key]
   }
-  for (const key of ['effectiveGitHookPolicySource', 'lockedGitHookPolicySource', 'effectiveManualQaSource', 'lockedManualQaSource', 'effectiveAiQuestionsSource', 'effectiveAiQuestionWindowSource', 'effectiveUnattendedSource']) {
+  for (const key of ['effectiveGitHookPolicySource', 'lockedGitHookPolicySource', 'effectiveManualQaSource', 'lockedManualQaSource', 'effectiveAiQuestionsSource', 'effectiveAiQuestionWindowSource', 'effectiveUnattendedSource', 'effectiveFastTrackSource', 'effectiveFastTrackInterviewSource']) {
     if (raw[key] === null && key.startsWith('locked')) patch[key] = null
     else if (raw[key] === 'profile' || raw[key] === 'project' || raw[key] === 'ticket') patch[key] = raw[key]
   }

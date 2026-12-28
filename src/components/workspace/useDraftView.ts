@@ -7,7 +7,8 @@ import { resolveManualQaSettingLabel } from '@/lib/manualQaSetting'
 import { resolveAiQuestionsSettingLabel, resolveAiQuestionWindowLabel } from '@/lib/aiQuestionSetting'
 import type { TicketDescriptionMode } from '@/components/ticket/TicketDescriptionTabs'
 import { SHARED_PROFILE_DEFAULTS as PROFILE_DEFAULTS } from '@shared/profileDefaults'
-import { resolveUnattendedSetting } from '@shared/unattended'
+import { resolveFastTrackSetting } from '@shared/fastTrack'
+import { resolveFlagSetting, resolveUnattendedSetting } from '@shared/unattended'
 import { normalizeString } from '@shared/typeGuards'
 
 type DraftProfile = Profile | null | undefined
@@ -35,6 +36,19 @@ export const getDraftUnattendedDefault = (profile: DraftProfile, project: Projec
   profile?.unattendedEnabled,
 )
 
+export const getDraftFastTrackDefault = (profile: DraftProfile, project: Project | undefined) => resolveFastTrackSetting(
+  null,
+  project?.fastTrackOverride,
+  profile?.fastTrackEnabled,
+)
+
+export const getDraftFastTrackInterviewDefault = (profile: DraftProfile, project: Project | undefined) => resolveFlagSetting(
+  null,
+  project?.fastTrackInterviewOverride,
+  profile?.fastTrackInterviewEnabled,
+  PROFILE_DEFAULTS.fastTrackInterviewEnabled,
+)
+
 export const getDraftAiQuestionsDefault = (profile: DraftProfile, project: Project | undefined) => resolveAiQuestionsSettingLabel(
   null,
   project?.aiQuestionsOverride,
@@ -52,14 +66,25 @@ export const useDraftContext = (ticket: Ticket) => {
   const { data: profile, isLoading: isProfileLoading } = useProfile()
   const project = projects.find((candidate) => candidate.id === ticket.projectId)
   const variants = useMemo(() => getProfileCouncil(profile).variants, [profile])
+  // Start locks only the main implementer for a Fast Track ticket.
+  const isFastTrack = ticket.effectiveFastTrackEnabled === true
+  const council = getDraftCouncil(profile, project)
   return {
     project,
     isLoading: isProfileLoading || isProjectsLoading,
     isProfileLoading,
-    council: { ...getDraftCouncil(profile, project), variants, mainImplementerVariant: profile?.mainImplementerVariant ?? null },
+    council: {
+      ...council,
+      members: isFastTrack ? council.members.slice(0, 1) : council.members,
+      isFastTrack,
+      variants,
+      mainImplementerVariant: profile?.mainImplementerVariant ?? null,
+    },
     inheritedManualQa: getDraftManualQaDefault(profile, project),
     inheritedAiQuestions: getDraftAiQuestionsDefault(profile, project),
     inheritedUnattended: getDraftUnattendedDefault(profile, project),
+    inheritedFastTrack: getDraftFastTrackDefault(profile, project),
+    inheritedFastTrackInterview: getDraftFastTrackInterviewDefault(profile, project),
     inheritedAiQuestionWindow: getDraftAiQuestionWaitDefault(profile, project),
   }
 }

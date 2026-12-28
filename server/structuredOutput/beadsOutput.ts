@@ -267,7 +267,7 @@ function normalizeBeadSubsetEntry(
 export function normalizeBeadSubsetYamlOutput(
   rawContent: string,
   losingDraftMeta?: Array<{ memberId: string }>,
-  commandOptions: CommandSpecRepairOptions = {},
+  commandOptions: CommandSpecRepairOptions & { withoutPrd?: boolean } = {},
 ): StructuredOutputResult<BeadSubset[] & { changes?: RefinementChange[] }> {
   const repairWarnings: string[] = []
   const candidates = collectStructuredCandidates(rawContent, {
@@ -326,7 +326,7 @@ export function normalizeBeadSubsetYamlOutput(
 
       // Warn about beads with empty prdRefs
       for (const subset of subsets) {
-        if (subset.prdRefs.length === 0) {
+        if (subset.prdRefs.length === 0 && !commandOptions.withoutPrd) {
           candidateWarnings.push(`Bead "${subset.id}" has no PRD references (prdRefs is empty).`)
         }
         if (subset.contextGuidance.patterns.length === 0 || subset.contextGuidance.anti_patterns.length === 0) {

@@ -286,17 +286,20 @@ function getErrorPhaseLabel(
   return getStatusUserLabel(status, options);
 }
 
-function formatErrorReviewStatus(occurrence: TicketErrorOccurrence): string {
+function formatErrorReviewStatus(
+  occurrence: TicketErrorOccurrence,
+  labelOptions: StatusLabelOptions,
+): string {
   const status = formatErrorOccurrenceStatus({
     ...occurrence,
     resumedToStatus: null,
-  });
+  }, labelOptions);
   if (
     occurrence.resumedToStatus &&
     (occurrence.resolutionStatus === "RETRIED" ||
       occurrence.resolutionStatus === "CONTINUED")
   ) {
-    return `${status} to ${getErrorPhaseLabel(occurrence.resumedToStatus)}`;
+    return `${status} to ${getErrorPhaseLabel(occurrence.resumedToStatus, labelOptions)}`;
   }
   return status;
 }
@@ -497,7 +500,7 @@ function ErrorTechnicalDetails({
   const syntheticOccurrence = !ticket.errorOccurrences?.length && occurrence?.id.startsWith("synthetic-");
   const contextRows = [
     { label: "Ticket", value: ticket.id },
-    { label: "Phase", value: phase ? `${getErrorPhaseLabel(phase)} (${phase})` : "Not recorded" },
+    { label: "Phase", value: phase ? `${getErrorPhaseLabel(phase, { fastTrack: ticket.effectiveFastTrackEnabled })} (${phase})` : "Not recorded" },
     ...(occurrence ? [
       { label: "Occurrence", value: occurrence.id },
       { label: "Failure time", value: syntheticOccurrence ? "Not recorded" : occurrence.occurredAt },
@@ -978,12 +981,15 @@ export function ErrorView({
     primaryErrorMessage,
     diagnostics,
   );
-  const statusLabelOptions = isLiveCodingError
-    ? {
-        currentBead: ticket.runtime.currentBead ?? ticket.currentBead,
-        totalBeads: ticket.runtime.totalBeads ?? ticket.totalBeads,
-      }
-    : {};
+  const statusLabelOptions = {
+    fastTrack: ticket.effectiveFastTrackEnabled,
+    ...(isLiveCodingError
+      ? {
+          currentBead: ticket.runtime.currentBead ?? ticket.currentBead,
+          totalBeads: ticket.runtime.totalBeads ?? ticket.totalBeads,
+        }
+      : {}),
+  };
   const normalizedPrimaryError = normalizeErrorText(primaryErrorMessage);
   const normalizedDiagnosticSummary = normalizeErrorText(diagnosticSummary);
   const hasDiagnosticSummary =
@@ -1096,7 +1102,7 @@ export function ErrorView({
                 <Badge variant="secondary" className="text-[10px]">
                   {visibleOccurrence.resolvedAt ||
                   visibleOccurrence.resolutionStatus
-                    ? formatErrorReviewStatus(visibleOccurrence)
+                    ? formatErrorReviewStatus(visibleOccurrence, { fastTrack: ticket.effectiveFastTrackEnabled })
                     : "Read-only"}
                 </Badge>
               )}

@@ -506,7 +506,11 @@ export const PhaseArtifactsPanel = memo(function PhaseArtifactsPanel({ phase, is
     })
 
     if (phase !== 'VERIFYING_PRD_COVERAGE' && phase !== 'VERIFYING_BEADS_COVERAGE') {
-      return baseArtifacts
+      // Fast Track saves the plan without a plan document, so there is no card to open at approval.
+      // Only a finished load can say so: hiding it earlier would take the error and Retry with it.
+      return phase === 'WAITING_BEADS_APPROVAL' && resolvedArtifactState.artifacts !== undefined
+        ? baseArtifacts.filter((artifact) => artifact.id !== 'refined-beads' || findDbContent(artifact) !== null)
+        : baseArtifacts
     }
 
     const isBeadsCoveragePhase = phase === 'VERIFYING_BEADS_COVERAGE'
@@ -526,7 +530,7 @@ export const PhaseArtifactsPanel = memo(function PhaseArtifactsPanel({ phase, is
           } satisfies ArtifactDef]
         : []),
     ]
-  }, [findCompanionArtifact, findDbContent, findExactArtifact, phase, supplementalArtifacts])
+  }, [findCompanionArtifact, findDbContent, findExactArtifact, phase, resolvedArtifactState.artifacts, supplementalArtifacts])
 
   const prominentSupplementalArtifacts = collapseVotingMemberArtifacts ? displayedSupplementalArtifacts : []
   const inlineSupplementalArtifacts = collapseVotingMemberArtifacts ? [] : displayedSupplementalArtifacts

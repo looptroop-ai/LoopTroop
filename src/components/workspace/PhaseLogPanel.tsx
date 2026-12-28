@@ -456,6 +456,7 @@ export function PhaseLogPanel({
             Log: {getStatusUserLabel(phase, {
               currentBead: ticket?.runtime?.currentBead,
               totalBeads: ticket?.runtime?.totalBeads,
+              fastTrack: ticket?.effectiveFastTrackEnabled,
             })}
           </span>
         </div>

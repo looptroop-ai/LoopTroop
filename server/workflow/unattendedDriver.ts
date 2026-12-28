@@ -9,6 +9,9 @@
  * A sweep rather than a hook on state entry: it also covers a restart, an edit
  * that sends a ticket back to an approval, and a ticket waiting for another one
  * to release the execution band.
+ *
+ * Fast Track tickets that are not unattended get one gate passed the same way:
+ * the execution setup plan, and only when it passed validation.
  */
 
 import { Hono } from 'hono'
@@ -73,19 +76,24 @@ function countSetupPlanAttempt(ticketId: string, attempts: SetupPlanAttempts, ki
   upsertLatestPhaseArtifact(ticketId, SETUP_PLAN_ATTEMPTS_ARTIFACT, 'DRAFT', JSON.stringify({ ...attempts, [kind]: attempts[kind] + 1 }))
 }
 
-const inProcess = new Hono<{ Variables: { actor: 'unattended' } }>()
+type GateActor = 'unattended' | 'fast_track'
+
+/** A failure on the one gate Fast Track passes, so the log does not blame Unattended mode. */
+class FastTrackGateError extends Error {}
+
+const inProcess = new Hono<{ Variables: { actor: GateActor }; Bindings: { actor?: GateActor } }>()
 inProcess.use('*', async (c, next) => {
-  c.set('actor', 'unattended')
+  c.set('actor', c.env?.actor ?? 'unattended')
   await next()
 })
 inProcess.route('/', ticketRouter)
 
-async function post(ticketId: string, action: string, body: unknown): Promise<void> {
+async function post(ticketId: string, action: string, body: unknown, actor: GateActor = 'unattended'): Promise<void> {
   const response = await inProcess.request(`/tickets/${encodeURIComponent(ticketId)}/${action}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-  })
+  }, { actor })
   if (response.ok) return
   const failure = await response.json().catch(() => null) as { error?: unknown; details?: unknown } | null
   const parts = [failure?.error, failure?.details].filter((part): part is string => typeof part === 'string')
@@ -97,9 +105,40 @@ function readBeads(ticketId: string): string | null {
   return beadsPath ? readFileNoFollowSync(beadsPath) : null
 }
 
-function approve(ticketId: string, action: string, content: string | null): Promise<void> {
+function approve(ticketId: string, action: string, content: string | null, actor?: GateActor): Promise<void> {
   if (content === null) throw new Error('The document to approve is not available yet.')
-  return post(ticketId, action, { expectedContentSha256: contentSha256(content) })
+  return post(ticketId, action, { expectedContentSha256: contentSha256(content) }, actor)
+}
+
+/**
+ * Fast Track approves the valid setup plan it generated and nothing else: it never
+ * asks for a new one, so a plan that fails validation waits for a person.
+ */
+async function passFastTrackSetupPlanGate(ticketId: string): Promise<string | null> {
+  if (getActivePhaseAttempt(ticketId, 'GENERATING_EXECUTION_SETUP_PLAN') === null) {
+    return 'Fast Track stopped here: the execution setup plan was taken back for editing, so approving it is up to you.'
+  }
+  const report = readGeneratedExecutionSetupPlanReport(ticketId)
+  if (!report?.ready) {
+    return 'Fast Track stopped here: the execution setup plan did not pass validation. Review it and approve it yourself.'
+  }
+  const attempts = readSetupPlanAttempts(ticketId)
+  if (attempts.approvals >= MAX_SETUP_PLAN_APPROVALS) {
+    return 'Fast Track stopped here: the execution setup plan keeps coming back for approval. Review it and approve it yourself.'
+  }
+  try {
+    const current = readExecutionSetupPlan(ticketId)
+    // The report vouches for the plan as generated. A saved edit, or host and Git hook
+    // evidence the approval refreshed, makes another plan, which is a person's to approve.
+    if (current.contentSha256 !== report.publishedContentSha256) {
+      return 'Fast Track stopped here: the execution setup plan changed after it was generated. Review it and approve it yourself.'
+    }
+    await approve(ticketId, 'approve-execution-setup-plan', current.raw, 'fast_track')
+  } catch (error) {
+    throw new FastTrackGateError(getErrorMessage(error))
+  }
+  countSetupPlanAttempt(ticketId, attempts, 'approvals')
+  return null
 }
 
 async function passSetupPlanGate(ticketId: string): Promise<string | null> {
@@ -173,7 +212,9 @@ export async function passUnattendedGate(ticketId: string, status: UnattendedGat
         await approve(ticketId, 'approve-beads', readBeads(ticketId))
         return null
       case 'WAITING_EXECUTION_SETUP_APPROVAL':
-        return await passSetupPlanGate(ticketId)
+        return ticket.lockedFastTrackEnabled && !ticket.lockedUnattendedEnabled
+          ? await passFastTrackSetupPlanGate(ticketId)
+          : await passSetupPlanGate(ticketId)
     }
   } finally {
     releasePlanningEdit(ticketId, claim)
@@ -206,7 +247,8 @@ export function startUnattendedDriver(): () => Promise<void> {
         } catch (error) {
           if (stopped) break
           delay = Math.min((hold?.delay || SWEEP_INTERVAL_MS) * 2, MAX_RETRY_MS)
-          message = `Unattended mode could not pass this step, and will try again: ${getErrorMessage(error)}`
+          const who = error instanceof FastTrackGateError ? 'Fast Track' : 'Unattended mode'
+          message = `${who} could not pass this step, and will try again: ${getErrorMessage(error)}`
         }
         if (message === null) {
           holds.delete(key)

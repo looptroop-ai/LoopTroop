@@ -239,7 +239,8 @@ export function publishExecutionSetupPlanGeneration(
   notes: string[],
 ) {
   if (report.plan) {
-    saveExecutionSetupPlan(ticketId, report.plan)
+    const { contentSha256: publishedContentSha256 } = saveExecutionSetupPlan(ticketId, report.plan)
+    writeGeneratedExecutionSetupPlanReport(ticketId, { ...report, publishedContentSha256 })
   }
   writeExecutionSetupPlanReport(ticketId, JSON.stringify(report))
   upsertLatestPhaseArtifact(

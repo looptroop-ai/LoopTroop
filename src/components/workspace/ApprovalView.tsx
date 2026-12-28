@@ -244,8 +244,10 @@ function BeadsApprovalPane({
   // A cached report can belong to an earlier attempt while the active scope refreshes.
   // A failed refresh leaves the report unverified too, so keep the cached warning
   // readable but do not let it enable approval until evidence loads again.
+  // Fast Track never runs coverage, so there is no report to wait for.
+  const hasCoverageRun = !ticket.effectiveFastTrackEnabled
   const hasCachedArtifacts = loadedArtifacts !== undefined
-  const isCoverageUnknown = !hasCachedArtifacts || isArtifactsFetching || isArtifactsError
+  const isCoverageUnknown = hasCoverageRun && (!hasCachedArtifacts || isArtifactsFetching || isArtifactsError)
   const artifacts = useMemo(() => loadedArtifacts ?? [], [loadedArtifacts])
 
   // Cache stores array form (matching navigator expectations)
@@ -883,7 +885,7 @@ function BeadsApprovalPane({
           ) : null}
           {isCoverageUnknown && !isArtifactsError ? (
             <div role="status" className="text-xs text-muted-foreground">Checking beads coverage before approval…</div>
-          ) : isArtifactsError ? (
+          ) : hasCoverageRun && isArtifactsError ? (
             <QueryErrorNotice
               title={hasCachedArtifacts
                 ? 'The last coverage result is still shown, but its refresh failed, so approval stays blocked.'
@@ -960,6 +962,7 @@ function BeadsApprovalPane({
                   beads={structuredDraft}
                   disabled={isSaving}
                   onChange={setStructuredDraft}
+                  hasPrd={!ticket.effectiveFastTrackEnabled}
                 />
               ) : (
                 <div className="rounded-md border border-red-200 bg-red-50/70 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/20 dark:text-red-200">

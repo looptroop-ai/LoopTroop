@@ -319,6 +319,41 @@ describe('InterviewQAView', () => {
     })
   })
 
+  it('names a Fast Track batch and says skipping goes straight to planning', async () => {
+    interviewData.session!.currentBatch = { ...interviewData.session!.currentBatch!, source: 'fast_track' }
+    renderWithProviders(<InterviewQAView ticket={makeTicket({ status: 'WAITING_INTERVIEW_ANSWERS', effectiveFastTrackEnabled: true })} />)
+    await waitFor(() => expect(screen.getByText('Fast Track Questions')).toBeInTheDocument())
+
+    fireEvent.click(screen.getAllByRole('button', { name: /skip question/i })[0]!)
+    expect(screen.getByText('This question will be skipped. The model writing the plan decides it, reading whatever you write below.')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Optional. The model writing the plan gets to read it.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /skip all questions/i }))
+    expect(screen.getByText(/and starts planning/i)).toBeInTheDocument()
+    expect(screen.queryByText(/PRD phase/i)).not.toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /skip to planning/i }))
+    })
+    expect(skippedBody).toMatchObject({ batchNumber: 2 })
+  })
+
+  it('says a finished Fast Track interview goes to the bead plan', async () => {
+    interviewData.session = { ...interviewData.session!, currentBatch: null, completedAt: '2026-03-12T10:20:00.000Z' }
+    renderWithProviders(<InterviewQAView ticket={makeTicket({ status: 'WAITING_INTERVIEW_ANSWERS', effectiveFastTrackEnabled: true })} />)
+
+    expect(await screen.findByText('Your answers are saved. Writing the bead plan…')).toBeInTheDocument()
+  })
+
+  it('does not promise a winning model while Fast Track questions load', () => {
+    vi.mocked(fetch).mockImplementation(() => new Promise<Response>(() => {}))
+    sharedRenderWithProviders(
+      <InterviewQAView ticket={makeTicket({ status: 'WAITING_INTERVIEW_ANSWERS', effectiveFastTrackEnabled: true })} />,
+      { queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+    )
+
+    expect(screen.getByText('Loading your questions.')).toBeInTheDocument()
+  })
+
   it('responds to navigator focus events by revealing and focusing the target question', async () => {
     renderWithProviders(<InterviewQAView ticket={makeTicket({ status: 'WAITING_INTERVIEW_ANSWERS' })} />)
 

@@ -527,6 +527,70 @@ describe('DashboardHeader', () => {
     expect(modelsSelected.compareDocumentPosition(advancedSettings as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it.each([
+    { interview: true, shown: 'On' },
+    { interview: false, shown: 'Off' },
+  ])('shows Fast Track with its interview $shown in Details', ({ interview, shown }) => {
+    const ticket = makeTicket({
+      status: 'DRAFTING_BEADS',
+      availableActions: ['cancel'],
+      effectiveFastTrackEnabled: true,
+      effectiveFastTrackSource: 'ticket',
+      effectiveFastTrackInterviewEnabled: interview,
+      effectiveFastTrackInterviewSource: 'project',
+    })
+
+    renderWithProviders(
+      <UIContext.Provider value={makeUIValue(ticket.id, ticket.externalId)}>
+        <DashboardHeader ticket={ticket} />
+      </UIContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /details/i }))
+    expect(screen.getByText('Fast Track').parentElement).toHaveTextContent('Onfrom Ticket')
+    expect(screen.getByText('Fast Track interview').parentElement).toHaveTextContent(`${shown}from Project`)
+  })
+
+  it('lists no council for a Fast Track ticket', () => {
+    const ticket = makeTicket({
+      status: 'DRAFTING_BEADS',
+      availableActions: ['cancel'],
+      effectiveFastTrackEnabled: true,
+      lockedMainImplementer: 'openai/gpt-5.4',
+      lockedCouncilMembers: ['openai/gpt-5.4'],
+    })
+
+    renderWithProviders(
+      <UIContext.Provider value={makeUIValue(ticket.id, ticket.externalId)}>
+        <DashboardHeader ticket={ticket} />
+      </UIContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /details/i }))
+    expect(screen.getByText('Main Implementer')).toBeInTheDocument()
+    expect(screen.queryByText(/Council Member/)).not.toBeInTheDocument()
+  })
+
+  it('leaves the Fast Track interview out of Details when Fast Track is off', () => {
+    const ticket = makeTicket({
+      status: 'DRAFTING_PRD',
+      availableActions: ['cancel'],
+      effectiveFastTrackEnabled: false,
+      effectiveFastTrackSource: 'profile',
+      effectiveFastTrackInterviewEnabled: true,
+    })
+
+    renderWithProviders(
+      <UIContext.Provider value={makeUIValue(ticket.id, ticket.externalId)}>
+        <DashboardHeader ticket={ticket} />
+      </UIContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /details/i }))
+    expect(screen.getByText('Fast Track').parentElement).toHaveTextContent('Off')
+    expect(screen.queryByText('Fast Track interview')).not.toBeInTheDocument()
+  })
+
   it('names the level that turned unattended mode on in Details', () => {
     const ticket = makeTicket({
       status: 'DRAFTING_PRD',

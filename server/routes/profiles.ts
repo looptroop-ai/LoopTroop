@@ -23,6 +23,8 @@ const profileSchema = z.object({
   aiQuestionsEnabled: z.boolean().optional(),
   aiQuestionWindow: aiQuestionWindowSchema.optional(),
   unattendedEnabled: z.boolean().optional(),
+  fastTrackEnabled: z.boolean().optional(),
+  fastTrackInterviewEnabled: z.boolean().optional(),
   mainImplementer: z.string().optional(),
   mainImplementerVariant: z.string().optional(),
   chatModel: z.string().trim().min(1).nullable().optional(),

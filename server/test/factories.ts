@@ -110,6 +110,8 @@ export function makeTicketContext(
     lockedAiQuestionsSource: overrides.lockedAiQuestionsSource ?? null,
     lockedAiQuestionWindow: overrides.lockedAiQuestionWindow ?? null,
     lockedAiQuestionWindowSource: overrides.lockedAiQuestionWindowSource ?? null,
+    lockedFastTrackEnabled: overrides.lockedFastTrackEnabled ?? null,
+    lockedFastTrackInterviewEnabled: overrides.lockedFastTrackInterviewEnabled ?? null,
   }
 }
 

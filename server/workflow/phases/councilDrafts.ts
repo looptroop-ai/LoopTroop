@@ -434,6 +434,13 @@ export function emitCouncilDecisionLogs(
   )
 }
 
+/** The locked main implementer as a one-member "council", for Fast Track's single-model steps. */
+export function resolveImplementerMember(context: TicketContext): { modelId: string; name: string; variant?: string } {
+  const modelId = context.lockedMainImplementer?.trim()
+  if (!modelId) throw new Error('No main implementer is configured for this ticket')
+  return { modelId, name: modelId.split('/').pop() ?? modelId, variant: context.lockedMainImplementerVariant ?? undefined }
+}
+
 export function resolveCouncilMembers(context: TicketContext): {
   members: Array<{ modelId: string; name: string; variant?: string }>
   source: 'locked_ticket' | 'profile'

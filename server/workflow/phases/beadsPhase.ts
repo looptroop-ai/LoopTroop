@@ -8,7 +8,7 @@ import { refineDraft } from '../../council/refiner'
 import { requireWinnerDraft } from '../../council/draftUtils'
 import { checkMemberResponseQuorum, checkQuorum } from '../../council/quorum'
 import { draftBeads, buildBeadsContextBuilder } from '../../phases/beads/draft'
-import { hydrateExpandedBeads, validateBeadExpansion } from '../../phases/beads/expand'
+import { expandBeads, hydrateExpandedBeads, validateBeadExpansion } from '../../phases/beads/expand'
 import type { Bead, BeadSubset } from '../../phases/beads/types'
 import type { CommandSpec } from '@shared/commandSpec'
 import { buildMinimalContext, clearContextCache, type TicketState } from '../../opencode/contextBuilder'
@@ -16,14 +16,15 @@ import type { Message, PromptPart, StreamEvent } from '../../opencode/types'
 import { getLatestPhaseArtifact, getTicketByRef, getTicketPaths, insertPhaseArtifact, patchTicket, resolvePhaseAttempt, readTicketFile, writeTicketFile } from '../../storage/tickets'
 import { readBeadsFile } from '../../phases/beads/beadsFile'
 import { compareBeadRecoveryOrder } from '../../phases/beads/recoveryOrder'
-import { buildStructuredRetryPrompt, normalizeBeadSubsetYamlOutput, normalizeBeadsJsonlOutput } from '../../structuredOutput'
+import { buildStructuredRetryPrompt, normalizeBeadSubsetYamlOutput, normalizeBeadsJsonlOutput, normalizeInterviewDocumentOutput } from '../../structuredOutput'
+import { buildSkipReasonSideChannel } from '../../phases/prd/draft'
 import {
   validateBeadsRefinementOutput,
   buildBeadsRefinedArtifact,
   buildBeadsRefinementRetryPrompt,
   type ValidatedBeadsRefinement,
 } from '../../phases/beads/refined'
-import { buildPromptFromTemplate, PROM21, PROM22, PROM25 } from '../../prompts/index'
+import { buildPromptFromTemplate, PROM21, PROM22, PROM25, PROM_FAST_TRACK_PLAN } from '../../prompts/index'
 import { VOTING_RUBRIC_BEADS } from '../../council/types'
 import * as jsYaml from 'js-yaml'
 import { withStructuredRetryDiagnosticAttempt } from '@shared/structuredRetryDiagnostics'
@@ -46,6 +47,7 @@ import {
   resolveCouncilRuntimeSettings,
   resolveStructuredRetryRuntimeSettings,
   resolveCouncilMembers,
+  resolveImplementerMember,
   loadTicketDirContext,
   formatCouncilResolutionLog,
   formatDraftRoundSummary,
@@ -262,6 +264,28 @@ function buildBeadsExpandRetryPrompt(
   })
 }
 
+const FAST_TRACK_SKIP_REASON_GUIDANCE = [
+  'The person who skipped these questions left a note explaining why. Follow it',
+  'when you decide those questions in the plan.',
+]
+
+/** The notes left on skipped questions, which the shared context strips from the interview. */
+function fastTrackSkipNotes(interview: string | undefined, externalId: string): PromptPart[] {
+  const document = interview ? normalizeInterviewDocumentOutput(interview, { ticketId: externalId }) : null
+  const part = document?.ok ? buildSkipReasonSideChannel(document.value, FAST_TRACK_SKIP_REASON_GUIDANCE) : null
+  return part ? [part] : []
+}
+
+/** Writes a Fast Track plan straight into the beads that go to approval and coding. */
+function persistFastTrackPlan(ticketId: string, context: TicketContext, subsets: BeadSubset[]) {
+  // There is no PRD, so a reference a model wrote anyway would point at nothing.
+  const beads = expandBeads(subsets.map((bead) => ({ ...bead, prdRefs: [] })), context.externalId)
+  writeTicketBeads(ticketId, beads)
+  updateTicketProgressFromBeads(ticketId, beads)
+  emitPhaseLog(ticketId, context.externalId, 'DRAFTING_BEADS', 'info',
+    `Fast Track plan ready with ${beads.length} bead(s). Waiting for plan approval.`)
+}
+
 export async function handleBeadsDraft(
   ticketId: string,
   context: TicketContext,
@@ -270,11 +294,16 @@ export async function handleBeadsDraft(
 ) {
   const { worktreePath, ticket, relevantFiles } = loadTicketDirContext(context)
   const phase = 'DRAFTING_BEADS' as const
-  const council = resolveCouncilMembers(context)
+  // Fast Track: the main implementer writes the plan alone, from the ticket, the
+  // relevant files and any interview answers. No PRD, vote, refinement or expansion.
+  const fastTrack = context.lockedFastTrackEnabled === true
+  const council = fastTrack
+    ? { members: [resolveImplementerMember(context)], source: 'locked_ticket' as const }
+    : resolveCouncilMembers(context)
   const members = council.members
 
   // Load PRD from disk
-  const prd = readTicketFile(ticketId, 'prd.yaml') ?? undefined
+  const prd = fastTrack ? undefined : readTicketFile(ticketId, 'prd.yaml') ?? undefined
 
   const ticketState: TicketState = {
     ticketId: context.externalId,
@@ -282,18 +311,30 @@ export async function handleBeadsDraft(
     description: ticket?.description ?? '',
     relevantFiles,
     prd,
+    ...(fastTrack ? { interview: readTicketFile(ticketId, 'interview.yaml') ?? undefined } : {}),
   }
-  const ticketContext = buildMinimalContext('beads_draft', ticketState)
+  const ticketContext = [
+    ...buildMinimalContext(fastTrack ? 'fast_track_plan' : 'beads_draft', ticketState),
+    ...(fastTrack ? fastTrackSkipNotes(ticketState.interview, context.externalId) : []),
+  ]
 
-  emitPhaseLog(ticketId, context.externalId, phase, 'info',
-    formatCouncilResolutionLog(context, council))
-  emitPhaseLog(ticketId, context.externalId, phase, 'info',
-    prd
-      ? `Loaded PRD artifact (${prd.length} chars).`
-      : 'PRD artifact missing; beads drafting will rely on available ticket context.')
-  emitPhaseLog(ticketId, context.externalId, phase, 'info',
-    `Beads council drafting started. Context: ${ticketContext.length} parts, prd=${prd ? 'loaded' : 'missing'}.`)
-  const councilSettings = resolveCouncilRuntimeSettings(context)
+  if (fastTrack) {
+    emitPhaseLog(ticketId, context.externalId, phase, 'info',
+      `Fast Track planning with ${members[0]!.modelId}. Context: ${ticketContext.length} parts, interview=${ticketState.interview ? 'loaded' : 'none'}.`)
+  } else {
+    emitPhaseLog(ticketId, context.externalId, phase, 'info',
+      formatCouncilResolutionLog(context, council))
+    emitPhaseLog(ticketId, context.externalId, phase, 'info',
+      prd
+        ? `Loaded PRD artifact (${prd.length} chars).`
+        : 'PRD artifact missing; beads drafting will rely on available ticket context.')
+    emitPhaseLog(ticketId, context.externalId, phase, 'info',
+      `Beads council drafting started. Context: ${ticketContext.length} parts, prd=${prd ? 'loaded' : 'missing'}.`)
+  }
+  const councilSettings = {
+    ...resolveCouncilRuntimeSettings(context),
+    ...(fastTrack ? { minQuorum: 1 } : {}),
+  }
   emitPhaseLog(ticketId, context.externalId, phase, 'info',
     `Beads draft settings: ai_response_timeout=${councilSettings.draftTimeoutMs}ms, min_council_quorum=${councilSettings.minQuorum}.`)
   emitPhaseLog(ticketId, context.externalId, phase, 'info', `Dispatching beads draft requests to ${members.length} council members.`)
@@ -312,6 +353,7 @@ export async function handleBeadsDraft(
       ...councilSettings,
       maxStructuredRetries: resolveStructuredRetryRuntimeSettings(context).structuredRetryCount,
       ticketId,
+      ...(fastTrack ? { template: PROM_FAST_TRACK_PLAN } : {}),
     },
     signal,
     (entry) => {
@@ -396,7 +438,7 @@ export async function handleBeadsDraft(
     ),
   )
   const quorum = checkQuorum(result.drafts, councilSettings.minQuorum)
-  const nextStatus = quorum.passed ? 'COUNCIL_VOTING_BEADS' : 'BLOCKED_ERROR'
+  const nextStatus = !quorum.passed ? 'BLOCKED_ERROR' : fastTrack ? 'WAITING_BEADS_APPROVAL' : 'COUNCIL_VOTING_BEADS'
   emitCouncilDecisionLogs(
     ticketId,
     context.externalId,
@@ -422,6 +464,19 @@ export async function handleBeadsDraft(
       `Council quorum not met for beads_draft: ${quorum.message}`,
       result.drafts,
     )
+  }
+
+  if (fastTrack) {
+    // Already validated while drafting; this only reads the accepted plan back.
+    const plan = normalizeBeadSubsetYamlOutput(
+      result.drafts.find((draft) => draft.outcome === 'completed')!.content,
+      undefined,
+      { repoRoot: worktreePath, withoutPrd: true },
+    )
+    if (!plan.ok) throw new Error(`Fast Track plan could not be read back: ${plan.error}`)
+    persistFastTrackPlan(ticketId, context, plan.value)
+    sendEvent({ type: 'DRAFTS_READY' })
+    return
   }
 
   phaseIntermediate.set(`${ticketId}:beads`, {
@@ -1150,6 +1205,11 @@ export function readMockBeadsWinnerId(ticketId: string, fallbackWinnerId: string
 }
 
 export async function handleMockBeadsDraft(ticketId: string, context: TicketContext, sendEvent: (event: TicketEvent) => void) {
+  if (context.lockedFastTrackEnabled) {
+    persistFastTrackPlan(ticketId, context, buildMockBeadSubsets(context))
+    sendEvent({ type: 'DRAFTS_READY' })
+    return
+  }
   const { members } = resolveCouncilMembers(context)
   const drafts = buildMockBeadDrafts(members, context)
   insertPhaseArtifact(ticketId, {

@@ -14,7 +14,7 @@ export type InterviewBatchEventDetail =
   | { type: 'interview_batch'; ticketId: string; batch: PersistedInterviewBatch }
   | { type: 'interview_error'; ticketId: string; error: string }
 
-const INTERVIEW_BATCH_SOURCES = new Set<InterviewBatchSource>(['prom4', 'coverage'])
+const INTERVIEW_BATCH_SOURCES = new Set<InterviewBatchSource>(['prom4', 'coverage', 'fast_track'])
 const QUESTION_SOURCES = new Set<InterviewQuestionSource>([
   'compiled',
   'prompt_follow_up',

@@ -323,6 +323,13 @@ const LOCKED_AI_QUESTION_FIELDS = [
   'lockedAiQuestionWindowSource',
 ] as const
 const LOCKED_UNATTENDED_FIELDS = ['lockedUnattendedEnabled', 'lockedUnattendedSource'] as const
+const LOCKED_FAST_TRACK_FIELDS = [
+  'lockedFastTrackEnabled',
+  'lockedFastTrackSource',
+  'lockedFastTrackInterviewEnabled',
+  'lockedFastTrackInterviewSource',
+] as const
+const FAST_TRACK_OVERRIDE_FIELDS = ['fastTrackOverride', 'fastTrackInterviewOverride'] as const
 
 // A locked column is the frozen copy of a cascade: whatever the run started with is
 // what it keeps, so rewriting one after start is refused rather than silently applied.
@@ -409,6 +416,8 @@ export function createTicket(input: {
   aiQuestionsOverride?: boolean | null
   aiQuestionWindowOverride?: number | null
   unattendedOverride?: boolean | null
+  fastTrackOverride?: boolean | null
+  fastTrackInterviewOverride?: boolean | null
 }): PublicTicket {
   const parsedInput = CreateTicketInputSchema.safeParse(input)
   if (!parsedInput.success) {
@@ -449,6 +458,8 @@ export function createTicket(input: {
         aiQuestionsOverride: validatedInput.aiQuestionsOverride ?? null,
         aiQuestionWindowOverride: validatedInput.aiQuestionWindowOverride ?? null,
         unattendedOverride: validatedInput.unattendedOverride ?? null,
+        fastTrackOverride: validatedInput.fastTrackOverride ?? null,
+        fastTrackInterviewOverride: validatedInput.fastTrackInterviewOverride ?? null,
         status: 'DRAFT',
       })
       .returning()
@@ -554,7 +565,7 @@ export function createManualQaImprovementTicket(input: {
   return materializeTicketFiles(created)
 }
 
-export function updateTicket(ticketRef: string, patch: Partial<Pick<LocalTicketRow, 'title' | 'description' | 'priority' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'unattendedOverride'>>): PublicTicket | undefined {
+export function updateTicket(ticketRef: string, patch: Partial<Pick<LocalTicketRow, 'title' | 'description' | 'priority' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'unattendedOverride' | 'fastTrackOverride' | 'fastTrackInterviewOverride'>>): PublicTicket | undefined {
   const context = getTicketContext(ticketRef)
   if (!context) return undefined
   if ('manualQaOverride' in patch && context.localTicket.status !== 'DRAFT') {
@@ -565,6 +576,9 @@ export function updateTicket(ticketRef: string, patch: Partial<Pick<LocalTicketR
   }
   if ('unattendedOverride' in patch && context.localTicket.status !== 'DRAFT') {
     throw new Error('Unattended mode can only be changed while the ticket is in DRAFT status.')
+  }
+  if (FAST_TRACK_OVERRIDE_FIELDS.some((field) => field in patch) && context.localTicket.status !== 'DRAFT') {
+    throw new Error('Fast Track can only be changed while the ticket is in DRAFT status.')
   }
   context.projectDb.update(tickets)
     .set({ ...patch, updatedAt: new Date().toISOString() })
@@ -610,10 +624,17 @@ export function patchTicket(
   ) {
     throw new Error('Unattended mode can only be changed while the ticket is in DRAFT status.')
   }
+  if (
+    context.localTicket.status !== 'DRAFT'
+    && FAST_TRACK_OVERRIDE_FIELDS.some((field) => field in patch && patch[field] !== context.localTicket[field])
+  ) {
+    throw new Error('Fast Track can only be changed while the ticket is in DRAFT status.')
+  }
   assertLockedModelConfigurationMutable(context.localTicket, patch)
   assertLockedConfigurationMutable(context.localTicket, patch, LOCKED_MANUAL_QA_FIELDS, 'Manual QA')
   assertLockedConfigurationMutable(context.localTicket, patch, LOCKED_AI_QUESTION_FIELDS, 'AI question')
   assertLockedConfigurationMutable(context.localTicket, patch, LOCKED_UNATTENDED_FIELDS, 'unattended mode')
+  assertLockedConfigurationMutable(context.localTicket, patch, LOCKED_FAST_TRACK_FIELDS, 'Fast Track')
   assertLockedGitHookConfigurationMutable(context.localTicket, patch)
   const statusChanged = typeof patch.status === 'string' && patch.status !== previousStatus
 
@@ -677,6 +698,10 @@ export function lockTicketStartConfiguration(
     lockedAiQuestionWindowSource?: 'profile' | 'project' | 'ticket'
     lockedUnattendedEnabled?: boolean
     lockedUnattendedSource?: 'profile' | 'project' | 'ticket'
+    lockedFastTrackEnabled?: boolean
+    lockedFastTrackSource?: 'profile' | 'project' | 'ticket'
+    lockedFastTrackInterviewEnabled?: boolean
+    lockedFastTrackInterviewSource?: 'profile' | 'project' | 'ticket'
     lockedGitHookPolicy?: GitHookPolicy
     lockedGitHookPolicySource?: 'profile' | 'project'
   },
@@ -719,6 +744,12 @@ export function lockTicketStartConfiguration(
     lockedUnattendedEnabled: input.lockedUnattendedEnabled ?? false,
     lockedUnattendedSource: input.lockedUnattendedSource ?? 'profile',
   }, LOCKED_UNATTENDED_FIELDS, 'unattended mode', replaceExisting)
+  assertLockedConfigurationMutable(context.localTicket, {
+    lockedFastTrackEnabled: input.lockedFastTrackEnabled ?? false,
+    lockedFastTrackSource: input.lockedFastTrackSource ?? 'profile',
+    lockedFastTrackInterviewEnabled: input.lockedFastTrackInterviewEnabled ?? false,
+    lockedFastTrackInterviewSource: input.lockedFastTrackInterviewSource ?? 'profile',
+  }, LOCKED_FAST_TRACK_FIELDS, 'Fast Track', replaceExisting)
   assertLockedGitHookConfigurationMutable(context.localTicket, {
     lockedGitHookPolicy: input.lockedGitHookPolicy ?? DEFAULT_GIT_HOOK_POLICY,
     lockedGitHookPolicySource: input.lockedGitHookPolicySource ?? 'profile',
@@ -759,6 +790,10 @@ export function lockTicketStartConfiguration(
         lockedAiQuestionWindowSource: input.lockedAiQuestionWindowSource ?? 'profile',
         lockedUnattendedEnabled: input.lockedUnattendedEnabled ?? false,
         lockedUnattendedSource: input.lockedUnattendedSource ?? 'profile',
+        lockedFastTrackEnabled: input.lockedFastTrackEnabled ?? false,
+        lockedFastTrackSource: input.lockedFastTrackSource ?? 'profile',
+        lockedFastTrackInterviewEnabled: input.lockedFastTrackInterviewEnabled ?? false,
+        lockedFastTrackInterviewSource: input.lockedFastTrackInterviewSource ?? 'profile',
         lockedGitHookPolicy: input.lockedGitHookPolicy ?? DEFAULT_GIT_HOOK_POLICY,
         lockedGitHookPolicySource: input.lockedGitHookPolicySource ?? 'profile',
         startedAt: meta.startedAt ?? startedAt,
@@ -813,6 +848,10 @@ export function rollbackTicketStartConfiguration(ticketRef: string): PublicTicke
         lockedAiQuestionWindowSource: null,
         lockedUnattendedEnabled: null,
         lockedUnattendedSource: null,
+        lockedFastTrackEnabled: null,
+        lockedFastTrackSource: null,
+        lockedFastTrackInterviewEnabled: null,
+        lockedFastTrackInterviewSource: null,
         lockedGitHookPolicy: null,
         lockedGitHookPolicySource: null,
         updatedAt: new Date().toISOString(),

@@ -72,6 +72,7 @@ const {
     handleInterviewVote: vi.fn(),
     handleInterviewCompile: vi.fn(),
     handleInterviewQAStart: vi.fn(),
+    handleFastTrackInterview: vi.fn(),
     handleCoverageVerification: vi.fn(),
     handlePrdDraft: vi.fn(),
     handlePrdVote: vi.fn(),
@@ -385,6 +386,33 @@ describe('attachWorkflowRunner', () => {
     await vi.waitFor(() => expect(runningPhases.has(`${TEST.ticketId}:${state}`)).toBe(false))
     const tail = state === 'WAITING_INTERVIEW_ANSWERS' ? [] : phase ? [phase, sendEvent] : [sendEvent]
     expect(handler).toHaveBeenCalledExactlyOnceWith(TEST.ticketId, expect.anything(), ...tail)
+    actor.stop()
+  })
+
+  it.each([
+    ['COMPILING_INTERVIEW', 'handleFastTrackInterview'],
+    ['WAITING_INTERVIEW_ANSWERS', 'handleInterviewQAStart'],
+  ] as const)('uses the Fast Track handler for %s in mock mode too', async (state, handlerName) => {
+    isMockOpenCodeModeMock.mockReturnValue(true)
+    const handler = livePhaseMocks[handlerName].mockResolvedValue(undefined)
+    const actor = createSnapshotActor(state, { lockedFastTrackEnabled: true })
+    actor.start()
+    attachWorkflowRunner(TEST.ticketId, actor, vi.fn())
+
+    await vi.waitFor(() => expect(runningPhases.has(`${TEST.ticketId}:${state}`)).toBe(false))
+    expect(handler).toHaveBeenCalledExactlyOnceWith(TEST.ticketId, expect.anything(), expect.any(Function), expect.any(AbortSignal))
+    actor.stop()
+  })
+
+  it('blocks a Fast Track ticket whose questions could not be written', async () => {
+    livePhaseMocks.handleFastTrackInterview.mockRejectedValue(new Error('No questions'))
+    const actor = createSnapshotActor('COMPILING_INTERVIEW', { lockedFastTrackEnabled: true })
+    const sendEvent = vi.fn((event) => actor.send(event))
+    actor.start()
+    attachWorkflowRunner(TEST.ticketId, actor, sendEvent)
+
+    await vi.waitFor(() => expect(actor.getSnapshot().value).toBe('BLOCKED_ERROR'))
+    expect(actor.getSnapshot().context.errorCodes).toEqual(['FAST_TRACK_INTERVIEW_FAILED'])
     actor.stop()
   })
 

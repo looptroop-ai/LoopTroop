@@ -43,6 +43,8 @@ const projectDraftSnapshot = (values: {
   aiQuestionsOverride: AiQuestionsOverride
   aiQuestionWindowOverride: AiQuestionWindowOverride
   unattendedOverride: boolean | null
+  fastTrackOverride: boolean | null
+  fastTrackInterviewOverride: boolean | null
   gitHookPolicy: GitHookPolicy
   ignoreMode: IgnoreMode
   existingStateAction: ExistingStateAction
@@ -114,6 +116,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     initialAiSettings.aiQuestionWindowOverride,
   )
   const [unattendedOverride, setUnattendedOverride] = useState<boolean | null>(initialAiSettings.unattendedOverride)
+  const [fastTrackOverride, setFastTrackOverride] = useState<boolean | null>(initialAiSettings.fastTrackOverride)
+  const [fastTrackInterviewOverride, setFastTrackInterviewOverride] = useState<boolean | null>(initialAiSettings.fastTrackInterviewOverride)
   const [hasAiQuestionWaitError, setHasAiQuestionWaitError] = useState(false)
   const [gitHookPolicy, setGitHookPolicy] = useState<GitHookPolicy>(
     initialProjectGitHookPolicy(project, profile),
@@ -143,6 +147,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     aiQuestionsOverride,
     aiQuestionWindowOverride,
     unattendedOverride,
+    fastTrackOverride,
+    fastTrackInterviewOverride,
     existingStateAction,
   })
   const closeView = onBack ?? onClose
@@ -159,6 +165,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     aiQuestionsOverride,
     aiQuestionWindowOverride,
     unattendedOverride,
+    fastTrackOverride,
+    fastTrackInterviewOverride,
     gitHookPolicy,
     ignoreMode,
     existingStateAction,
@@ -189,6 +197,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
       if (saved.aiQuestionsOverride !== undefined) setAiQuestionsOverride(saved.aiQuestionsOverride)
       if (saved.aiQuestionWindowOverride !== undefined) setAiQuestionWindowOverride(saved.aiQuestionWindowOverride)
       if (saved.unattendedOverride !== undefined) setUnattendedOverride(saved.unattendedOverride)
+      if (saved.fastTrackOverride !== undefined) setFastTrackOverride(saved.fastTrackOverride)
+      if (saved.fastTrackInterviewOverride !== undefined) setFastTrackInterviewOverride(saved.fastTrackInterviewOverride)
     }
     const applySavedAdvancedSettings = (saved: ExistingProjectPreview) => {
       if (saved.manualQaOverride !== undefined) setManualQaOverride(resolveProjectManualQa(saved.manualQaOverride, profileManualQaEnabled))
@@ -281,6 +291,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
       aiQuestionsOverride,
       aiQuestionWindowOverride,
       unattendedOverride,
+      fastTrackOverride,
+      fastTrackInterviewOverride,
       gitHookPolicy: nextGitHookPolicy,
       ignoreMode: nextIgnoreMode,
       existingStateAction,
@@ -288,7 +300,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     setManualQaOverride(nextManualQaOverride)
     setGitHookPolicy(nextGitHookPolicy)
     setIgnoreMode(nextIgnoreMode)
-  }, [aiQuestionWindowOverride, aiQuestionsOverride, color, existingStateAction, folder, icon, ignoreMode, isEditing, manualQaOverride, name, onDirtyChange, profile, shortname, unattendedOverride])
+  }, [aiQuestionWindowOverride, aiQuestionsOverride, color, existingStateAction, fastTrackInterviewOverride, fastTrackOverride, folder, icon, ignoreMode, isEditing, manualQaOverride, name, onDirtyChange, profile, shortname, unattendedOverride])
 
   useEffect(() => {
     if (projectBaselineRef.current === null) {
@@ -337,6 +349,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
         aiQuestionsOverride,
         aiQuestionWindowOverride,
         unattendedOverride,
+        fastTrackOverride,
+        fastTrackInterviewOverride,
         ...(restoreMode ? { existingStateAction } : {}),
       },
       {
@@ -371,6 +385,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
         aiQuestionsOverride,
         aiQuestionWindowOverride,
         unattendedOverride,
+        fastTrackOverride,
+        fastTrackInterviewOverride,
       },
       {
         onSuccess: (updated: Project) => {
@@ -489,6 +505,10 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
             onAiQuestionWindowChange={setAiQuestionWindowOverride}
             unattendedOverride={unattendedOverride}
             onUnattendedChange={setUnattendedOverride}
+            fastTrackOverride={fastTrackOverride}
+            onFastTrackChange={setFastTrackOverride}
+            fastTrackInterviewOverride={fastTrackInterviewOverride}
+            onFastTrackInterviewChange={setFastTrackInterviewOverride}
             gitHookPolicy={gitHookPolicy}
             onGitHookPolicyChange={setGitHookPolicy}
             ignoreMode={ignoreMode}

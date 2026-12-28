@@ -14,7 +14,7 @@ import { getProjectDbPath } from '../../storage/paths'
 import { safeAtomicWrite } from '../../io/atomicWrite'
 import { contentSha256 } from '../../lib/contentHash'
 import { sendTicketEvent } from '../../machines/persistence'
-import { saveExecutionSetupPlan } from '../../phases/executionSetupPlan/document'
+import { publishExecutionSetupPlanGeneration, saveExecutionSetupPlan } from '../../phases/executionSetupPlan/document'
 import { lockExecutionSetupPlanDetectedHooks } from '../../phases/executionSetupPlan/hookEvidence'
 import {
   buildPersistedBatch,
@@ -116,9 +116,9 @@ function writeSetupReport(ticketId: string, ready: boolean) {
   }))
 }
 
-function saveSetupPlan(ticketId: string, externalId: string) {
+function setupPlan(ticketId: string, externalId: string) {
   const command = { mode: 'process' as const, program: 'npm', args: ['ci'], cwd: '.', env: {} }
-  saveExecutionSetupPlan(ticketId, lockExecutionSetupPlanDetectedHooks(ticketId, {
+  return lockExecutionSetupPlanDetectedHooks(ticketId, {
     schemaVersion: 1,
     ticketId: externalId,
     artifact: 'execution_setup_plan',
@@ -134,7 +134,20 @@ function saveSetupPlan(ticketId: string, externalId: string) {
     projectCommands: { prepare: [command], testFull: [], lintFull: [], typecheckFull: [] },
     qualityGatePolicy: { tests: 'bead-test-commands-first', lint: 'impacted-or-package', typecheck: 'impacted-or-package', fullProjectFallback: 'never-block-on-unrelated-baseline' },
     cautions: [],
-  }))
+  })
+}
+
+function saveSetupPlan(ticketId: string, externalId: string) {
+  saveExecutionSetupPlan(ticketId, setupPlan(ticketId, externalId))
+}
+
+/** As generation hands a ready plan to approval. */
+function publishSetupPlan(ticketId: string, externalId: string) {
+  writeSetupReport(ticketId, true)
+  publishExecutionSetupPlanGeneration(ticketId, {
+    status: 'draft', ready: true, source: 'auto', errors: [], generatedAt: '2026-01-01T00:00:00.000Z',
+    generatedBy: 'openai/gpt-5-mini', modelOutput: '', plan: setupPlan(ticketId, externalId),
+  }, [])
 }
 
 describe('unattended driver gates', () => {
@@ -299,6 +312,51 @@ describe('unattended driver gates', () => {
 
     expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('keeps coming back')
     expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
+  })
+
+  it('approves a valid setup plan for a Fast Track ticket and records Fast Track as the approver', async () => {
+    const { ticket } = await setupTicket('WAITING_EXECUTION_SETUP_APPROVAL')
+    patchTicket(ticket.id, { lockedUnattendedEnabled: false, lockedFastTrackEnabled: true })
+    publishSetupPlan(ticket.id, ticket.externalId)
+    expect(listUnattendedTicketsAt(['WAITING_EXECUTION_SETUP_APPROVAL', 'WAITING_BEADS_APPROVAL']))
+      .toEqual([{ id: ticket.id, status: 'WAITING_EXECUTION_SETUP_APPROVAL' }])
+
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toBeNull()
+
+    expect(status(ticket.id)).toBe('PREPARING_EXECUTION_ENV')
+    expect(receipt(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL').approved_by).toBe('fast_track')
+
+    for (let round = 0; round < 2; round += 1) {
+      patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
+      await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')
+    }
+    patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('keeps coming back')
+  })
+
+  it('leaves a failed or pulled-back setup plan of a Fast Track ticket for a person', async () => {
+    const { ticket } = await setupTicket('WAITING_EXECUTION_SETUP_APPROVAL')
+    patchTicket(ticket.id, { lockedUnattendedEnabled: false, lockedFastTrackEnabled: true })
+
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('taken back for editing')
+    writeSetupReport(ticket.id, false)
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('did not pass validation')
+
+    expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
+    expect(sendTicketEvent).not.toHaveBeenCalled()
+  })
+
+  it('leaves a setup plan that changed after it was generated to a person, on a Fast Track ticket', async () => {
+    const { ticket } = await setupTicket('WAITING_EXECUTION_SETUP_APPROVAL')
+    patchTicket(ticket.id, { lockedUnattendedEnabled: false, lockedFastTrackEnabled: true })
+    publishSetupPlan(ticket.id, ticket.externalId)
+    // A person saves an edit, or the approval route refreshes the host and hook evidence.
+    saveExecutionSetupPlan(ticket.id, { ...setupPlan(ticket.id, ticket.externalId), summary: 'Edited.' })
+
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('changed after it was generated')
+
+    expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
+    expect(sendTicketEvent).not.toHaveBeenCalled()
   })
 
   it('leaves a setup plan that a person pulled back for editing', async () => {

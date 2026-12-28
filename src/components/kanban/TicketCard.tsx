@@ -56,6 +56,8 @@ interface TicketCardProps {
       stoppedAt: string | null
     } | null
     completionDisposition?: 'merged' | 'closed_unmerged' | null
+    effectiveFastTrackEnabled?: boolean
+    effectiveFastTrackInterviewEnabled?: boolean
     /**
      * Required, because every ticket the board renders comes out of the query
      * cache and the boundary normaliser fills this in — including for a server
@@ -172,7 +174,7 @@ export function TicketCard({ ticket, projectColor, projectIcon, projectName, sea
   const hasPendingAIQuestion = (ticket.pendingQuestions?.requestCount ?? 0) > 0
   const kanbanPhase = resolveKanbanPhase(ticket.status, { hasPendingQuestion: hasPendingAIQuestion })
   const isInProgress = !isTerminal && kanbanPhase === 'in_progress'
-  const workflowRingProgress = getWorkflowRingProgress(ticket.status)
+  const workflowRingProgress = getWorkflowRingProgress(ticket.status, ticket)
   const beadsDiagnostics = ticket.runtime.beadsDiagnostics
   const hasBeadTrackerDamage = Boolean(
     beadsDiagnostics
@@ -198,6 +200,7 @@ export function TicketCard({ ticket, projectColor, projectIcon, projectName, sea
     currentBead,
     totalBeads,
     errorMessage: ticket.errorMessage,
+    fastTrack: ticket.effectiveFastTrackEnabled,
   })
   const errorSignature = getErrorTicketSignature(ticket)
   const needsInputSignature = getNeedsInputSignature(ticket)

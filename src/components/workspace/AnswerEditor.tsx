@@ -87,6 +87,19 @@ export function AnswerEditor({
   questionRefs,
   currentBatch,
 }: AnswerEditorProps) {
+  const isFastTrack = currentBatch.source === 'fast_track'
+  // Fast Track has no PRD to fill skipped answers in, so the model writing the plan decides them.
+  const skipText = isFastTrack
+    ? {
+        note: 'The model writing the plan decides it, reading whatever you write below.',
+        placeholder: 'Optional. The model writing the plan gets to read it.',
+        help: 'Saved with the interview, and given to the model that writes the plan.',
+      }
+    : {
+        note: 'A model answers it later, reading whatever you write below.',
+        placeholder: 'Optional. The model answering this question gets to read it.',
+        help: 'Saved with the interview, and given to the model that fills this answer in.',
+      }
   return (
     <>
       {currentBatch.aiCommentary && (
@@ -99,7 +112,9 @@ export function AnswerEditor({
         <CardHeader className="py-3">
           <div className="flex items-center justify-between gap-3">
             <CardTitle className="text-sm">
-              {currentBatch.source === 'coverage'
+              {isFastTrack
+                ? 'Fast Track Questions'
+                : currentBatch.source === 'coverage'
                 ? `Coverage Follow-up${currentBatch.roundNumber ? ` · Round ${currentBatch.roundNumber}` : ''}`
                 : currentBatch.isFinalFreeForm
                   ? 'Final Question'
@@ -169,7 +184,7 @@ export function AnswerEditor({
                 {isSkipped ? (
                   <div className="space-y-2">
                     <div className="flex items-center gap-2">
-                      <p className="text-[11px] italic text-muted-foreground">This question will be skipped. A model answers it later, reading whatever you write below.</p>
+                      <p className="text-[11px] italic text-muted-foreground">This question will be skipped. {skipText.note}</p>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -185,8 +200,8 @@ export function AnswerEditor({
                       value={batchSkipReasons[question.id] ?? ''}
                       onChange={(value) => { onSkipReasonChange(question.id, value) }}
                       disabled={isBusy}
-                      placeholder="Optional. The model answering this question gets to read it."
-                      help="Saved with the interview, and given to the model that fills this answer in."
+                      placeholder={skipText.placeholder}
+                      help={skipText.help}
                     />
                   </div>
                 ) : isChoiceQ && question.options && question.options.length > 0 ? (

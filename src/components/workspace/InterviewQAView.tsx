@@ -39,6 +39,8 @@ function groupHistory(questions: InterviewQuestionView[]) {
 }
 
 export function InterviewQAView({ ticket }: InterviewQAViewProps) {
+  // Fast Track has one batch, then goes straight to planning: no coverage, approval or PRD.
+  const isFastTrack = ticket.effectiveFastTrackEnabled === true
   const { data: interviewData, isLoading } = useInterviewQuestions(ticket.id)
   const { mutateAsync: editAnswerMutation, isPending: isEditingAnswer } = useEditInterviewAnswer()
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null)
@@ -212,7 +214,7 @@ export function InterviewQAView({ ticket }: InterviewQAViewProps) {
       <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
         <div className="text-center space-y-2">
           <LoadingText text="Starting AI interview session" className="text-sm font-medium animate-pulse" />
-          <p className="text-[10px]">The winning AI model is preparing questions.</p>
+          <p className="text-[10px]">{isFastTrack ? 'Loading your questions.' : 'The winning AI model is preparing questions.'}</p>
         </div>
       </div>
     )
@@ -225,7 +227,7 @@ export function InterviewQAView({ ticket }: InterviewQAViewProps) {
         <Card className="max-w-sm">
           <CardContent className="py-6 text-center space-y-2">
             <p className="text-sm font-medium text-foreground">Interview Complete</p>
-            <p className="text-xs">The normalized interview artifact is ready. Moving to coverage verification…</p>
+            <p className="text-xs">{isFastTrack ? 'Your answers are saved. Writing the bead plan…' : 'The normalized interview artifact is ready. Moving to coverage verification…'}</p>
           </CardContent>
         </Card>
       </div>
@@ -273,9 +275,9 @@ export function InterviewQAView({ ticket }: InterviewQAViewProps) {
             <DialogTitle>Skip Remaining Interview Questions</DialogTitle>
             <DialogDescription>
               This keeps the answers you already submitted, preserves anything currently typed in this batch,
-              marks every other unanswered interview question as skipped, and moves the ticket to Interview Approval.
-              The skipped questions are answered by AI models at the start of the PRD phase. Those models
-              get to read whatever you write below.
+              marks every other unanswered interview question as skipped, {isFastTrack
+                ? 'and starts planning. The model writing the bead plan decides the skipped questions and reads whatever you write below.'
+                : 'and moves the ticket to Interview Approval. The skipped questions are answered by AI models at the start of the PRD phase. Those models get to read whatever you write below.'}
             </DialogDescription>
           </DialogHeader>
           <SkipReasonField
@@ -294,7 +296,7 @@ export function InterviewQAView({ ticket }: InterviewQAViewProps) {
               Keep Interview
             </Button>
             <Button variant="destructive" size="sm" onClick={onConfirmSkipAll} disabled={isBusy}>
-              {isSkipping ? <LoadingText text="Skipping" /> : 'Skip to Approval'}
+              {isSkipping ? <LoadingText text="Skipping" /> : isFastTrack ? 'Skip to Planning' : 'Skip to Approval'}
             </Button>
           </div>
         </DialogContent>

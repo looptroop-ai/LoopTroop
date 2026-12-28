@@ -1,4 +1,4 @@
-export type InterviewBatchSource = 'prom4' | 'coverage'
+export type InterviewBatchSource = 'prom4' | 'coverage' | 'fast_track'
 
 export type InterviewQuestionSource =
   | 'compiled'

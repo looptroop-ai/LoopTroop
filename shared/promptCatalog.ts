@@ -31,6 +31,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
   { id: 'PROM1', status: 'COUNCIL_DELIBERATING', order: 0 },
   { id: 'PROM2', status: 'COUNCIL_VOTING_INTERVIEW', order: 0 },
   { id: 'PROM3', status: 'COMPILING_INTERVIEW', order: 0 },
+  { id: 'PROM_FAST_TRACK_INTERVIEW', status: 'COMPILING_INTERVIEW', step: 'Fast Track', order: 1 },
   { id: 'PROM4', status: 'WAITING_INTERVIEW_ANSWERS', order: 0 },
   { id: 'PROM5', status: 'VERIFYING_INTERVIEW_COVERAGE', order: 0 },
 
@@ -42,6 +43,7 @@ export const PROMPT_CATALOG: PromptCatalogEntry[] = [
   { id: 'PROM13b', status: 'VERIFYING_PRD_COVERAGE', step: 'Applying coverage fixes', order: 1 },
 
   { id: 'PROM20', status: 'DRAFTING_BEADS', order: 0 },
+  { id: 'PROM_FAST_TRACK_PLAN', status: 'DRAFTING_BEADS', step: 'Fast Track', order: 1 },
   { id: 'PROM21', status: 'COUNCIL_VOTING_BEADS', order: 0 },
   { id: 'PROM22', status: 'REFINING_BEADS', order: 0 },
   { id: 'PROM23', status: 'VERIFYING_BEADS_COVERAGE', order: 0 },

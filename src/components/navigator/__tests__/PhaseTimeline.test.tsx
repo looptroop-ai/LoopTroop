@@ -19,6 +19,32 @@ describe('PhaseTimeline', () => {
     expect(screen.queryByText('Errors')).not.toBeInTheDocument()
   })
 
+  it('leaves out the statuses and groups a Fast Track ticket never visits', () => {
+    const ticket = makeTicket({ status: 'DRAFT', effectiveFastTrackEnabled: true, effectiveFastTrackInterviewEnabled: true })
+    renderWithProviders(<PhaseTimeline currentStatus="DRAFT" ticket={ticket} />)
+
+    expect(screen.queryByText('Specs (PRD)')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText('Interview'))
+    expect(screen.getByText(/Interviewing/)).toBeInTheDocument()
+    expect(screen.queryByText('Voting on Questions')).not.toBeInTheDocument()
+    expect(screen.queryByText('Approving Interview')).not.toBeInTheDocument()
+  })
+
+  it('drops the Interview group when Fast Track runs without an interview', () => {
+    const ticket = makeTicket({ status: 'DRAFT', effectiveFastTrackEnabled: true, effectiveFastTrackInterviewEnabled: false })
+    renderWithProviders(<PhaseTimeline currentStatus="DRAFT" ticket={ticket} />)
+
+    expect(screen.queryByText('Interview')).not.toBeInTheDocument()
+    expect(screen.getByText('Blueprint (Beads)')).toBeInTheDocument()
+  })
+
+  it('never hides the current status', () => {
+    const ticket = makeTicket({ status: 'DRAFTING_PRD', effectiveFastTrackEnabled: true })
+    renderWithProviders(<PhaseTimeline currentStatus="DRAFTING_PRD" ticket={ticket} />)
+
+    expect(screen.getByText('Specs (PRD)')).toBeInTheDocument()
+  })
+
   it('shows Draft as active when currentStatus is DRAFT', () => {
     renderWithProviders(<PhaseTimeline currentStatus="DRAFT" />)
     // Planning group should be auto-expanded for DRAFT

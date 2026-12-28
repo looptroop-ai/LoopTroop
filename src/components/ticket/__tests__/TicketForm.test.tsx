@@ -146,7 +146,7 @@ describe('TicketForm', () => {
 
     fireEvent.click(within(unattended).getByRole('radio', { name: 'On' }))
 
-    expect(unattended.parentElement).toHaveTextContent('While this is On, Manual QA and AI questions are Off.')
+    expect(unattended.parentElement).toHaveTextContent('While this is On, Manual QA, AI questions and the Fast Track interview are Off.')
     for (const radio of [...manualQa(), ...questions()]) expect(radio).toBeDisabled()
     // What is shown is what Start will lock, not the project's inherited choice.
     expect(screen.getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
@@ -155,6 +155,33 @@ describe('TicketForm', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create Ticket' }))
     expect(mockUseCreateTicket().mutate).toHaveBeenCalledWith(
       expect.objectContaining({ unattendedOverride: true }),
+      expect.any(Object),
+    )
+  })
+
+  it('creates a Fast Track ticket with Manual QA shown Off and AI questions still offered', () => {
+    renderWithProviders(
+      <UIContext.Provider value={makeUIValue()}>
+        <TicketForm onClose={vi.fn()} />
+      </UIContext.Provider>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+    const group = (name: string) => within(screen.getByRole('radiogroup', { name }))
+    for (const radio of group('Fast Track interview setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+
+    fireEvent.click(group('Fast Track setting').getByRole('radio', { name: 'On' }))
+
+    expect(screen.getByRole('radiogroup', { name: 'Fast Track setting' }).parentElement).toHaveTextContent('While this is On, Manual QA is Off.')
+    for (const radio of group('Manual QA setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+    expect(group('Manual QA setting').getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
+    for (const radio of group('AI questions setting').getAllByRole('radio')) expect(radio).toBeEnabled()
+    fireEvent.click(group('Fast Track interview setting').getByRole('radio', { name: 'Off' }))
+    fireEvent.change(screen.getByPlaceholderText('Brief summary of the work'), { target: { value: 'Small fix' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Ticket' }))
+
+    // The project's Manual QA choice is not overwritten by what is shown.
+    expect(mockUseCreateTicket().mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ fastTrackOverride: true, fastTrackInterviewOverride: false, manualQaOverride: null }),
       expect.any(Object),
     )
   })

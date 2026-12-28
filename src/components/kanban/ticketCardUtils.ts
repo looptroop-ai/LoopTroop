@@ -1,5 +1,8 @@
 import { STATUS_ORDER } from '@/lib/workflowMeta'
 import { resolveKanbanPhase } from '@shared/kanbanPhase'
+import { isPhaseSkippedByFastTrack } from '@shared/fastTrack'
+
+type FastTrackFlags = Parameters<typeof isPhaseSkippedByFastTrack>[1]
 
 export function getStatusColor(status: string): string {
   if (status === 'BLOCKED_ERROR') {
@@ -38,20 +41,22 @@ export function formatRelativeDateChip(dateStr: string): string {
 }
 
 
-export function getStatusProgress(status: string): number | null {
+export function getStatusProgress(status: string, ticket: FastTrackFlags = {}): number | null {
   if (status === 'BLOCKED_ERROR') return null
   // Status-only on purpose: a pending question moves the card's column, not how
   // far through the workflow it is, and the phases skipped here are the two a
   // question can never apply to.
   const phase = resolveKanbanPhase(status)
   if (phase === 'todo' || phase === 'done') return null
-  const idx = STATUS_ORDER.indexOf(status)
+  // A Fast Track ticket never visits some statuses, so they are not part of its length.
+  const order = STATUS_ORDER.filter((id) => id === status || !isPhaseSkippedByFastTrack(id, ticket))
+  const idx = order.indexOf(status)
   if (idx === -1) return null
-  return Math.round(((idx + 1) / STATUS_ORDER.length) * 100)
+  return Math.round(((idx + 1) / order.length) * 100)
 }
 
-export function getWorkflowRingProgress(status: string): { percent: number; label: string } | null {
-  const phase = getStatusProgress(status)
+export function getWorkflowRingProgress(status: string, ticket?: FastTrackFlags): { percent: number; label: string } | null {
+  const phase = getStatusProgress(status, ticket)
   if (phase === null) return null
   return { percent: phase, label: 'Workflow progress' }
 }

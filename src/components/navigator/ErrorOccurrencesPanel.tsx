@@ -116,7 +116,8 @@ export function ErrorOccurrencesPanel({
   const statusLabelOptions = useMemo(() => ({
     currentBead: ticket.runtime.currentBead ?? ticket.currentBead,
     totalBeads: ticket.runtime.totalBeads ?? ticket.totalBeads,
-  }), [ticket.currentBead, ticket.runtime.currentBead, ticket.runtime.totalBeads, ticket.totalBeads])
+    fastTrack: ticket.effectiveFastTrackEnabled,
+  }), [ticket.currentBead, ticket.effectiveFastTrackEnabled, ticket.runtime.currentBead, ticket.runtime.totalBeads, ticket.totalBeads])
 
   if (!shouldShowPanel) return null
 

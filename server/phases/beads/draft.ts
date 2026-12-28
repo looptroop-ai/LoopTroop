@@ -1,7 +1,7 @@
 import type { OpenCodeAdapter } from '../../opencode/adapter'
 import type { CouncilMember, DraftPhaseResult, DraftProgressEvent } from '../../council/types'
 import { generateDrafts } from '../../council/drafter'
-import { buildPromptFromTemplate, PROM20, PROM21, PROM22 } from '../../prompts/index'
+import { buildPromptFromTemplate, PROM20, PROM21, PROM22, type PromptTemplate } from '../../prompts/index'
 import type { Message, PromptPart, StreamEvent } from '../../opencode/types'
 import { buildMinimalContext } from '../../opencode/contextBuilder'
 import type { TicketState } from '../../opencode/contextBuilder'
@@ -29,6 +29,8 @@ export async function draftBeads(
     maxStructuredRetries?: number
     ticketId?: string
     phaseAttempt?: number
+    /** Fast Track drafts from its own prompt, without a PRD. Defaults to PROM20. */
+    template?: PromptTemplate
   },
   signal?: AbortSignal,
   onOpenCodeSessionLog?: (entry: {
@@ -51,7 +53,8 @@ export async function draftBeads(
   }) => void,
   onDraftProgress?: (entry: DraftProgressEvent) => void,
 ): Promise<DraftPhaseResult> {
-  const promptContent = buildPromptFromTemplate(PROM20, ticketContext)
+  const template = options.template ?? PROM20
+  const promptContent = buildPromptFromTemplate(template, ticketContext)
 
   const draftRun = await generateDrafts(
     adapter,
@@ -64,7 +67,7 @@ export async function draftBeads(
     onOpenCodeStreamEvent,
     onDraftProgress,
     (content) => {
-      const result = normalizeBeadSubsetYamlOutput(content, undefined, { repoRoot: projectPath })
+      const result = normalizeBeadSubsetYamlOutput(content, undefined, { repoRoot: projectPath, withoutPrd: template !== PROM20 })
       if (!result.ok) {
         throw attachStructuredRetryDiagnostic(
           new Error(result.error),
@@ -90,10 +93,10 @@ export async function draftBeads(
       ticketId: options.ticketId,
       phase: 'DRAFTING_BEADS',
       phaseAttempt: options.phaseAttempt,
-      toolPolicy: PROM20.toolPolicy,
+      toolPolicy: template.toolPolicy,
       onPromptDispatched: onOpenCodePromptDispatched,
       maxStructuredRetries: options.maxStructuredRetries,
-      structuredRetrySchemaReminder: PROM20.outputFormat,
+      structuredRetrySchemaReminder: template.outputFormat,
     },
   )
 

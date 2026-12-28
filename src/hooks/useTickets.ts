@@ -208,6 +208,12 @@ export interface Ticket {
   unattendedOverride?: boolean | null
   effectiveUnattendedEnabled?: boolean
   effectiveUnattendedSource?: SettingSource
+  fastTrackOverride?: boolean | null
+  fastTrackInterviewOverride?: boolean | null
+  effectiveFastTrackEnabled?: boolean
+  effectiveFastTrackSource?: SettingSource
+  effectiveFastTrackInterviewEnabled?: boolean
+  effectiveFastTrackInterviewSource?: SettingSource
   effectiveAiQuestionsEnabled?: boolean
   effectiveAiQuestionsSource?: SettingSource
   effectiveAiQuestionWindow?: number
@@ -255,6 +261,8 @@ interface CreateTicketInput {
   aiQuestionsOverride?: boolean | null
   aiQuestionWindowOverride?: number | null
   unattendedOverride?: boolean | null
+  fastTrackOverride?: boolean | null
+  fastTrackInterviewOverride?: boolean | null
 }
 
 interface TicketActionResponse {
@@ -310,6 +318,7 @@ async function createTicket(input: CreateTicketInput): Promise<Ticket> {
 type UpdateTicketInput = Partial<Pick<
   Ticket,
   'title' | 'description' | 'priority' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'unattendedOverride'
+  | 'fastTrackOverride' | 'fastTrackInterviewOverride'
 >>
 
 async function updateTicket(id: string, input: UpdateTicketInput): Promise<Ticket> {

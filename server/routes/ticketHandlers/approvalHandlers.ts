@@ -72,7 +72,7 @@ function staleApprovalResponse(c: Context, err: StaleArtifactApprovalError) {
   }, 409)
 }
 
-const APPROVER_LABELS = { user: 'user', unattended: 'unattended mode' } as const
+const APPROVER_LABELS = { user: 'user', unattended: 'unattended mode', fast_track: 'Fast Track' } as const
 
 class MissingArtifactSavePreconditionError extends Error {}
 
@@ -136,6 +136,8 @@ export async function handlePutPrd(c: Context) {
   if (!ticket) return c.json({ error: 'Ticket not found' }, 404)
   const mockResponse = rejectDisplayOnlyMockTicket(c, ticket)
   if (mockResponse) return mockResponse
+  // Fast Track has no PRD review to restart from.
+  if (ticket.lockedFastTrackEnabled) return c.json({ error: 'Fast Track tickets have no PRD approval to edit' }, 409)
   if (!isStatusAtOrPast(ticket.status, 'WAITING_PRD_APPROVAL') || !isBeforeExecution(ticket.status, ticket.previousStatus)) {
     return c.json({ error: 'Ticket is not in a state where PRD can be edited' }, 409)
   }

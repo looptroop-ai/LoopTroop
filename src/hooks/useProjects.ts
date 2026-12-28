@@ -30,6 +30,8 @@ interface Project {
   manualQaOverride?: boolean | null
   aiQuestionsOverride?: boolean | null
   unattendedOverride?: boolean | null
+  fastTrackOverride?: boolean | null
+  fastTrackInterviewOverride?: boolean | null
   /** Milliseconds, or null to inherit the profile's wait. */
   aiQuestionWindowOverride?: number | null
   ignoreMode: IgnoreMode
@@ -51,6 +53,8 @@ interface ExistingProjectPreview {
   manualQaOverride?: boolean | null
   aiQuestionsOverride?: boolean | null
   unattendedOverride?: boolean | null
+  fastTrackOverride?: boolean | null
+  fastTrackInterviewOverride?: boolean | null
   aiQuestionWindowOverride?: number | null
   ignoreMode?: IgnoreMode
 }
@@ -74,6 +78,8 @@ interface CreateProjectInput {
   manualQaOverride?: boolean | null
   aiQuestionsOverride?: boolean | null
   unattendedOverride?: boolean | null
+  fastTrackOverride?: boolean | null
+  fastTrackInterviewOverride?: boolean | null
   aiQuestionWindowOverride?: number | null
   existingStateAction?: ExistingStateAction
   ignoreMode?: IgnoreMode
@@ -175,6 +181,7 @@ async function createProject(input: CreateProjectInput): Promise<Project> {
 type UpdateProjectInput = Partial<Pick<
   Project,
   'name' | 'icon' | 'color' | 'executionSetupTimeout' | 'gitHookPolicy' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'unattendedOverride'
+  | 'fastTrackOverride' | 'fastTrackInterviewOverride'
 >>
 
 async function updateProject(id: number, input: UpdateProjectInput): Promise<Project> {

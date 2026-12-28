@@ -7,6 +7,7 @@ import { ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { getStatusDescription, getStatusUserLabel } from '@/lib/workflowMeta'
 import { resolveKanbanPhase } from '@shared/kanbanPhase'
+import { isPhaseSkippedByFastTrack } from '@shared/fastTrack'
 import { useWorkflowMeta } from '@/hooks/useWorkflowMeta'
 import type { Ticket } from '@/hooks/useTickets'
 
@@ -161,7 +162,7 @@ function getPhaseLabel(phaseId: string, ticket?: Ticket): string {
     })
   }
 
-  return getStatusUserLabel(phaseId)
+  return getStatusUserLabel(phaseId, { fastTrack: ticket?.effectiveFastTrackEnabled })
 }
 
 export function PhaseTimeline({
@@ -175,14 +176,21 @@ export function PhaseTimeline({
   ticket,
 }: PhaseTimelineProps) {
   const { groups, phases } = useWorkflowMeta()
-  const visiblePhases = useMemo(
-    () => phases.filter((phase) => showBlockedErrorPhase || phase.id !== 'BLOCKED_ERROR'),
-    [phases, showBlockedErrorPhase],
-  )
   const currentTimelineStatus = useMemo(() => {
     if (showBlockedErrorPhase || currentStatus !== 'BLOCKED_ERROR') return currentStatus
     return previousStatus ?? currentStatus
   }, [currentStatus, previousStatus, showBlockedErrorPhase])
+  // Only the two flags: the ticket object changes on every refetch, which would reset the open groups.
+  const fastTrack = ticket?.effectiveFastTrackEnabled
+  const fastTrackInterview = ticket?.effectiveFastTrackInterviewEnabled
+  // A Fast Track ticket never visits some statuses, so they are left out rather than shown as skipped.
+  const visiblePhases = useMemo(
+    () => phases.filter((phase) => (showBlockedErrorPhase || phase.id !== 'BLOCKED_ERROR') && (
+      phase.id === currentStatus || phase.id === currentTimelineStatus
+      || !isPhaseSkippedByFastTrack(phase.id, { effectiveFastTrackEnabled: fastTrack, effectiveFastTrackInterviewEnabled: fastTrackInterview })
+    )),
+    [currentStatus, currentTimelineStatus, fastTrack, fastTrackInterview, phases, showBlockedErrorPhase],
+  )
   const phaseGroups = useMemo(() => groups
     .map((group) => ({
       id: group.id,

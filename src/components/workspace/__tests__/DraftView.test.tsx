@@ -187,6 +187,8 @@ describe('DraftView', () => {
     const advanced = within(requireElement(advancedButton.parentElement, 'draft Advanced section'))
     expect(advanced.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
       `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#unattended-mode`,
+      `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#fast-track`,
+      `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#fast-track-interview`,
       `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#manual-qa`,
       `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#ai-questions`,
       `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#ai-question-wait`,
@@ -253,6 +255,41 @@ describe('DraftView', () => {
     ))
     for (const radio of manualQa()) expect(radio).toBeDisabled()
     for (const radio of within(screen.getByRole('radiogroup', { name: 'AI questions setting' })).getAllByRole('radio')) expect(radio).toBeDisabled()
+  })
+
+  it('saves Fast Track and its interview choice on a draft, with Manual QA shown Off', async () => {
+    const draft = makeTicket({ availableActions: ['start', 'cancel'], fastTrackOverride: null, fastTrackInterviewOverride: null })
+    const url = `/api/tickets/${encodeURIComponent(TEST.ticketId)}`
+    const fetchMock = mockFetch((requestUrl, init) => {
+      if (requestUrl === url && init?.method === 'PATCH') return createJsonResponse({ ...draft, ...JSON.parse(String(init.body)) })
+      throw new Error(`Unhandled fetch: ${requestUrl}`)
+    })
+    renderWithProviders(<DraftView ticket={draft} />)
+    expect(await screen.findByText('Current Council Members')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+    const group = (name: string) => within(screen.getByRole('radiogroup', { name }))
+    await waitFor(() => expect(group('Fast Track setting').getByRole('radio', { name: 'On' })).toBeEnabled())
+    for (const radio of group('Fast Track interview setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+
+    fireEvent.click(group('Fast Track setting').getByRole('radio', { name: 'On' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ fastTrackOverride: true }) })))
+    for (const radio of group('Manual QA setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+    expect(group('Manual QA setting').getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(group('Fast Track interview setting').getByRole('radio', { name: 'Off' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ fastTrackInterviewOverride: false }) })))
+  })
+
+  it('lists only the model that will run for a Fast Track draft', async () => {
+    mockFetch((requestUrl) => { throw new Error(`Unhandled fetch: ${requestUrl}`) })
+    renderWithProviders(<DraftView ticket={makeTicket({ availableActions: ['start', 'cancel'], effectiveFastTrackEnabled: true })} />)
+
+    expect(await screen.findByText('Current Model')).toBeInTheDocument()
+    expect(await screen.findByText(profileData.mainImplementer)).toBeInTheDocument()
+    expect(screen.queryByText('openai/gpt-5.3-codex')).not.toBeInTheDocument()
+    expect(screen.queryByText('Current Council Members')).not.toBeInTheDocument()
   })
 
   it('preserves an invalid wait and explains blocked Start while Advanced is collapsed', async () => {
@@ -496,7 +533,8 @@ describe('DraftView', () => {
     await act(async () => { started.resolve() })
     expect(await screen.findByRole('alert')).toHaveTextContent('Start rejected.')
     await waitFor(() => expect(input).toBeEnabled())
-    for (const radio of radios) expect(radio).toBeEnabled()
+    // The Fast Track interview stays disabled while Fast Track is Off.
+    for (const radio of radios.filter((radio) => !radio.id.startsWith('draft-fast-track-interview'))) expect(radio).toBeEnabled()
     expect(input).toHaveValue(5)
   })
 

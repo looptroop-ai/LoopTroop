@@ -319,7 +319,8 @@ describe('ProfileSetup', () => {
         </TooltipProvider>
       </QueryClientProvider>,
     )
-    for (const control of fields.querySelectorAll('input, button')) {
+    // The Fast Track interview stays disabled until Fast Track is On.
+    for (const control of fields.querySelectorAll('input, button:not([id^="profile-fast-track-interview"])')) {
       expect(control).toBeEnabled()
     }
     fireEvent.change(responseTimeout, { target: { value: '60' } })
@@ -682,7 +683,17 @@ describe('ProfileSetup', () => {
     expect(screen.getByRole('radio', { name: 'Run' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('radio', { name: 'Run' })).toHaveAttribute('data-state', 'checked')
     const docsLinks = screen.getAllByRole('link', { name: /Open documentation for / })
-    expect(docsLinks).toHaveLength(27)
+    expect(docsLinks).toHaveLength(29)
+
+    expect(screen.getByRole('link', { name: 'Open documentation for Fast Track' })).toHaveAttribute(
+      'href',
+      `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#fast-track`,
+    )
+
+    expect(screen.getByRole('link', { name: 'Open documentation for Fast Track interview' })).toHaveAttribute(
+      'href',
+      `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#fast-track-interview`,
+    )
 
     expect(screen.getByRole('link', { name: 'Open documentation for Unattended mode' })).toHaveAttribute(
       'href',
@@ -833,6 +844,54 @@ describe('ProfileSetup', () => {
 
     await waitFor(() => expect(updateProfileMutate).toHaveBeenCalledWith(
       expect.objectContaining({ unattendedEnabled: true }),
+      expect.anything(),
+    ))
+  })
+
+  it('turns Fast Track on and shows Manual QA Off without changing the saved Manual QA choice', async () => {
+    profileForTest = { ...existingProfile, manualQaEnabled: true }
+    await renderProfileSetup()
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
+    const group = (name: string) => within(screen.getByRole('radiogroup', { name }))
+    // Off: the interview choice is shown but cannot be changed.
+    for (const radio of group('Fast Track interview setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+    expect(screen.getByText('Used only when Fast Track is On.')).toBeInTheDocument()
+
+    fireEvent.click(group('Fast Track setting').getByRole('radio', { name: 'On' }))
+
+    expect(screen.getByText('While this is On, Manual QA is Off.')).toBeInTheDocument()
+    for (const radio of group('Manual QA setting').getAllByRole('radio')) expect(radio).toBeDisabled()
+    expect(group('Manual QA setting').getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
+    for (const radio of group('AI questions setting').getAllByRole('radio')) expect(radio).toBeEnabled()
+    fireEvent.click(group('Fast Track interview setting').getByRole('radio', { name: 'Off' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateProfileMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ fastTrackEnabled: true, fastTrackInterviewEnabled: false, manualQaEnabled: true }),
+      expect.anything(),
+    ))
+  })
+
+  it('shows what unattended mode turns off without changing the saved choices', async () => {
+    profileForTest = { ...existingProfile, manualQaEnabled: true }
+    await renderProfileSetup()
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
+    const group = (name: string) => within(screen.getByRole('radiogroup', { name }))
+
+    fireEvent.click(group('Unattended mode setting').getByRole('radio', { name: 'On' }))
+
+    for (const name of ['Manual QA setting', 'AI questions setting', 'Fast Track interview setting']) {
+      for (const radio of group(name).getAllByRole('radio')) expect(radio).toBeDisabled()
+    }
+    expect(group('Manual QA setting').getByRole('radio', { name: 'Disabled' })).toHaveAttribute('aria-checked', 'true')
+    expect(group('AI questions setting').getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true')
+    expect(group('Fast Track interview setting').getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByText('Off while Unattended mode is On.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/Set a custom ai question wait/i)).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateProfileMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ unattendedEnabled: true, manualQaEnabled: true, aiQuestionsEnabled: true, fastTrackInterviewEnabled: true }),
       expect.anything(),
     ))
   })

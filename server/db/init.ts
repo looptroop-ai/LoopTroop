@@ -50,6 +50,8 @@ function createAppSchema(compatibility: ReturnType<typeof assertSchemaCompatible
         ai_questions_enabled INTEGER NOT NULL DEFAULT ${PROFILE_DEFAULTS.aiQuestionsEnabled ? 1 : 0},
         ai_question_window INTEGER DEFAULT ${PROFILE_DEFAULTS.aiQuestionWindow},
         unattended_enabled INTEGER NOT NULL DEFAULT ${PROFILE_DEFAULTS.unattendedEnabled ? 1 : 0},
+        fast_track_enabled INTEGER NOT NULL DEFAULT ${PROFILE_DEFAULTS.fastTrackEnabled ? 1 : 0},
+        fast_track_interview_enabled INTEGER NOT NULL DEFAULT ${PROFILE_DEFAULTS.fastTrackInterviewEnabled ? 1 : 0},
         git_hook_policy TEXT NOT NULL DEFAULT '${PROFILE_DEFAULTS.gitHookPolicy}',
         ignore_mode TEXT NOT NULL DEFAULT '${PROFILE_DEFAULTS.ignoreMode}',
         min_council_quorum INTEGER DEFAULT ${PROFILE_DEFAULTS.minCouncilQuorum},

@@ -297,24 +297,7 @@ export const PROM4_FINAL_INTERVIEW_SCHEMA = [
   '  approved_at: ""',
 ].join('\n')
 
-export const PROM4: PromptTemplate = {
-  id: 'PROM4',
-  description: 'Interview Batch Question Prompt',
-  systemRole: 'You are an expert product manager conducting an interview with a user.',
-  task: "Review the user's answers to questions and adjust the upcoming ones to improve coherence and extract missing details.",
-  instructions: [
-    'Batching and Progress: Present batches of 1-3 questions. You MUST vary the batch size — do NOT always use 3. Choose batch size dynamically: use 1 for complex/open-ended/high-priority questions that need focused attention; use 2 for moderately related questions or when the user gave brief/unclear previous answers; use 3 only for simple/clear-cut/factual questions that are tightly related. If in doubt, prefer smaller batches. Show progress (e.g., question 12 of the current planned set, where the total may change), and wait for the user to answer all questions in that batch.',
-    'Compiled Checklist: Treat the compiled questions supplied in context as the primary interview checklist, not as background reference. Use them as the default plan for the interview and keep them actively in mind throughout the conversation.',
-    'Checklist Fidelity: Try to work through the compiled question set faithfully before ending the interview. You may adapt sequencing and wording for coherence, and if a user answer fully resolves one or more future compiled questions, you may skip those future questions instead of asking them redundantly. Stay anchored to the compiled agenda rather than drifting to a much smaller custom subset just because coverage feels strong.',
-    'Adaptation and IDs: You may reorder, rephrase, merge, or lightly split compiled questions when it improves coherence, but keep them tied to the original compiled agenda. When adapting a compiled question, preserve its original compiled question ID whenever possible; use new follow-up IDs only for genuinely new follow-up questions you introduce.',
-    'Auto-Skipping: Do not silently drop compiled questions just because earlier answers seem broadly sufficient. Auto-skip a compiled question only when the user has already answered it implicitly, when a prior answer fully resolves that question, or when it has become clearly redundant or no longer useful to ask, and keep that question accounted for in the final interview results under its compiled ID.',
-    'Adaptive Iteration: After each batch, analyze answers and adjust only upcoming questions when needed. Treat `max_follow_ups` as a hard cap derived from the configured coverage follow-up budget percent. Add follow-up questions only when they are necessary to resolve meaningful ambiguities, update/delete now-redundant questions, and accept skipped answers without re-asking unless the missing answer is critical. Follow-up questions may interleave with compiled questions when they materially improve coherence or unblock later compiled questions. Do not use the follow-up budget unless it materially improves coverage.',
-    CONDITIONAL_REPOSITORY_INSPECTION,
-    INTERVIEW_REPOSITORY_BOUNDARY,
-    'Interactive Repository Grounding: If the user mentions an existing component, behavior, limitation, command, path, or architecture detail, inspect only the directly relevant repository area when confirmation would affect the next batch or a follow-up. Do not explore broadly or delay the interview to inspect the repository.',
-    "Final Free-Form Question: Do not move to the final free-form question just because coverage feels good enough. First work through or explicitly account for the remaining compiled questions, including future compiled questions made unnecessary by earlier answers, and only after the compiled checklist has been answered, skipped, or rendered redundant and no major ambiguity remains, present one final free-form question. Keep the question anchored to 'Anything else to add before PRD generation?' but explicitly tell the user that the next step is interview coverage check, that coverage check may still create targeted follow-up questions if gaps are found, and that there is still an interview approval step before PRD drafting begins.",
-    'Final Output: After the final free-form question is answered or skipped, output the final interview results file in a strict machine-readable format.',
-    `Structured Batch Output: Wrap each intermediate batch response in <INTERVIEW_BATCH> tags containing YAML with these fields:
+const INTERVIEW_BATCH_OUTPUT_RULE = `Structured Batch Output: Wrap each intermediate batch response in <INTERVIEW_BATCH> tags containing YAML with these fields:
   batch_number: (integer, starting at 1)
   progress:
     current: (same as batch_number — the sequential batch index, starting at 1)
@@ -337,7 +320,26 @@ export const PROM4: PromptTemplate = {
         - id: opt1
           label: "PostgreSQL"
         - id: opt2
-          label: "MySQL"`,
+          label: "MySQL"`
+
+export const PROM4: PromptTemplate = {
+  id: 'PROM4',
+  description: 'Interview Batch Question Prompt',
+  systemRole: 'You are an expert product manager conducting an interview with a user.',
+  task: "Review the user's answers to questions and adjust the upcoming ones to improve coherence and extract missing details.",
+  instructions: [
+    'Batching and Progress: Present batches of 1-3 questions. You MUST vary the batch size — do NOT always use 3. Choose batch size dynamically: use 1 for complex/open-ended/high-priority questions that need focused attention; use 2 for moderately related questions or when the user gave brief/unclear previous answers; use 3 only for simple/clear-cut/factual questions that are tightly related. If in doubt, prefer smaller batches. Show progress (e.g., question 12 of the current planned set, where the total may change), and wait for the user to answer all questions in that batch.',
+    'Compiled Checklist: Treat the compiled questions supplied in context as the primary interview checklist, not as background reference. Use them as the default plan for the interview and keep them actively in mind throughout the conversation.',
+    'Checklist Fidelity: Try to work through the compiled question set faithfully before ending the interview. You may adapt sequencing and wording for coherence, and if a user answer fully resolves one or more future compiled questions, you may skip those future questions instead of asking them redundantly. Stay anchored to the compiled agenda rather than drifting to a much smaller custom subset just because coverage feels strong.',
+    'Adaptation and IDs: You may reorder, rephrase, merge, or lightly split compiled questions when it improves coherence, but keep them tied to the original compiled agenda. When adapting a compiled question, preserve its original compiled question ID whenever possible; use new follow-up IDs only for genuinely new follow-up questions you introduce.',
+    'Auto-Skipping: Do not silently drop compiled questions just because earlier answers seem broadly sufficient. Auto-skip a compiled question only when the user has already answered it implicitly, when a prior answer fully resolves that question, or when it has become clearly redundant or no longer useful to ask, and keep that question accounted for in the final interview results under its compiled ID.',
+    'Adaptive Iteration: After each batch, analyze answers and adjust only upcoming questions when needed. Treat `max_follow_ups` as a hard cap derived from the configured coverage follow-up budget percent. Add follow-up questions only when they are necessary to resolve meaningful ambiguities, update/delete now-redundant questions, and accept skipped answers without re-asking unless the missing answer is critical. Follow-up questions may interleave with compiled questions when they materially improve coherence or unblock later compiled questions. Do not use the follow-up budget unless it materially improves coverage.',
+    CONDITIONAL_REPOSITORY_INSPECTION,
+    INTERVIEW_REPOSITORY_BOUNDARY,
+    'Interactive Repository Grounding: If the user mentions an existing component, behavior, limitation, command, path, or architecture detail, inspect only the directly relevant repository area when confirmation would affect the next batch or a follow-up. Do not explore broadly or delay the interview to inspect the repository.',
+    "Final Free-Form Question: Do not move to the final free-form question just because coverage feels good enough. First work through or explicitly account for the remaining compiled questions, including future compiled questions made unnecessary by earlier answers, and only after the compiled checklist has been answered, skipped, or rendered redundant and no major ambiguity remains, present one final free-form question. Keep the question anchored to 'Anything else to add before PRD generation?' but explicitly tell the user that the next step is interview coverage check, that coverage check may still create targeted follow-up questions if gaps are found, and that there is still an interview approval step before PRD drafting begins.",
+    'Final Output: After the final free-form question is answered or skipped, output the final interview results file in a strict machine-readable format.',
+    INTERVIEW_BATCH_OUTPUT_RULE,
     'Final Complete Output: When the interview is fully complete (after the final free-form answer), wrap the final output in <INTERVIEW_COMPLETE> tags containing YAML that matches this exact interview-results schema.',
     PROM4_FINAL_INTERVIEW_SCHEMA,
     'Output Discipline: For intermediate turns, return exactly one <INTERVIEW_BATCH> block and nothing else outside it. For the final turn, return exactly one <INTERVIEW_COMPLETE> block and nothing else outside it.',
@@ -546,6 +548,59 @@ export const PROM13b: PromptTemplate = {
   ],
   outputFormat: `${PRD_OUTPUT_FORMAT}\n${PRD_ITEM_CHANGES_CONTRACT}\nAlso include a top-level \`gap_resolutions\` list. Each entry: {gap, action, rationale, affected_items}. \`action\` must be one of {updated_prd, already_covered, left_unresolved}. For resolved gaps, each \`affected_items\` entry: {item_type, id, label}; use \`[]\` only when no epic/story item applies, such as a section-only change. For \`left_unresolved\` source-artifact contradictions, use \`affected_items: []\`.`,
   contextInputs: ['full_answers', 'prd', 'coverage_gaps'],
+  toolPolicy: 'read_only',
+}
+
+// Fast Track prompts: one model, one pass, no council and no PRD.
+export const PROM_FAST_TRACK_INTERVIEW: PromptTemplate = {
+  id: 'PROM_FAST_TRACK_INTERVIEW',
+  description: 'Fast Track Interview Prompt',
+  systemRole: 'You are an expert product manager preparing a small change for implementation.',
+  task: 'Ask the few questions whose answers would change how this ticket is implemented.',
+  instructions: [
+    'Question Budget: Ask at most 5 questions, all in this one batch. There is no follow-up round and no PRD, so ask only what the ticket and relevant files leave open and what would change the implementation. Fewer questions are better. When nothing is left open, do not invent a question: return `questions: []` and say why in `ai_commentary`.',
+    CONDITIONAL_REPOSITORY_INSPECTION,
+    INTERVIEW_REPOSITORY_BOUNDARY,
+    INTERVIEW_BATCH_OUTPUT_RULE,
+    'Single Batch: Use `batch_number: 1`, `progress: {current: 1, total: 1}` and `is_final_free_form: false`.',
+    'Output Discipline: Return exactly one <INTERVIEW_BATCH> block and nothing else outside it.',
+    'Formatting Discipline: Do not place markdown fences inside the tag block. Keep YAML indentation valid so every question field stays nested under its list item.',
+    STRUCTURED_SELF_CHECK,
+  ],
+  outputFormat: 'One <INTERVIEW_BATCH> block containing YAML with `batch_number`, `progress` ({current, total}), `is_final_free_form`, `ai_commentary` and `questions` (0-5 items with id, question, phase, priority, rationale, answer_type and, for choice types, options).',
+  contextInputs: ['relevant_files', 'ticket_details'],
+  toolPolicy: 'read_only',
+}
+
+export const PROM_FAST_TRACK_PLAN: PromptTemplate = {
+  id: 'PROM_FAST_TRACK_PLAN',
+  description: 'Fast Track Plan Prompt',
+  systemRole: 'You are an expert Software Architect.',
+  task: 'Create a short Beads breakdown that implements this ticket directly. There is no PRD: the ticket, the relevant files and any interview answers are the whole specification.',
+  instructions: [
+    'Smallest Plan: Use one bead when the change fits in one focused pass. Split only when the parts are independently verifiable, and keep the list short.',
+    `Draft Bead Structure: Each bead includes only these fields:
+  - id — a concise, descriptive kebab-case identifier unique across all beads.
+  - title — short task name.
+  - prdRefs — always an empty list (\`[]\`), because Fast Track has no PRD.
+  - description — detailed technical implementation steps for this bead only.
+  - contextGuidance — an object with two keys: \`patterns\` (specific patterns to follow, taken from the repository) and \`anti_patterns\` (approaches to avoid for this task).
+  - acceptanceCriteria — human-readable definitions of done for this bead.
+  - tests — bead-scoped tests (targeted unit/integration tests for this bead only, not the full suite).
+  - testCommands — exact commands to run appropriate bead-scoped checks; may be empty.
+  - testCommandReason — required only when testCommands is empty; explains why no appropriate automated command exists.`,
+    'Requirement Coverage: Every requirement in the ticket description and every answered interview question must be covered by at least one bead. For a skipped question, follow the note under `## Why These Questions Were Skipped` if the person left one, and otherwise choose the simplest option consistent with the ticket.',
+    'Context Guidance Contract: Write `contextGuidance` as an object with an explicit `patterns` list and an explicit `anti_patterns` list. Each must contain at least one entry.',
+    'Dependency Ordering: List beads in dependency order. They run one after another in the order listed.',
+    'Test Specificity: Each bead\'s `tests` must verify that bead alone.',
+    BEAD_VERIFICATION_RESTRAINT_RULE,
+    CONDITIONAL_REPOSITORY_INSPECTION,
+    'Project-Agnostic Test Commands: Use focused repository inspection when the supplied context does not establish an exact test command. Choose the smallest practical verification for the bead. Never assume a language, package manager, framework, or test runner merely because it is familiar.',
+    'Strict Output: Do not add wrappers, markdown fences, prose, or trailing commentary. Begin at `beads:` and end after the final bead item.',
+    STRUCTURED_SELF_CHECK,
+  ],
+  outputFormat: BEAD_SUBSET_OUTPUT_FORMAT.replace('    prdRefs:\n      - "EPIC-1"\n      - "US-1-1"', '    prdRefs: []'),
+  contextInputs: ['relevant_files', 'ticket_details', 'interview'],
   toolPolicy: 'read_only',
 }
 
@@ -1188,6 +1243,8 @@ export const ALL_PROMPTS = {
   PROM12,
   PROM13,
   PROM13b,
+  PROM_FAST_TRACK_INTERVIEW,
+  PROM_FAST_TRACK_PLAN,
   PROM20,
   PROM21,
   PROM22,

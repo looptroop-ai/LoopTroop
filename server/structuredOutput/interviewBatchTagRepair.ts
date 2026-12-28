@@ -7,7 +7,7 @@ const BATCH_FIELDS = new Set(BATCH_FIELD_NAMES.map(normalizeKey))
 export const INTERVIEW_BATCH_FIELD_TAG_LINE = /^[ \t]*<(batch_number|progress|is_final_free_form|ai_commentary|questions)(?:[ \t][^>\r\n]*)?>(?:[^\r\n]*<\/\1>)?[ \t]*$/mi
 
 /** Recover only schema fields; XML inside emitted prose or YAML values is payload. */
-export function repairInterviewBatchFieldTags(content: string, rejectionReasons?: string[]): {
+export function repairInterviewBatchFieldTags(content: string, rejectionReasons?: string[], allowEmpty = false): {
   content: string
   repairWarnings: string[]
 } | null {
@@ -115,7 +115,7 @@ export function repairInterviewBatchFieldTags(content: string, rejectionReasons?
       || Object.keys(progress).length !== 2
       || !Number.isSafeInteger(progress.current)
       || !Number.isSafeInteger(progress.total)) return reject('progress must contain only current and total with integer values.')
-    if (!Array.isArray(questions) || questions.length === 0 || !questions.every(isRecord)) return reject('questions must contain at least one question object.')
+    if (!Array.isArray(questions) || (questions.length === 0 && !allowEmpty) || !questions.every(isRecord)) return reject('questions must contain at least one question object.')
     if (typeof fields.get('isfinalfreeform') !== 'boolean') return reject('is_final_free_form must contain true or false.')
     if (typeof fields.get('aicommentary') !== 'string') return reject('ai_commentary must contain text; an explicitly empty string is accepted.')
     return { content: repaired, repairWarnings }

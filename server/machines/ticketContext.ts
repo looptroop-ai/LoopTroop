@@ -35,6 +35,8 @@ export type TicketContextSource = Pick<PublicTicket,
   | 'lockedAiQuestionsSource'
   | 'lockedAiQuestionWindow'
   | 'lockedAiQuestionWindowSource'
+  | 'lockedFastTrackEnabled'
+  | 'lockedFastTrackInterviewEnabled'
   | 'errorMessage'
   | 'errorOccurrences'
   | 'runtime'
@@ -82,6 +84,8 @@ export function buildTicketContextFromTicket(ticket: TicketContextSource): Ticke
     lockedAiQuestionsSource: normalizeSettingSource(ticket.lockedAiQuestionsSource),
     lockedAiQuestionWindow: ticket.lockedAiQuestionWindow,
     lockedAiQuestionWindowSource: normalizeSettingSource(ticket.lockedAiQuestionWindowSource),
+    lockedFastTrackEnabled: ticket.lockedFastTrackEnabled ?? null,
+    lockedFastTrackInterviewEnabled: ticket.lockedFastTrackInterviewEnabled ?? null,
     pendingExecutionSetupPlanRequestArtifactId: null,
     previousStatus: ticket.previousStatus,
     error: ticket.errorMessage,

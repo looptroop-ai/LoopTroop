@@ -365,9 +365,9 @@ function formatCoverageLiveLabel(
   return details.length > 0 ? `${baseLabel} (${details.join(', ')})` : baseLabel
 }
 
-function getSummaryBasePhaseLabel(phase: string, errorMessage?: string | null): string {
+function getSummaryBasePhaseLabel(phase: string, errorMessage?: string | null, fastTrack?: boolean): string {
   if (phase === 'CODING') return 'Implementing'
-  return getStatusUserLabel(phase, { errorMessage })
+  return getStatusUserLabel(phase, { errorMessage, fastTrack })
 }
 
 const MAX_SUMMARY_ERROR_LENGTH = 240
@@ -386,7 +386,9 @@ function getBlockedErrorSummary(
 ): { label: string; description: string } {
   const blockedFromStatus = occurrence?.blockedFromStatus
     ?? (ticket.previousStatus && ticket.previousStatus !== 'BLOCKED_ERROR' ? ticket.previousStatus : null)
-  const failedPhaseLabel = blockedFromStatus ? getStatusUserLabel(blockedFromStatus) : 'Workflow phase'
+  const failedPhaseLabel = blockedFromStatus
+    ? getStatusUserLabel(blockedFromStatus, { fastTrack: ticket.effectiveFastTrackEnabled })
+    : 'Workflow phase'
   const message = normalizeSummaryError(occurrence?.errorMessage || errorMessage || ticket.errorMessage)
   const isLiveOccurrence = ticket.status === 'BLOCKED_ERROR' && (!occurrence || occurrence.resolvedAt === null)
 
@@ -580,8 +582,8 @@ export function WorkspacePhaseSummary({ phase, ticket, errorMessage, errorOccurr
     [errorMessage, errorOccurrence, phase, ticket],
   )
   const basePhaseLabel = useMemo(
-    () => blockedErrorSummary?.label ?? getSummaryBasePhaseLabel(phase, errorMessage),
-    [blockedErrorSummary, errorMessage, phase],
+    () => blockedErrorSummary?.label ?? getSummaryBasePhaseLabel(phase, errorMessage, ticket.effectiveFastTrackEnabled),
+    [blockedErrorSummary, errorMessage, phase, ticket.effectiveFastTrackEnabled],
   )
   const summaryDescription = blockedErrorSummary?.description ?? phaseMeta?.description ?? ''
   const coverageVersion = useMemo(() => {

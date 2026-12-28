@@ -45,4 +45,6 @@ export const ticketOverrideFields = {
   aiQuestionsOverride: z.boolean().nullable().optional(),
   aiQuestionWindowOverride: aiQuestionWindowOverrideSchema,
   unattendedOverride: z.boolean().nullable().optional(),
+  fastTrackOverride: z.boolean().nullable().optional(),
+  fastTrackInterviewOverride: z.boolean().nullable().optional(),
 }

@@ -1105,7 +1105,7 @@ function normalizeInterviewBatchQuestion(value: unknown, index: number): {
   }
 }
 
-function normalizeInterviewBatchPayload(value: unknown): {
+function normalizeInterviewBatchPayload(value: unknown, maxBatchSize: number, allowEmpty = false): {
   batch: InterviewBatchPayload
   repairWarnings: string[]
 } {
@@ -1131,7 +1131,7 @@ function normalizeInterviewBatchPayload(value: unknown): {
   }
 
   const rawQuestions = getValueByAliases(parsed, ['questions', 'nextquestions', 'next_questions'])
-  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+  if (!Array.isArray(rawQuestions) || (rawQuestions.length === 0 && !allowEmpty)) {
     throw new Error('Interview batch output is missing questions')
   }
 
@@ -1154,9 +1154,9 @@ function normalizeInterviewBatchPayload(value: unknown): {
   repairWarnings.push(...normalizedQuestions.flatMap((question) => question.repairWarnings))
   const questions = normalizedQuestions.map((question) => question.question)
 
-  // Enforce architecture batch size limit (1-3 questions per batch)
-  if (questions.length > MAX_INTERVIEW_BATCH_SIZE) {
-    questions.length = MAX_INTERVIEW_BATCH_SIZE
+  // Enforce the batch size limit (PROM4: 1-3 questions per batch)
+  if (questions.length > maxBatchSize) {
+    questions.length = maxBatchSize
   }
 
   // Two questions sharing an id in one batch meant the second overwrote the
@@ -1230,9 +1230,9 @@ function normalizeInterviewCompletePayload(value: unknown, shouldAllowQuestionsO
   }
 }
 
-function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings: string[]) {
+function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings: string[], maxBatchSize: number, allowEmpty: boolean) {
   const rejectionReasons: string[] = []
-  const repaired = repairInterviewBatchFieldTags(candidate, rejectionReasons)
+  const repaired = repairInterviewBatchFieldTags(candidate, rejectionReasons, allowEmpty)
   if (!repaired) {
     if (INTERVIEW_BATCH_FIELD_TAG_LINE.test(candidate) && rejectionReasons.length > 0) {
       throw new Error(`Interview batch field tags could not be repaired safely: ${rejectionReasons[0]} Return batch_number, progress, is_final_free_form, ai_commentary and questions as plain YAML fields; preserve all emitted values.`)
@@ -1246,7 +1246,7 @@ function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings:
     const normalized = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(repaired.content, {
       nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
       repairWarnings,
-    }))
+    }), maxBatchSize, allowEmpty)
     if (aliasConflicts.length > 0) {
       throw new Error(`Interview batch field-tag recovery has conflicting aliases: ${aliasConflicts.join(' ')}`)
     }
@@ -1280,7 +1280,12 @@ function excludeFieldTaggedInterviewBatchFallbacks(rawContent: string): string {
   )
 }
 
-export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutputResult<InterviewTurnOutput> {
+export function normalizeInterviewTurnOutput(
+  rawContent: string,
+  maxBatchSize: number = MAX_INTERVIEW_BATCH_SIZE,
+  /** Accept an explicit empty `questions` list, for a model that has nothing to ask. */
+  allowEmptyBatch = false,
+): StructuredOutputResult<InterviewTurnOutput> {
   let lastError = 'No interview batch or completion content found'
   let lastErrorCause: unknown = null
   let lastCandidateWarnings: string[] = []
@@ -1347,7 +1352,7 @@ export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutp
       const normalizedBatch = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(candidate, {
         nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
         repairWarnings: candidateWarnings,
-      }))
+      }), maxBatchSize, allowEmptyBatch)
       candidateWarnings.push(...normalizedBatch.repairWarnings)
       return buildTaggedBatchResult(candidate, normalizedBatch, candidateWarnings)
     } catch (error) {
@@ -1398,7 +1403,7 @@ export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutp
       const normalizedBatch = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(candidate, {
         nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
         repairWarnings: batchCandidateWarnings,
-      }))
+      }), maxBatchSize, allowEmptyBatch)
       batchCandidateWarnings.push(...normalizedBatch.repairWarnings)
       appendStructuredCandidateRecoveryWarning(batchCandidateWarnings, rawContent, candidate)
       return {
@@ -1430,7 +1435,7 @@ export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutp
   for (const candidate of batchCandidates) {
     const candidateWarnings: string[] = []
     try {
-      const normalizedBatch = parseRepairedInterviewBatchCandidate(candidate, candidateWarnings)
+      const normalizedBatch = parseRepairedInterviewBatchCandidate(candidate, candidateWarnings, maxBatchSize, allowEmptyBatch)
       if (normalizedBatch) return buildTaggedBatchResult(candidate, normalizedBatch, candidateWarnings)
     } catch (error) {
       lastError = getErrorMessage(error)

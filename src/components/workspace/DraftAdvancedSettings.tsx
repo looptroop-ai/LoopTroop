@@ -3,6 +3,7 @@ import { AdvancedSettings, AdvancedSettingRow } from '@/components/settings/Adva
 import { ManualQaSetting } from '@/components/manual-qa/ManualQaSetting'
 import { ConfigurationDocsLink } from '@/components/config/ConfigurationDocsLink'
 import { TriStateSetting } from '@/components/settings/TriStateSetting'
+import { UnattendedSettingRow } from '@/components/settings/UnattendedSettingRow'
 import { InheritableDurationField } from '@/components/settings/InheritableDurationField'
 import { AI_QUESTIONS_INHERITABLE_OPTIONS, AI_QUESTION_WAIT_HINT, AI_QUESTION_WAIT_HELP, AI_QUESTION_WAIT_DISABLED_HINT } from '@/components/settings/aiQuestionOptions'
 import { describeSettingSource, type AiQuestionsOverride, type AiQuestionWindowOverride } from '@/lib/aiQuestionSetting'
@@ -23,11 +24,21 @@ export const DraftAdvancedSettings = ({ ticket, context, actions, hasWaitError, 
   const [isOpen, setIsOpen] = useState(false)
   const [manualQaError, setManualQaError] = useState<string | null>(null)
   const [aiQuestionError, setAiQuestionError] = useState<string | null>(null)
-  const areAiSettingsDisabled = actions.isStarting || context.isLoading
+  const [unattendedError, setUnattendedError] = useState<string | null>(null)
+  const unattended = useDraftSetting({
+    savedValue: ticket.unattendedOverride,
+    onSave: (value) => actions.updateTicket({ id: ticket.id, unattendedOverride: value }),
+    disabled: actions.isStarting || context.isLoading,
+    onError: setUnattendedError,
+    fallbackError: 'Failed to update the Unattended mode setting.',
+  })
+  // Start locks Manual QA and AI questions to Off for an unattended ticket, so they are not offered.
+  const isUnattended = unattended.value ?? context.inheritedUnattended.enabled
+  const areAiSettingsDisabled = actions.isStarting || context.isLoading || isUnattended
   const manualQa = useDraftSetting({
     savedValue: ticket.manualQaOverride,
     onSave: (value) => actions.updateTicket({ id: ticket.id, manualQaOverride: value }),
-    disabled: actions.isStarting,
+    disabled: actions.isStarting || isUnattended,
     onError: setManualQaError,
     fallbackError: 'Failed to update Manual QA setting.',
   })
@@ -52,10 +63,12 @@ export const DraftAdvancedSettings = ({ ticket, context, actions, hasWaitError, 
   return (
     <div className="w-full" aria-busy={actions.isSaving}>
       <AdvancedSettings isOpen={isOpen} onToggle={() => setIsOpen((open) => !open)} hasWaitError={hasWaitError}>
-        <DraftManualQaRow value={manualQa.value} onChange={manualQa.onChange} inheritedEnabled={manualQaEnabled} disabled={actions.isStarting} />
-        <DraftAiQuestionsRow value={questions.value} onChange={questions.onChange} inherited={context.inheritedAiQuestions} disabled={areAiSettingsDisabled} />
+        <UnattendedSettingRow scope="draft" value={unattended.value} onChange={unattended.onChange} inherited={context.inheritedUnattended} disabled={actions.isStarting || context.isLoading} />
+        <DraftManualQaRow value={isUnattended ? false : manualQa.value} onChange={manualQa.onChange} inheritedEnabled={manualQaEnabled} disabled={actions.isStarting || isUnattended} />
+        <DraftAiQuestionsRow value={isUnattended ? false : questions.value} onChange={questions.onChange} inherited={context.inheritedAiQuestions} disabled={areAiSettingsDisabled} />
         <DraftAiQuestionWait value={wait.value} onChange={wait.onChange} inherited={context.inheritedAiQuestionWindow} disabled={isWaitDisabled} questionsEnabled={questionsEnabled} onValidationChange={onWaitValidationChange} />
       </AdvancedSettings>
+      <DraftSettingError message={unattendedError} />
       <DraftSettingError message={manualQaError} />
       <DraftSettingError message={aiQuestionError} />
     </div>

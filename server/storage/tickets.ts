@@ -13,6 +13,7 @@ export {
   parseTicketRef,
   isDisplayOnlyMockTicket,
   listTickets,
+  listUnattendedTicketsAt,
   listWaitingPullRequestTicketRefs,
   getTicketByRef,
   findTicketRefByLocalId,

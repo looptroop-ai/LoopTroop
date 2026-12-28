@@ -326,6 +326,7 @@ export function approveExecutionSetupPlan(
   plan: ExecutionSetupPlan,
   raw: string,
   expectedContentSha256: string,
+  approvedBy = 'user',
 ): {
   approvedAt: string
   stepCount: number
@@ -341,7 +342,7 @@ export function approveExecutionSetupPlan(
   const approvedAt = nowIso()
   const commandCount = plan.steps.reduce((sum, step) => sum + step.commands.length, 0)
   upsertLatestPhaseArtifact(ticketId, 'approval_receipt', EXECUTION_SETUP_PLAN_APPROVAL_PHASE, JSON.stringify({
-    approved_by: 'user',
+    approved_by: approvedBy,
     approved_at: approvedAt,
     artifact_type: 'execution_setup_plan',
     phase: EXECUTION_SETUP_PLAN_APPROVAL_PHASE,

@@ -11,10 +11,10 @@
  */
 
 /** Bump when the app database schema changes. Every other version is refused. */
-export const APP_SCHEMA_VERSION = 3
+export const APP_SCHEMA_VERSION = 4
 
 /** Bump when the project database schema changes. Every other version is refused. */
-export const PROJECT_SCHEMA_VERSION = 3
+export const PROJECT_SCHEMA_VERSION = 4
 
 /** What `PRAGMA user_version` reads before anything was stamped. */
 export const UNVERSIONED_SCHEMA_VERSION = 0

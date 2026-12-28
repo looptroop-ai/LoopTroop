@@ -527,6 +527,27 @@ describe('DashboardHeader', () => {
     expect(modelsSelected.compareDocumentPosition(advancedSettings as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
+  it('names the level that turned unattended mode on in Details', () => {
+    const ticket = makeTicket({
+      status: 'DRAFTING_PRD',
+      availableActions: ['cancel'],
+      effectiveUnattendedEnabled: true,
+      effectiveUnattendedSource: 'project',
+      effectiveManualQaEnabled: false,
+    })
+
+    renderWithProviders(
+      <UIContext.Provider value={makeUIValue(ticket.id, ticket.externalId)}>
+        <DashboardHeader ticket={ticket} />
+      </UIContext.Provider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /details/i }))
+    const row = screen.getByText('Unattended mode').parentElement
+    expect(row).toHaveTextContent('On')
+    expect(row).toHaveTextContent('from Project')
+  })
+
   it('shows Manual QA as disabled in Details when the effective setting is off', () => {
     const ticket = makeTicket({
       status: 'DRAFTING_PRD',

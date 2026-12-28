@@ -21,6 +21,7 @@ export const initialProjectAppearance = (project?: Project) => {
 export const initialProjectAiSettings = (project?: Project) => ({
   aiQuestionsOverride: project?.aiQuestionsOverride ?? null,
   aiQuestionWindowOverride: project?.aiQuestionWindowOverride ?? null,
+  unattendedOverride: project?.unattendedOverride ?? null,
 })
 
 export const resolveProjectManualQa = (value: ManualQaOverride | undefined, inherited: boolean | undefined) => (

@@ -50,6 +50,7 @@ export interface ExistingProjectMetadata {
   manualQaOverride: LocalProjectRow['manualQaOverride']
   aiQuestionsOverride: LocalProjectRow['aiQuestionsOverride']
   aiQuestionWindowOverride: LocalProjectRow['aiQuestionWindowOverride']
+  unattendedOverride: LocalProjectRow['unattendedOverride']
   ignoreMode: LocalProjectRow['ignoreMode']
   ticketCounter: number
   ticketCount: number
@@ -88,6 +89,7 @@ interface ProjectAttachmentInput {
   // No profile fallback at project level: undefined means "inherit", not "default".
   aiQuestionsOverride?: boolean | null
   aiQuestionWindowOverride?: number | null
+  unattendedOverride?: boolean | null
   gitHookPolicy?: GitHookPolicy
   maxIterations?: number
   perIterationTimeout?: number
@@ -250,6 +252,7 @@ function ensureLocalProject(projectRoot: string, input?: ProjectAttachmentInput)
       manualQaOverride: input.manualQaOverride,
       aiQuestionsOverride: input.aiQuestionsOverride ?? null,
       aiQuestionWindowOverride: input.aiQuestionWindowOverride ?? null,
+      unattendedOverride: input.unattendedOverride ?? null,
       gitHookPolicy: input.gitHookPolicy,
       maxIterations: input.maxIterations ?? null,
       perIterationTimeout: input.perIterationTimeout ?? null,
@@ -324,6 +327,9 @@ export function attachExistingProject(input: Partial<ProjectAttachmentInput> & {
     aiQuestionWindowOverride: requested.aiQuestionWindowOverride === undefined
       ? localProject.aiQuestionWindowOverride
       : requested.aiQuestionWindowOverride,
+    unattendedOverride: requested.unattendedOverride === undefined
+      ? localProject.unattendedOverride
+      : requested.unattendedOverride,
     gitHookPolicy: requested.gitHookPolicy === undefined
       ? (isGitHookPolicy(localProject.gitHookPolicy) ? localProject.gitHookPolicy : configuredDefaults.gitHookPolicy)
       : requested.gitHookPolicy,
@@ -401,7 +407,7 @@ export function getProjectContextById(id: number): ProjectContext | undefined {
   return { attached, projectRoot, projectDb: db, project }
 }
 
-export function updateProject(id: number, patch: Partial<Pick<LocalProjectRow, 'name' | 'icon' | 'color' | 'councilMembers' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'gitHookPolicy' | 'maxIterations' | 'perIterationTimeout' | 'executionSetupTimeout' | 'councilResponseTimeout' | 'minCouncilQuorum' | 'interviewQuestions'>>): PublicProject | undefined {
+export function updateProject(id: number, patch: Partial<Pick<LocalProjectRow, 'name' | 'icon' | 'color' | 'councilMembers' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'unattendedOverride' | 'gitHookPolicy' | 'maxIterations' | 'perIterationTimeout' | 'executionSetupTimeout' | 'councilResponseTimeout' | 'minCouncilQuorum' | 'interviewQuestions'>>): PublicProject | undefined {
   const context = getProjectContextById(id)
   if (!context) return undefined
   if (patch.name !== undefined) {
@@ -485,6 +491,7 @@ function getExistingProjectMetadata(projectRoot: string): ExistingProjectMetadat
     manualQaOverride: project.manualQaOverride,
     aiQuestionsOverride: project.aiQuestionsOverride,
     aiQuestionWindowOverride: project.aiQuestionWindowOverride,
+    unattendedOverride: project.unattendedOverride,
     ignoreMode: project.ignoreMode,
     ticketCounter: project.ticketCounter ?? 0,
     ticketCount,
@@ -691,6 +698,9 @@ export async function clearExistingProjectTickets(input: ProjectAttachmentInput)
   const aiQuestionWindowOverride = input.aiQuestionWindowOverride === undefined
     ? project.aiQuestionWindowOverride
     : input.aiQuestionWindowOverride
+  const unattendedOverride = input.unattendedOverride === undefined
+    ? project.unattendedOverride
+    : input.unattendedOverride
   const gitHookPolicy = input.gitHookPolicy === undefined
     ? (isGitHookPolicy(project.gitHookPolicy) ? project.gitHookPolicy : configuredDefaults.gitHookPolicy)
     : input.gitHookPolicy
@@ -715,7 +725,7 @@ export async function clearExistingProjectTickets(input: ProjectAttachmentInput)
       UPDATE projects
       SET name = ?, icon = ?, color = ?, folder_path = ?,
           manual_qa_override = ?, ai_questions_override = ?, ai_question_window_override = ?,
-          git_hook_policy = ?, ignore_mode = ?, ticket_counter = 0,
+          unattended_override = ?, git_hook_policy = ?, ignore_mode = ?, ticket_counter = 0,
           updated_at = ?
       WHERE id = ?
     `).run(
@@ -726,6 +736,7 @@ export async function clearExistingProjectTickets(input: ProjectAttachmentInput)
       Number(manualQaOverride),
       aiQuestionsOverride === null || aiQuestionsOverride === undefined ? null : Number(aiQuestionsOverride),
       aiQuestionWindowOverride ?? null,
+      unattendedOverride === null || unattendedOverride === undefined ? null : Number(unattendedOverride),
       gitHookPolicy,
       ignoreMode,
       new Date().toISOString(),

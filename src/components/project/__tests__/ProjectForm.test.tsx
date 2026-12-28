@@ -37,6 +37,7 @@ const mockProfileState = vi.hoisted(() => ({
     ignoreMode: string
     aiQuestionsEnabled?: boolean
     aiQuestionWindow?: number
+    unattendedEnabled?: boolean
   } | undefined,
   isLoading: false,
 }))
@@ -242,6 +243,34 @@ describe('ProjectForm', () => {
 
     expect(help).toHaveAttribute('href', `${__LOOPTROOP_DOCS_ORIGIN__}${path}`)
     expect(requireElement(help.parentElement, `${label} help row`)).toContainElement(screen.getByText(label))
+  })
+
+  it('saves unattended mode for a project, which can also inherit it', () => {
+    mockProfileState.data = {
+      manualQaEnabled: false,
+      gitHookPolicy: 'validate_advisory',
+      ignoreMode: 'local',
+      ...mockProfileState.data,
+      unattendedEnabled: true,
+    }
+    render(<ProjectForm onClose={vi.fn()} project={makeCreatedProject()} />, { wrapper: Wrapper })
+    fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+
+    const unattended = screen.getByRole('radiogroup', { name: 'Unattended mode setting' })
+    expect(within(unattended).getByRole('radio', { name: 'Inherit' })).toHaveAttribute('aria-checked', 'true')
+    expect(unattended.parentElement).toHaveTextContent('Inherits On from Configuration.')
+    expect(unattended.parentElement).toHaveTextContent('While this is On, Manual QA and AI questions are Off.')
+    // A ticket may still turn unattended off, so the project keeps both settings editable.
+    for (const radio of within(screen.getByRole('radiogroup', { name: 'AI questions setting' })).getAllByRole('radio')) expect(radio).toBeEnabled()
+
+    fireEvent.click(within(unattended).getByRole('radio', { name: 'Off' }))
+    expect(unattended.parentElement).not.toHaveTextContent('While this is On')
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+
+    expect(mockProjectMutations.update.mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ unattendedOverride: false }),
+      expect.any(Object),
+    )
   })
 
   it('shows effective Configuration values and keeps inheriting on save', () => {

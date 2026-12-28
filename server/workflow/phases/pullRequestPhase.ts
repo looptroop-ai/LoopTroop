@@ -74,6 +74,7 @@ import { appendAcceptedRawAttempt, appendRejectedRawAttempt } from '../../lib/st
 import type { RawAttempt } from '../../council/types'
 import { readManualQaDeliverySummaryForTicket } from '../../phases/manualQa/delivery'
 import type { WorkflowPhaseId } from '@shared/workflowMeta'
+import type { SkipActor } from '@shared/skipReceipt'
 
 const PULL_REQUEST_REPORT_ARTIFACT = 'pull_request_report'
 const MERGE_REPORT_ARTIFACT = 'merge_report'
@@ -153,6 +154,8 @@ export interface MergeCompletionReport {
   remoteBranchDeleteWarning: string | null
   /** Why the operator finished without merging. Null for a merge, and for a close with no reason given. */
   closeReason: string | null
+  /** Who finished without merging, so recovery records the same actor. */
+  closedBy?: SkipActor
   message: string
 }
 
@@ -2012,6 +2015,7 @@ export function completeCloseUnmerged(input: {
    * would leave the stored record without the reason.
    */
   reason?: string | null
+  closedBy?: SkipActor
 }): MergeCompletionReport {
   const report: MergeCompletionReport = {
     status: 'passed',
@@ -2029,6 +2033,7 @@ export function completeCloseUnmerged(input: {
     remoteBaseHead: null,
     remoteBranchDeleteWarning: null,
     closeReason: input.reason?.trim() || null,
+    closedBy: input.closedBy,
     message: 'Ticket finished without merging the pull request. The pull request and remote branch were left untouched.',
   }
 

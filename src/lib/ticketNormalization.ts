@@ -534,6 +534,12 @@ function copyPatchBoolean(raw: Record<string, unknown>, patch: Record<string, un
   if (typeof raw[key] === 'boolean') patch[key] = raw[key]
 }
 
+// Overrides, where null is the Inherit choice and has to reach the cache.
+function copyPatchNullableBoolean(raw: Record<string, unknown>, patch: Record<string, unknown>, key: string): void {
+  if (raw[key] === null) patch[key] = null
+  else copyPatchBoolean(raw, patch, key)
+}
+
 function normalizeImplementationTimingPatch(value: Record<string, unknown>): Partial<Ticket['implementationTiming']> | undefined {
   const patch: Record<string, unknown> = {}
   for (const key of ['activeDurationMs', 'manualQaFixDurationMs', 'workspacePreparationDurationMs', 'finalTestingDurationMs', 'questionWaitingMs']) {
@@ -641,7 +647,8 @@ function normalizePatchScalars(raw: Record<string, unknown>): Record<string, unk
   for (const key of ['currentBead', 'totalBeads', 'percentComplete', 'aiQuestionWindowOverride', 'lockedInterviewQuestions', 'lockedCoverageFollowUpBudgetPercent', 'lockedMaxCoveragePasses', 'lockedMaxPrdCoveragePasses', 'lockedMaxBeadsCoveragePasses', 'lockedStructuredRetryCount']) {
     copyPatchNullableNumber(raw, patch, key)
   }
-  for (const key of ['isDisplayOnlyMock', 'hasPastErrors', 'manualQaOverride', 'aiQuestionsOverride']) copyPatchBoolean(raw, patch, key)
+  for (const key of ['isDisplayOnlyMock', 'hasPastErrors', 'effectiveUnattendedEnabled']) copyPatchBoolean(raw, patch, key)
+  for (const key of ['manualQaOverride', 'aiQuestionsOverride', 'unattendedOverride']) copyPatchNullableBoolean(raw, patch, key)
   if (raw.completionDisposition === null || raw.completionDisposition === 'merged' || raw.completionDisposition === 'closed_unmerged') {
     patch.completionDisposition = raw.completionDisposition
   }
@@ -668,7 +675,7 @@ function normalizePatchScalars(raw: Record<string, unknown>): Record<string, unk
     if (raw[key] === null && key === 'lockedGitHookPolicy') patch[key] = null
     else if (isGitHookPolicy(raw[key])) patch[key] = raw[key]
   }
-  for (const key of ['effectiveGitHookPolicySource', 'lockedGitHookPolicySource', 'effectiveManualQaSource', 'lockedManualQaSource', 'effectiveAiQuestionsSource', 'effectiveAiQuestionWindowSource']) {
+  for (const key of ['effectiveGitHookPolicySource', 'lockedGitHookPolicySource', 'effectiveManualQaSource', 'lockedManualQaSource', 'effectiveAiQuestionsSource', 'effectiveAiQuestionWindowSource', 'effectiveUnattendedSource']) {
     if (raw[key] === null && key.startsWith('locked')) patch[key] = null
     else if (raw[key] === 'profile' || raw[key] === 'project' || raw[key] === 'ticket') patch[key] = raw[key]
   }

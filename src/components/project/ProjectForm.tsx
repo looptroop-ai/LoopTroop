@@ -42,6 +42,7 @@ const projectDraftSnapshot = (values: {
   manualQaOverride: ManualQaOverride
   aiQuestionsOverride: AiQuestionsOverride
   aiQuestionWindowOverride: AiQuestionWindowOverride
+  unattendedOverride: boolean | null
   gitHookPolicy: GitHookPolicy
   ignoreMode: IgnoreMode
   existingStateAction: ExistingStateAction
@@ -112,6 +113,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
   const [aiQuestionWindowOverride, setAiQuestionWindowOverride] = useState<AiQuestionWindowOverride>(
     initialAiSettings.aiQuestionWindowOverride,
   )
+  const [unattendedOverride, setUnattendedOverride] = useState<boolean | null>(initialAiSettings.unattendedOverride)
   const [hasAiQuestionWaitError, setHasAiQuestionWaitError] = useState(false)
   const [gitHookPolicy, setGitHookPolicy] = useState<GitHookPolicy>(
     initialProjectGitHookPolicy(project, profile),
@@ -140,6 +142,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     color,
     aiQuestionsOverride,
     aiQuestionWindowOverride,
+    unattendedOverride,
     existingStateAction,
   })
   const closeView = onBack ?? onClose
@@ -155,6 +158,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     manualQaOverride,
     aiQuestionsOverride,
     aiQuestionWindowOverride,
+    unattendedOverride,
     gitHookPolicy,
     ignoreMode,
     existingStateAction,
@@ -184,6 +188,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     const applySavedAiSettings = (saved: ExistingProjectPreview) => {
       if (saved.aiQuestionsOverride !== undefined) setAiQuestionsOverride(saved.aiQuestionsOverride)
       if (saved.aiQuestionWindowOverride !== undefined) setAiQuestionWindowOverride(saved.aiQuestionWindowOverride)
+      if (saved.unattendedOverride !== undefined) setUnattendedOverride(saved.unattendedOverride)
     }
     const applySavedAdvancedSettings = (saved: ExistingProjectPreview) => {
       if (saved.manualQaOverride !== undefined) setManualQaOverride(resolveProjectManualQa(saved.manualQaOverride, profileManualQaEnabled))
@@ -258,6 +263,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
         manualQaOverride: nextManualQaOverride,
         aiQuestionsOverride: projectInitialValuesRef.current.aiQuestionsOverride,
         aiQuestionWindowOverride: projectInitialValuesRef.current.aiQuestionWindowOverride,
+        unattendedOverride: projectInitialValuesRef.current.unattendedOverride,
         gitHookPolicy: nextGitHookPolicy,
         ignoreMode: nextIgnoreMode,
         existingStateAction: projectInitialValuesRef.current.existingStateAction,
@@ -274,6 +280,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
       manualQaOverride: nextManualQaOverride,
       aiQuestionsOverride,
       aiQuestionWindowOverride,
+      unattendedOverride,
       gitHookPolicy: nextGitHookPolicy,
       ignoreMode: nextIgnoreMode,
       existingStateAction,
@@ -281,7 +288,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
     setManualQaOverride(nextManualQaOverride)
     setGitHookPolicy(nextGitHookPolicy)
     setIgnoreMode(nextIgnoreMode)
-  }, [aiQuestionWindowOverride, aiQuestionsOverride, color, existingStateAction, folder, icon, ignoreMode, isEditing, manualQaOverride, name, onDirtyChange, profile, shortname])
+  }, [aiQuestionWindowOverride, aiQuestionsOverride, color, existingStateAction, folder, icon, ignoreMode, isEditing, manualQaOverride, name, onDirtyChange, profile, shortname, unattendedOverride])
 
   useEffect(() => {
     if (projectBaselineRef.current === null) {
@@ -329,6 +336,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
         manualQaOverride: effectiveManualQaOverride,
         aiQuestionsOverride,
         aiQuestionWindowOverride,
+        unattendedOverride,
         ...(restoreMode ? { existingStateAction } : {}),
       },
       {
@@ -362,6 +370,7 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
         manualQaOverride: effectiveManualQaOverride,
         aiQuestionsOverride,
         aiQuestionWindowOverride,
+        unattendedOverride,
       },
       {
         onSuccess: (updated: Project) => {
@@ -478,6 +487,8 @@ export const ProjectForm = ({ onClose, onBack, project, onDirtyChange }: Project
             onAiQuestionsChange={setAiQuestionsOverride}
             aiQuestionWindowOverride={aiQuestionWindowOverride}
             onAiQuestionWindowChange={setAiQuestionWindowOverride}
+            unattendedOverride={unattendedOverride}
+            onUnattendedChange={setUnattendedOverride}
             gitHookPolicy={gitHookPolicy}
             onGitHookPolicyChange={setGitHookPolicy}
             ignoreMode={ignoreMode}

@@ -22,6 +22,7 @@ const profileSchema = z.object({
   manualQaEnabled: z.boolean().optional(),
   aiQuestionsEnabled: z.boolean().optional(),
   aiQuestionWindow: aiQuestionWindowSchema.optional(),
+  unattendedEnabled: z.boolean().optional(),
   mainImplementer: z.string().optional(),
   mainImplementerVariant: z.string().optional(),
   chatModel: z.string().trim().min(1).nullable().optional(),

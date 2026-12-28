@@ -64,6 +64,7 @@ import {
   listSkipEvents,
   writeSkipReceipts,
 } from '../skipReceipts'
+import type { SkipActor } from '@shared/skipReceipt'
 import { raceWithCancel, throwIfCancelled } from '../../lib/abort'
 import { PROFILE_DEFAULTS } from '../../db/defaults'
 import { persistUiRefinementDiffArtifact } from '../refinementDiffArtifacts'
@@ -342,6 +343,7 @@ function recordInterviewSkipReceipts(input: {
   /** Passed in: `recordBatchAnswers` clears `currentBatch` as it commits. */
   batchNumber: number | null
   bulkReason?: string | null
+  skippedBy?: SkipActor
   onRecorded?: (actionId: string) => void
 }): string | null {
   const skipped = input.questionIds
@@ -368,6 +370,7 @@ function recordInterviewSkipReceipts(input: {
     ticketStatusBefore: input.ticketStatusBefore,
     actionId,
     items,
+    skippedBy: input.skippedBy,
     // Only the bulk action gets a summary row. Skipping three questions inside a
     // batch you then submit is three decisions, not a fourth one about the batch.
     summary: input.surface === 'interview_all'
@@ -963,6 +966,7 @@ export function skipAllInterviewQuestionsToApproval(
     bulkReason?: string | null
     claimToken?: string
     expectedSnapshotFingerprint?: string
+    skippedBy?: SkipActor
   } = {},
 ): { snapshot: InterviewSessionSnapshot; canonicalInterview: string } {
   const snapshot = readInterviewSessionSnapshotArtifact(ticketId)
@@ -1144,6 +1148,7 @@ export function skipAllInterviewQuestionsToApproval(
       questionIds: [...skippedByThisAction],
       batchNumber: snapshot.currentBatch?.batchNumber ?? null,
       bulkReason: options.bulkReason ?? null,
+      skippedBy: options.skippedBy,
       onRecorded: (actionId) => {
         recordedSkipActionId = actionId
       },
@@ -1198,7 +1203,7 @@ export function skipAllInterviewQuestionsToApproval(
       externalId,
       'WAITING_INTERVIEW_ANSWERS',
       'info',
-      'User skipped all remaining interview questions. Preserving existing answers and finalizing the normalized interview state.',
+      `${options.skippedBy === 'system' ? 'Unattended mode' : 'User'} skipped all remaining interview questions. Preserving existing answers and finalizing the normalized interview state.`,
     )
     emitPhaseLog(
       ticketId,

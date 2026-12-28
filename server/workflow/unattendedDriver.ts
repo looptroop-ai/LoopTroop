@@ -111,14 +111,15 @@ function approve(ticketId: string, action: string, content: string | null, actor
 }
 
 /**
- * Fast Track approves a valid setup plan and nothing else: it never asks for a
- * new one, so a plan that fails validation waits for a person.
+ * Fast Track approves the valid setup plan it generated and nothing else: it never
+ * asks for a new one, so a plan that fails validation waits for a person.
  */
 async function passFastTrackSetupPlanGate(ticketId: string): Promise<string | null> {
   if (getActivePhaseAttempt(ticketId, 'GENERATING_EXECUTION_SETUP_PLAN') === null) {
     return 'Fast Track stopped here: the execution setup plan was taken back for editing, so approving it is up to you.'
   }
-  if (!readGeneratedExecutionSetupPlanReport(ticketId)?.ready) {
+  const report = readGeneratedExecutionSetupPlanReport(ticketId)
+  if (!report?.ready) {
     return 'Fast Track stopped here: the execution setup plan did not pass validation. Review it and approve it yourself.'
   }
   const attempts = readSetupPlanAttempts(ticketId)
@@ -126,7 +127,13 @@ async function passFastTrackSetupPlanGate(ticketId: string): Promise<string | nu
     return 'Fast Track stopped here: the execution setup plan keeps coming back for approval. Review it and approve it yourself.'
   }
   try {
-    await approve(ticketId, 'approve-execution-setup-plan', readExecutionSetupPlan(ticketId).raw, 'fast_track')
+    const current = readExecutionSetupPlan(ticketId)
+    // The report vouches for the plan as generated. A saved edit, or host and Git hook
+    // evidence the approval refreshed, makes another plan, which is a person's to approve.
+    if (current.contentSha256 !== report.publishedContentSha256) {
+      return 'Fast Track stopped here: the execution setup plan changed after it was generated. Review it and approve it yourself.'
+    }
+    await approve(ticketId, 'approve-execution-setup-plan', current.raw, 'fast_track')
   } catch (error) {
     throw new FastTrackGateError(getErrorMessage(error))
   }

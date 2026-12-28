@@ -279,6 +279,8 @@ export const ticketMachine = setup({
       ],
       on: {
         READY: { target: "WAITING_INTERVIEW_ANSWERS" },
+        // Fast Track found nothing to ask.
+        INTERVIEW_COMPLETE: { guard: "fastTrack", target: "DRAFTING_BEADS" },
         ERROR: { target: "BLOCKED_ERROR", actions: ["recordError"] },
         CANCEL: { target: "CANCELED" },
       },

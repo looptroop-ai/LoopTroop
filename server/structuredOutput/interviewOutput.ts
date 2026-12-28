@@ -1105,7 +1105,7 @@ function normalizeInterviewBatchQuestion(value: unknown, index: number): {
   }
 }
 
-function normalizeInterviewBatchPayload(value: unknown, maxBatchSize: number): {
+function normalizeInterviewBatchPayload(value: unknown, maxBatchSize: number, allowEmpty = false): {
   batch: InterviewBatchPayload
   repairWarnings: string[]
 } {
@@ -1131,7 +1131,7 @@ function normalizeInterviewBatchPayload(value: unknown, maxBatchSize: number): {
   }
 
   const rawQuestions = getValueByAliases(parsed, ['questions', 'nextquestions', 'next_questions'])
-  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+  if (!Array.isArray(rawQuestions) || (rawQuestions.length === 0 && !allowEmpty)) {
     throw new Error('Interview batch output is missing questions')
   }
 
@@ -1283,6 +1283,8 @@ function excludeFieldTaggedInterviewBatchFallbacks(rawContent: string): string {
 export function normalizeInterviewTurnOutput(
   rawContent: string,
   maxBatchSize: number = MAX_INTERVIEW_BATCH_SIZE,
+  /** Accept an explicit empty `questions` list, for a model that has nothing to ask. */
+  allowEmptyBatch = false,
 ): StructuredOutputResult<InterviewTurnOutput> {
   let lastError = 'No interview batch or completion content found'
   let lastErrorCause: unknown = null
@@ -1350,7 +1352,7 @@ export function normalizeInterviewTurnOutput(
       const normalizedBatch = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(candidate, {
         nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
         repairWarnings: candidateWarnings,
-      }), maxBatchSize)
+      }), maxBatchSize, allowEmptyBatch)
       candidateWarnings.push(...normalizedBatch.repairWarnings)
       return buildTaggedBatchResult(candidate, normalizedBatch, candidateWarnings)
     } catch (error) {
@@ -1401,7 +1403,7 @@ export function normalizeInterviewTurnOutput(
       const normalizedBatch = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(candidate, {
         nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
         repairWarnings: batchCandidateWarnings,
-      }), maxBatchSize)
+      }), maxBatchSize, allowEmptyBatch)
       batchCandidateWarnings.push(...normalizedBatch.repairWarnings)
       appendStructuredCandidateRecoveryWarning(batchCandidateWarnings, rawContent, candidate)
       return {

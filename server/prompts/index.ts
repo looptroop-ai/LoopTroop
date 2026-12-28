@@ -558,7 +558,7 @@ export const PROM_FAST_TRACK_INTERVIEW: PromptTemplate = {
   systemRole: 'You are an expert product manager preparing a small change for implementation.',
   task: 'Ask the few questions whose answers would change how this ticket is implemented.',
   instructions: [
-    'Question Budget: Ask between 1 and 5 questions, all in this one batch. There is no follow-up round and no PRD, so ask only what the ticket and relevant files leave open and what would change the implementation. Fewer questions are better.',
+    'Question Budget: Ask at most 5 questions, all in this one batch. There is no follow-up round and no PRD, so ask only what the ticket and relevant files leave open and what would change the implementation. Fewer questions are better. When nothing is left open, do not invent a question: return `questions: []` and say why in `ai_commentary`.',
     CONDITIONAL_REPOSITORY_INSPECTION,
     INTERVIEW_REPOSITORY_BOUNDARY,
     INTERVIEW_BATCH_OUTPUT_RULE,
@@ -567,7 +567,7 @@ export const PROM_FAST_TRACK_INTERVIEW: PromptTemplate = {
     'Formatting Discipline: Do not place markdown fences inside the tag block. Keep YAML indentation valid so every question field stays nested under its list item.',
     STRUCTURED_SELF_CHECK,
   ],
-  outputFormat: 'One <INTERVIEW_BATCH> block containing YAML with `batch_number`, `progress` ({current, total}), `is_final_free_form`, `ai_commentary` and `questions` (1-5 items with id, question, phase, priority, rationale, answer_type and, for choice types, options).',
+  outputFormat: 'One <INTERVIEW_BATCH> block containing YAML with `batch_number`, `progress` ({current, total}), `is_final_free_form`, `ai_commentary` and `questions` (0-5 items with id, question, phase, priority, rationale, answer_type and, for choice types, options).',
   contextInputs: ['relevant_files', 'ticket_details'],
   toolPolicy: 'read_only',
 }

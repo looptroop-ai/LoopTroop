@@ -136,6 +136,28 @@ describe('Fast Track', () => {
     expect(getLatestPhaseArtifact(ticket.id, 'interview_winner')?.content).toBe(JSON.stringify({ winnerId: TEST.implementer }))
   })
 
+  it('goes straight to planning when the model has nothing to ask', async () => {
+    const { ticket, context } = await makeTicket('COMPILING_INTERVIEW')
+    reply([
+      '<INTERVIEW_BATCH>',
+      'batch_number: 1',
+      'progress: {current: 1, total: 1}',
+      'is_final_free_form: false',
+      'ai_commentary: The ticket is complete.',
+      'questions: []',
+      '</INTERVIEW_BATCH>',
+    ].join('\n'))
+    const sendEvent = vi.fn()
+
+    await handleFastTrackInterview(ticket.id, context, sendEvent, signal())
+
+    expect(sendEvent).toHaveBeenCalledWith({ type: 'INTERVIEW_COMPLETE' })
+    expect(sendEvent).toHaveBeenCalledTimes(1)
+    expect(session(ticket.id)).toBeNull()
+    expect(getLatestPhaseArtifact(ticket.id, 'interview_compiled')).toBeUndefined()
+    expect(readTicketFile(ticket.id, 'interview.yaml')).toBeNull()
+  })
+
   it('reports a reply that is not a question batch', async () => {
     const { ticket, context } = await makeTicket('COMPILING_INTERVIEW')
     reply('I have no questions.')

@@ -1933,7 +1933,7 @@ export async function handleFastTrackInterview(
   }))
 
   const parseBatch = (content: string) => {
-    const result = normalizeInterviewTurnOutput(content, FAST_TRACK_MAX_INTERVIEW_QUESTIONS)
+    const result = normalizeInterviewTurnOutput(content, FAST_TRACK_MAX_INTERVIEW_QUESTIONS, true)
     if (result.ok && result.value.kind === 'batch') return { ...result, batch: result.value.batch }
     const error = result.ok ? 'Expected one <INTERVIEW_BATCH> block with questions' : result.error
     throw attachStructuredRetryDiagnostic(
@@ -1998,6 +1998,13 @@ export async function handleFastTrackInterview(
   }
 
   const { batch } = parsed
+  if (batch.questions.length === 0) {
+    // Nothing is open, so there is no batch to answer: plan straight away, as with the interview Off.
+    emitModelSystemLog(ticketId, context.externalId, phase, 'info',
+      `Fast Track has nothing to ask. Writing the bead plan.${batch.aiCommentary ? ` ${batch.aiCommentary}` : ''}`, member.modelId)
+    sendEvent({ type: 'INTERVIEW_COMPLETE' })
+    return
+  }
   // The compiled list and the batch must agree on every field, and a compiled question needs a phase.
   const questions = batch.questions.map((question) => ({ ...question, phase: question.phase ?? 'Foundation' }))
   const compiledQuestions = questions.map(({ id, phase: questionPhase, question }) => ({ id, phase: questionPhase, question }))

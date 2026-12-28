@@ -49,6 +49,8 @@ export interface ExecutionSetupPlanReport {
   rawAttempts?: RawAttempt[]
   notes?: string[]
   source: 'auto' | 'regenerate'
+  /** Hash of the plan as it reached approval. An edit or refreshed evidence changes the plan, not this. */
+  publishedContentSha256?: string
 }
 
 export interface ExecutionSetupPlanRegenerationRequest {

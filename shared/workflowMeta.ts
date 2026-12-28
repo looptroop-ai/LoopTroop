@@ -195,7 +195,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "The scan is read-only. It does not change repository files.",
       "Context available: Ticket Details only.",
       "Without this step, the later planning phases would have to reason from the ticket alone.",
-      "Fast Track: there is no council and no PRD. After the scan, the main implementer asks up to five questions, or writes the bead plan straight away when the Fast Track interview is Off.",
+      "Fast Track: there is no council and no PRD. After the scan, the main implementer asks up to five questions. It writes the bead plan straight away when nothing is unclear or the Fast Track interview is Off.",
     ],
   },
   COUNCIL_DELIBERATING: {
@@ -303,7 +303,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "The winning model performs this normalization step.",
       "Raw draft views stay aligned to the validated content used by refinement.",
       "The session structure supports later follow-up rounds if coverage adds them.",
-      "Fast Track: this is where the interview starts. The main implementer writes one batch of up to five questions from the ticket and the relevant files, in a single pass with no council drafts or vote.",
+      "Fast Track: this is where the interview starts. The main implementer writes one batch of up to five questions from the ticket and the relevant files, in a single pass with no council drafts or vote. When nothing is unclear it asks nothing, and the ticket goes on to the bead plan.",
     ],
     equivalents: [
       "This is the refinement step of the Interview phase. PRD and beads use the same idea later, but they keep document and blueprint formats instead of building an interactive session.",
@@ -910,7 +910,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "The approved setup plan is not the same thing as the final execution setup profile. The profile is created only in the next phase after readiness is verified and any approved temporary setup is run inside LoopTroop-owned runtime paths, preferably under `.ticket/runtime/execution-setup/**`.",
       "Setup-plan generation and its OpenCode session belong to Drafting Workspace Setup Plan. This approval gate does not run AI work merely because it is open.",
       "Unattended mode: LoopTroop approves a plan that passed validation and records `unattended` as the approver. A plan that failed is regenerated at most twice and then waits for you, as does one that comes back after three approvals. It also waits while another ticket of the project is executing. A plan you pulled back by editing it during or after runtime setup is yours to approve.",
-      "Fast Track: LoopTroop approves a plan that passed validation and records `fast_track` as the approver. A plan that failed validation waits for you. With Unattended mode On, the Unattended rule above applies instead.",
+      "Fast Track: LoopTroop approves a generated plan that passed validation and records `fast_track` as the approver. A plan that failed validation, or changed after it was generated, waits for you. With Unattended mode On, the Unattended rule above applies instead.",
     ],
   },
   PREPARING_EXECUTION_ENV: {
@@ -1482,7 +1482,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_INTERVIEW_ANSWERS",
     label: "Interviewing",
     description:
-      `Answer the interview questions that will shape the PRD, or skip them with an optional reason the answering model gets to read. If ordinary parsing fails, safe field-tag repairs preserve model text in complete, explicitly wrapped batches. Accepted repair notices name the rule and affected fields, with excerpts retained in structured log data; successful structured retries are also recorded. Rejected field-tag repairs identify the structural problem in validation errors. Every submission has a positive batch identity; stale or unknown batches are rejected before mutation, and a durable claim keeps only its owner active through completion or failure handling. Draft answers autosave with visible state and last-save time. Failed or timed-out AI batches retain submitted answers for Retry or Continue, including while the interview remains cached. If a remote stop is false, thrown, or unverified, ownership stays retryable instead of being cleaned up. Non-final submissions can load another batch, and coverage may send the ticket back here with focused follow-up questions. In Unattended mode LoopTroop skips the whole interview once the first questions exist. ${AI_RECOVERY_SUMMARY} With Fast Track on there is one batch of up to five questions, then the bead plan.`,
+      `Answer the interview questions that will shape the PRD, or skip them with an optional reason the answering model gets to read. If ordinary parsing fails, safe field-tag repairs preserve model text in complete, explicitly wrapped batches. Accepted repair notices name the rule and affected fields, with excerpts retained in structured log data; successful structured retries are also recorded. Rejected field-tag repairs identify the structural problem in validation errors. Every submission has a positive batch identity; stale or unknown batches are rejected before mutation, and a durable claim keeps only its owner active through completion or failure handling. Draft answers autosave with visible state and last-save time. Failed or timed-out AI batches retain submitted answers for Retry or Continue, including while the interview remains cached. If a remote stop is false, thrown, or unverified, ownership stays retryable instead of being cleaned up. Non-final submissions can load another batch, and coverage may send the ticket back here with focused follow-up questions. In Unattended mode LoopTroop skips the whole interview once the first questions exist. ${AI_RECOVERY_SUMMARY} With Fast Track on there is one batch of up to five questions, then the bead plan. A Fast Track ticket with nothing to ask does not stop here.`,
     details: WORKFLOW_PHASE_DETAILS.WAITING_INTERVIEW_ANSWERS,
     kanbanPhase: "needs_input",
     groupId: "interview",

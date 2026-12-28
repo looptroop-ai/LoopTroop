@@ -22,7 +22,7 @@ const INHERIT: TriStateOption = {
 const INTERVIEW_ON: TriStateOption = {
   value: true,
   label: 'On',
-  tooltip: `The model asks up to ${FAST_TRACK_MAX_INTERVIEW_QUESTIONS} questions in one batch, then plans from your answers.`,
+  tooltip: `The model asks up to ${FAST_TRACK_MAX_INTERVIEW_QUESTIONS} questions in one batch, or none when nothing is unclear, then plans.`,
 }
 
 const INTERVIEW_OFF: TriStateOption = {

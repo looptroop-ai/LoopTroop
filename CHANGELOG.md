@@ -238,6 +238,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - A server stop ends within about ten seconds even when a command, a client or OpenCode does not react. Unfinished requests are given 3.5 seconds, and processes that are dead but not yet collected, as in a container without an init, no longer hold it up.
 - On macOS, stopping, canceling or timing out a setup or test command also ends processes it started that ignore the request to stop.
 - A stop during PRD or beads refinement, or while a pull request is being checked, no longer records a failed attempt.
+- CI no longer fails a pull request when a busy Windows runner starts PowerShell slowly or the Scoop installer server answers with a temporary error. The installer test allows 40 seconds instead of 20, and both workflows retry the Scoop bootstrap download.
 
 ### Security
 

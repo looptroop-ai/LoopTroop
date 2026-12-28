@@ -129,6 +129,23 @@ describe('ticketRouter PRD approval routes', () => {
     expect(readFileSync(resolve(outsideTicket, 'prd.yaml'), 'utf8')).toBe(prdRaw)
   })
 
+  it('refuses PRD and interview edits on a Fast Track ticket, which has neither approval', async () => {
+    const { app, ticket, prdRaw } = await setupPrdApprovalTicket()
+    patchTicket(ticket.id, { lockedFastTrackEnabled: true })
+    const put = (path: string, body: unknown) => app.request(path, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+
+    for (const response of [
+      await put(`/api/files/${ticket.id}/prd`, { content: prdRaw }),
+      await put(`/api/tickets/${ticket.id}/interview`, { content: 'questions: []' }),
+      await put(`/api/tickets/${ticket.id}/interview-answers`, { questions: [] }),
+    ]) {
+      expect(response.status).toBe(409)
+      expect((await response.json() as { error: string }).error).toContain('Fast Track')
+    }
+  })
+
   it('approves the PRD, stamps approval metadata, and advances the ticket', async () => {
     const { app, ticket, paths, prdRaw } = await setupPrdApprovalTicket()
 

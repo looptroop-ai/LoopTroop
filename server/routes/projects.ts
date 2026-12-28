@@ -43,6 +43,8 @@ const perProjectOverrides = {
   aiQuestionsOverride: z.boolean().nullable().optional(),
   aiQuestionWindowOverride: aiQuestionWindowOverrideSchema,
   unattendedOverride: z.boolean().nullable().optional(),
+  fastTrackOverride: z.boolean().nullable().optional(),
+  fastTrackInterviewOverride: z.boolean().nullable().optional(),
   councilMembers: z.string().optional(),
   maxIterations: z.number().int().min(0).max(20).optional(),
   perIterationTimeout: z.number().int().nonnegative().optional(),

@@ -36,6 +36,8 @@ export interface TicketContext {
   lockedAiQuestionsSource: SettingSource | null;
   lockedAiQuestionWindow: number | null;
   lockedAiQuestionWindowSource: SettingSource | null;
+  lockedFastTrackEnabled: boolean | null;
+  lockedFastTrackInterviewEnabled: boolean | null;
   pendingExecutionSetupPlanRequestArtifactId: number | null;
   previousStatus: string | null;
   error: string | null;
@@ -91,6 +93,8 @@ const TICKET_CONTEXT_KEY_TABLE = {
   lockedAiQuestionsSource: true,
   lockedAiQuestionWindow: true,
   lockedAiQuestionWindowSource: true,
+  lockedFastTrackEnabled: true,
+  lockedFastTrackInterviewEnabled: true,
   pendingExecutionSetupPlanRequestArtifactId: true,
   previousStatus: true,
   error: true,
@@ -128,6 +132,8 @@ export type TicketEvent =
       lockedAiQuestionsSource?: SettingSource | null;
       lockedAiQuestionWindow?: number | null;
       lockedAiQuestionWindowSource?: SettingSource | null;
+      lockedFastTrackEnabled?: boolean | null;
+      lockedFastTrackInterviewEnabled?: boolean | null;
     }
   | { type: "INIT_FAILED"; message: string; codes?: string[]; diagnostics?: BlockedErrorDiagnostics | null }
   | { type: "QUESTIONS_READY"; result: Record<string, unknown> }

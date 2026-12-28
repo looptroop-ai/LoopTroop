@@ -195,6 +195,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "The scan is read-only. It does not change repository files.",
       "Context available: Ticket Details only.",
       "Without this step, the later planning phases would have to reason from the ticket alone.",
+      "Fast Track: there is no council and no PRD. After the scan, the main implementer asks up to five questions, or writes the bead plan straight away when the Fast Track interview is Off.",
     ],
   },
   COUNCIL_DELIBERATING: {
@@ -302,6 +303,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "The winning model performs this normalization step.",
       "Raw draft views stay aligned to the validated content used by refinement.",
       "The session structure supports later follow-up rounds if coverage adds them.",
+      "Fast Track: this is where the interview starts. The main implementer writes one batch of up to five questions from the ticket and the relevant files, in a single pass with no council drafts or vote.",
     ],
     equivalents: [
       "This is the refinement step of the Interview phase. PRD and beads use the same idea later, but they keep document and blueprint formats instead of building an interactive session.",
@@ -343,6 +345,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "Specific answers usually lead to better PRDs than broad or heavily skipped ones. A short reason on a skip is the next best thing, because the model that fills the answer in gets to read it.",
       "Each committed skip is recorded with who skipped it, when, and the reason at that moment. The Skips panel in the Full Log shows the whole trail.",
       "Unattended mode: once the first batch exists, LoopTroop skips every question itself, and the skip receipts record the app, not you, as the one who skipped.",
+      "Fast Track: there is one batch and no follow-ups, coverage check or interview approval. Once you answer or skip it, the main implementer writes the bead plan.",
     ],
   },
   VERIFYING_INTERVIEW_COVERAGE: {
@@ -638,6 +641,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "A model you stop shows as Stopped, does not count toward Min Council Quorum, and keeps nothing it wrote. The stop lasts for this step only, so the model still votes in Voting on Blueprint.",
       "Retry is offered while at least one model is still working: on a model still drafting, on one that ended without a usable blueprint (failed, invalid output, timed out, or stopped), and on one that finished fine. A finished blueprint is thrown away for good, and if the new run fails, the model counts as failed. The retried model gets a full AI response timeout of its own, so the step can run longer than usual.",
       "If the model was waiting on an AI question you had not answered, the question closes as soon as you confirm, and the skip trail records it as refused by you. Every Stop and Retry is written to the phase log.",
+      "Fast Track: the main implementer alone writes a short bead plan from the ticket, the relevant files and your interview answers, with no PRD. It goes straight to your approval, without a vote, refinement, coverage check or expansion step, so target files are not listed.",
     ],
     equivalents: [
       "This is the drafting step of the beads phase. Interview and PRD use the same multi-model pattern, but they draft question sets or specs instead of task graphs.",
@@ -809,6 +813,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "Clear acceptance criteria matter because the coding loop uses them to decide whether a bead is done.",
       "Approving with gaps here is the last chance to say why in writing. Nothing downstream asks again.",
       "Unattended mode: LoopTroop approves the bead plan itself, with the same checks as a manual approval, and records `unattended` as the approver. It waits while another ticket of the project is executing. If the approval is refused, the ticket stays here, the reason goes to the ticket log, and LoopTroop tries again with a growing pause of up to five minutes.",
+      "Fast Track: this is the only planning document you approve. It was written by one model and has no coverage report.",
     ],
     equivalents: [
       "This is the approval gate for the beads phase. Interview and PRD use the same pattern earlier in the workflow.",
@@ -905,6 +910,7 @@ const WORKFLOW_PHASE_DETAILS = {
       "The approved setup plan is not the same thing as the final execution setup profile. The profile is created only in the next phase after readiness is verified and any approved temporary setup is run inside LoopTroop-owned runtime paths, preferably under `.ticket/runtime/execution-setup/**`.",
       "Setup-plan generation and its OpenCode session belong to Drafting Workspace Setup Plan. This approval gate does not run AI work merely because it is open.",
       "Unattended mode: LoopTroop approves a plan that passed validation and records `unattended` as the approver. A plan that failed is regenerated at most twice and then waits for you, as does one that comes back after three approvals. It also waits while another ticket of the project is executing. A plan you pulled back by editing it during or after runtime setup is yours to approve.",
+      "Fast Track: LoopTroop approves a plan that passed validation and records `fast_track` as the approver. A plan that failed validation waits for you. With Unattended mode On, the Unattended rule above applies instead.",
     ],
   },
   PREPARING_EXECUTION_ENV: {
@@ -1424,7 +1430,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "SCANNING_RELEVANT_FILES",
     label: "Scanning Relevant Files",
     description:
-      `LoopTroop is finding the files that matter for this ticket and saving accepted paths, excerpts, and reasons as shared planning context. This is a read-only grounding step for the council, PRD, and blueprint phases that follow. ${AI_RECOVERY_SUMMARY}`,
+      `LoopTroop is finding the files that matter for this ticket and saving accepted paths, excerpts, and reasons as shared planning context. This is a read-only grounding step for the council, PRD, and blueprint phases that follow. ${AI_RECOVERY_SUMMARY} With Fast Track on, the main implementer goes straight from here to a short interview or the bead plan.`,
     details: WORKFLOW_PHASE_DETAILS.SCANNING_RELEVANT_FILES,
     kanbanPhase: "in_progress",
     groupId: "discovery",
@@ -1463,7 +1469,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "COMPILING_INTERVIEW",
     label: "Refining Interview",
     description:
-      `LoopTroop is turning the winning draft into the interview you will actually answer, including normalized questions, batch state, and UI metadata. This is the step that converts the council winner into a consistent interactive artifact. ${AI_RECOVERY_SUMMARY}`,
+      `LoopTroop is turning the winning draft into the interview you will actually answer, including normalized questions, batch state, and UI metadata. This is the step that converts the council winner into a consistent interactive artifact. ${AI_RECOVERY_SUMMARY} With Fast Track on, the main implementer writes the single question batch here.`,
     details: WORKFLOW_PHASE_DETAILS.COMPILING_INTERVIEW,
     kanbanPhase: "in_progress",
     groupId: "interview",
@@ -1476,7 +1482,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_INTERVIEW_ANSWERS",
     label: "Interviewing",
     description:
-      `Answer the interview questions that will shape the PRD, or skip them with an optional reason the answering model gets to read. If ordinary parsing fails, safe field-tag repairs preserve model text in complete, explicitly wrapped batches. Accepted repair notices name the rule and affected fields, with excerpts retained in structured log data; successful structured retries are also recorded. Rejected field-tag repairs identify the structural problem in validation errors. Every submission has a positive batch identity; stale or unknown batches are rejected before mutation, and a durable claim keeps only its owner active through completion or failure handling. Draft answers autosave with visible state and last-save time. Failed or timed-out AI batches retain submitted answers for Retry or Continue, including while the interview remains cached. If a remote stop is false, thrown, or unverified, ownership stays retryable instead of being cleaned up. Non-final submissions can load another batch, and coverage may send the ticket back here with focused follow-up questions. In Unattended mode LoopTroop skips the whole interview once the first questions exist. ${AI_RECOVERY_SUMMARY}`,
+      `Answer the interview questions that will shape the PRD, or skip them with an optional reason the answering model gets to read. If ordinary parsing fails, safe field-tag repairs preserve model text in complete, explicitly wrapped batches. Accepted repair notices name the rule and affected fields, with excerpts retained in structured log data; successful structured retries are also recorded. Rejected field-tag repairs identify the structural problem in validation errors. Every submission has a positive batch identity; stale or unknown batches are rejected before mutation, and a durable claim keeps only its owner active through completion or failure handling. Draft answers autosave with visible state and last-save time. Failed or timed-out AI batches retain submitted answers for Retry or Continue, including while the interview remains cached. If a remote stop is false, thrown, or unverified, ownership stays retryable instead of being cleaned up. Non-final submissions can load another batch, and coverage may send the ticket back here with focused follow-up questions. In Unattended mode LoopTroop skips the whole interview once the first questions exist. ${AI_RECOVERY_SUMMARY} With Fast Track on there is one batch of up to five questions, then the bead plan.`,
     details: WORKFLOW_PHASE_DETAILS.WAITING_INTERVIEW_ANSWERS,
     kanbanPhase: "needs_input",
     groupId: "interview",
@@ -1589,7 +1595,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "DRAFTING_BEADS",
     label: "Council Drafting Blueprint",
     description:
-      `The council is breaking the approved PRD into competing semantic bead plans with tasks, dependencies, and explicit structured verification commands. These drafts stay at the planning level, so exact file targets and runtime metadata are added later. You can stop or retry one model from its chip while the others keep working. ${AI_RECOVERY_SUMMARY} A model-specific Retry with extra note restarts only that member with your unchanged guidance.`,
+      `The council is breaking the approved PRD into competing semantic bead plans with tasks, dependencies, and explicit structured verification commands. These drafts stay at the planning level, so exact file targets and runtime metadata are added later. You can stop or retry one model from its chip while the others keep working. ${AI_RECOVERY_SUMMARY} A model-specific Retry with extra note restarts only that member with your unchanged guidance. With Fast Track on, one model writes a short plan without a PRD.`,
     details: WORKFLOW_PHASE_DETAILS.DRAFTING_BEADS,
     kanbanPhase: "in_progress",
     groupId: "beads",
@@ -1658,7 +1664,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_BEADS_APPROVAL",
     label: "Approving Blueprint",
     description:
-      "Review and approve the execution-ready bead plan before coding starts. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact and its JSONL diagnostics. Approving with known coverage gaps takes an optional reason, and this is the last planning checkpoint before automated code changes begin. Requested AI gap fixes use a separate manual coverage fix number in the log, with revision and audit response attempts. Manual check counts show no automatic limit. Each bead with external targets shows an External files warning and its paths, including server-resolved symbolic-link escapes; approval includes those targets. In Unattended mode LoopTroop approves it on its own.",
+      "Review and approve the execution-ready bead plan before coding starts. Draft edits autosave with visible state and last-save time, but explicit Save is required to update the authoritative artifact and its JSONL diagnostics. Approving with known coverage gaps takes an optional reason, and this is the last planning checkpoint before automated code changes begin. Requested AI gap fixes use a separate manual coverage fix number in the log, with revision and audit response attempts. Manual check counts show no automatic limit. Each bead with external targets shows an External files warning and its paths, including server-resolved symbolic-link escapes; approval includes those targets. In Unattended mode LoopTroop approves it on its own. With Fast Track on, this is the only planning approval.",
     details: WORKFLOW_PHASE_DETAILS.WAITING_BEADS_APPROVAL,
     kanbanPhase: "needs_input",
     groupId: "beads",
@@ -1708,7 +1714,7 @@ const BASE_WORKFLOW_PHASES = [
     id: "WAITING_EXECUTION_SETUP_APPROVAL",
     label: "Approving Workspace Setup",
     description:
-      "Review the host-aware setup plan before any runtime setup commands run. Draft edits autosave with visible state and last-save time, but explicit Save requires the loaded plan hash and a durable planning claim before it updates the authoritative artifact. Runtime rewinds recheck that hash after stopping work and before changing attempts or status. You can adjust commands, probes, workspace inputs, and hook-validation commands; the project Git-hook policy is read-only. In Unattended mode LoopTroop approves a plan that passed validation.",
+      "Review the host-aware setup plan before any runtime setup commands run. Draft edits autosave with visible state and last-save time, but explicit Save requires the loaded plan hash and a durable planning claim before it updates the authoritative artifact. Runtime rewinds recheck that hash after stopping work and before changing attempts or status. You can adjust commands, probes, workspace inputs, and hook-validation commands; the project Git-hook policy is read-only. In Unattended mode LoopTroop approves a plan that passed validation. With Fast Track on, a plan that passed validation is approved for you.",
     details: WORKFLOW_PHASE_DETAILS.WAITING_EXECUTION_SETUP_APPROVAL,
     kanbanPhase: "needs_input",
     groupId: "pre_implementation",

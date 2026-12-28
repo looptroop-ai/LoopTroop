@@ -49,6 +49,8 @@ type TicketActorInput = {
   lockedAiQuestionsSource?: SettingSource | null
   lockedAiQuestionWindow?: number | null
   lockedAiQuestionWindowSource?: SettingSource | null
+  lockedFastTrackEnabled?: boolean | null
+  lockedFastTrackInterviewEnabled?: boolean | null
 }
 
 function getSnapshotStateValue(snapshot: unknown): string | null {
@@ -111,6 +113,8 @@ export function buildMachineContext(
     lockedAiQuestionsSource: input.lockedAiQuestionsSource ?? null,
     lockedAiQuestionWindow: input.lockedAiQuestionWindow ?? null,
     lockedAiQuestionWindowSource: input.lockedAiQuestionWindowSource ?? null,
+    lockedFastTrackEnabled: input.lockedFastTrackEnabled ?? null,
+    lockedFastTrackInterviewEnabled: input.lockedFastTrackInterviewEnabled ?? null,
     pendingExecutionSetupPlanRequestArtifactId: null,
     previousStatus: options.previousStatus ?? null,
     error: options.error ?? null,
@@ -188,6 +192,8 @@ function reconcileSnapshotForTicket(
   context.lockedAiQuestionsSource = input.lockedAiQuestionsSource ?? null
   context.lockedAiQuestionWindow = input.lockedAiQuestionWindow ?? null
   context.lockedAiQuestionWindowSource = input.lockedAiQuestionWindowSource ?? null
+  context.lockedFastTrackEnabled = input.lockedFastTrackEnabled ?? null
+  context.lockedFastTrackInterviewEnabled = input.lockedFastTrackInterviewEnabled ?? null
   // Phase-artifact ids are positive integers. A restored `0`, a negative or a
   // fraction was kept as a real reference, and the setup-plan phase then read a
   // row that cannot exist and threw instead of falling back to generating one.
@@ -454,6 +460,8 @@ export function ensureActorForTicket(ticketRef: string | number) {
     lockedAiQuestionsSource: normalizeSettingSource(ticket.localTicket.lockedAiQuestionsSource),
     lockedAiQuestionWindow: ticket.localTicket.lockedAiQuestionWindow ?? null,
     lockedAiQuestionWindowSource: normalizeSettingSource(ticket.localTicket.lockedAiQuestionWindowSource),
+    lockedFastTrackEnabled: ticket.localTicket.lockedFastTrackEnabled ?? null,
+    lockedFastTrackInterviewEnabled: ticket.localTicket.lockedFastTrackInterviewEnabled ?? null,
   }
 
   if (ticket.localTicket.xstateSnapshot) {
@@ -617,6 +625,8 @@ export function createTicketActor(
       lockedAiQuestionsSource: input.lockedAiQuestionsSource ?? null,
       lockedAiQuestionWindow: input.lockedAiQuestionWindow ?? null,
       lockedAiQuestionWindowSource: input.lockedAiQuestionWindowSource ?? null,
+      lockedFastTrackEnabled: input.lockedFastTrackEnabled ?? null,
+      lockedFastTrackInterviewEnabled: input.lockedFastTrackInterviewEnabled ?? null,
     },
   })
 
@@ -659,6 +669,8 @@ function hydrateTicketActor(
       lockedAiQuestionsSource: input.lockedAiQuestionsSource ?? null,
       lockedAiQuestionWindow: input.lockedAiQuestionWindow ?? null,
       lockedAiQuestionWindowSource: input.lockedAiQuestionWindowSource ?? null,
+      lockedFastTrackEnabled: input.lockedFastTrackEnabled ?? null,
+      lockedFastTrackInterviewEnabled: input.lockedFastTrackInterviewEnabled ?? null,
     },
   })
 
@@ -701,6 +713,8 @@ export function hydrateAllTickets() {
       lockedAiQuestionsSource: normalizeSettingSource(ticket.lockedAiQuestionsSource),
       lockedAiQuestionWindow: ticket.lockedAiQuestionWindow ?? null,
       lockedAiQuestionWindowSource: normalizeSettingSource(ticket.lockedAiQuestionWindowSource),
+      lockedFastTrackEnabled: ticket.lockedFastTrackEnabled ?? null,
+      lockedFastTrackInterviewEnabled: ticket.lockedFastTrackInterviewEnabled ?? null,
     }
 
     try {
@@ -817,6 +831,8 @@ export function revertTicketToApprovalStatus(
     lockedAiQuestionsSource: normalizeSettingSource(ticket.localTicket.lockedAiQuestionsSource),
     lockedAiQuestionWindow: ticket.localTicket.lockedAiQuestionWindow ?? null,
     lockedAiQuestionWindowSource: normalizeSettingSource(ticket.localTicket.lockedAiQuestionWindowSource),
+    lockedFastTrackEnabled: ticket.localTicket.lockedFastTrackEnabled ?? null,
+    lockedFastTrackInterviewEnabled: ticket.localTicket.lockedFastTrackInterviewEnabled ?? null,
   }, {
     skipFirstPersist: false,
     skipInitialWorkflowRun: options?.skipInitialWorkflowRun,

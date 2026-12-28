@@ -1105,7 +1105,7 @@ function normalizeInterviewBatchQuestion(value: unknown, index: number): {
   }
 }
 
-function normalizeInterviewBatchPayload(value: unknown): {
+function normalizeInterviewBatchPayload(value: unknown, maxBatchSize: number): {
   batch: InterviewBatchPayload
   repairWarnings: string[]
 } {
@@ -1154,9 +1154,9 @@ function normalizeInterviewBatchPayload(value: unknown): {
   repairWarnings.push(...normalizedQuestions.flatMap((question) => question.repairWarnings))
   const questions = normalizedQuestions.map((question) => question.question)
 
-  // Enforce architecture batch size limit (1-3 questions per batch)
-  if (questions.length > MAX_INTERVIEW_BATCH_SIZE) {
-    questions.length = MAX_INTERVIEW_BATCH_SIZE
+  // Enforce the batch size limit (PROM4: 1-3 questions per batch)
+  if (questions.length > maxBatchSize) {
+    questions.length = maxBatchSize
   }
 
   // Two questions sharing an id in one batch meant the second overwrote the
@@ -1230,7 +1230,7 @@ function normalizeInterviewCompletePayload(value: unknown, shouldAllowQuestionsO
   }
 }
 
-function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings: string[]) {
+function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings: string[], maxBatchSize: number) {
   const rejectionReasons: string[] = []
   const repaired = repairInterviewBatchFieldTags(candidate, rejectionReasons)
   if (!repaired) {
@@ -1246,7 +1246,7 @@ function parseRepairedInterviewBatchCandidate(candidate: string, repairWarnings:
     const normalized = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(repaired.content, {
       nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
       repairWarnings,
-    }))
+    }), maxBatchSize)
     if (aliasConflicts.length > 0) {
       throw new Error(`Interview batch field-tag recovery has conflicting aliases: ${aliasConflicts.join(' ')}`)
     }
@@ -1280,7 +1280,10 @@ function excludeFieldTaggedInterviewBatchFallbacks(rawContent: string): string {
   )
 }
 
-export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutputResult<InterviewTurnOutput> {
+export function normalizeInterviewTurnOutput(
+  rawContent: string,
+  maxBatchSize: number = MAX_INTERVIEW_BATCH_SIZE,
+): StructuredOutputResult<InterviewTurnOutput> {
   let lastError = 'No interview batch or completion content found'
   let lastErrorCause: unknown = null
   let lastCandidateWarnings: string[] = []
@@ -1347,7 +1350,7 @@ export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutp
       const normalizedBatch = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(candidate, {
         nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
         repairWarnings: candidateWarnings,
-      }))
+      }), maxBatchSize)
       candidateWarnings.push(...normalizedBatch.repairWarnings)
       return buildTaggedBatchResult(candidate, normalizedBatch, candidateWarnings)
     } catch (error) {
@@ -1398,7 +1401,7 @@ export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutp
       const normalizedBatch = normalizeInterviewBatchPayload(parseYamlOrJsonCandidate(candidate, {
         nestedMappingChildren: INTERVIEW_TURN_NESTED_MAPPING_CHILDREN,
         repairWarnings: batchCandidateWarnings,
-      }))
+      }), maxBatchSize)
       batchCandidateWarnings.push(...normalizedBatch.repairWarnings)
       appendStructuredCandidateRecoveryWarning(batchCandidateWarnings, rawContent, candidate)
       return {
@@ -1430,7 +1433,7 @@ export function normalizeInterviewTurnOutput(rawContent: string): StructuredOutp
   for (const candidate of batchCandidates) {
     const candidateWarnings: string[] = []
     try {
-      const normalizedBatch = parseRepairedInterviewBatchCandidate(candidate, candidateWarnings)
+      const normalizedBatch = parseRepairedInterviewBatchCandidate(candidate, candidateWarnings, maxBatchSize)
       if (normalizedBatch) return buildTaggedBatchResult(candidate, normalizedBatch, candidateWarnings)
     } catch (error) {
       lastError = getErrorMessage(error)

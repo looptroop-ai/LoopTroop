@@ -11,6 +11,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Summary
 
+- New Fast Track option for small changes: one model asks up to five questions (or none) and writes the plan, with no council and no PRD. You approve the plan and review the pull request.
 - New Unattended mode takes a ticket from start to a finished pull request without asking you anything. Turn it on in Configuration, for a project or for one ticket. Merging stays with you.
 - Starting a ticket whose branch you had checked out in the project folder can no longer run the ticket inside your own checkout.
 - LoopTroop now needs OpenCode 2.2.6 or newer. OpenCode 1 is no longer supported, and OpenCode 2.0.0 to 2.2.5 are refused because of a remote code execution flaw.
@@ -55,6 +56,11 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Added
 
+- Fast Track, a setting in Configuration, project and ticket Advanced settings, Off by default. A Fast Track ticket scans the relevant files, asks its questions in one batch, writes the bead plan with the main implementer alone, and then runs, tests and delivers it as usual. The bead plan approval and the pull request review are the only places it waits after the questions.
+- "Fast Track interview", On by default, turns the questions off so planning uses only the ticket and the relevant files. Unattended mode turns it off as well.
+- Fast Track locks Manual QA Off and approves a workspace setup plan that passed validation, recording `fast_track` as the approver. AI questions keep your setting.
+- Fast Track ticket screens list only the steps the ticket goes through.
+- Two prompts for Fast Track, editable like the others: the interview and the plan.
 - Unattended mode, a setting in Configuration, project and ticket Advanced settings with the usual Inherit, On and Off choices. The effective value is locked when a ticket starts, like Manual QA, and the ticket's details show whether it is on and which level set it.
 - With it on, LoopTroop skips the interview questions, approves the interview, PRD, bead plan and execution setup plan once they pass the same checks as a manual approval, and finishes pull request review without merging. The pull request stays a draft for you to merge.
 - Approval receipts, approved documents and skip receipts record these steps as `unattended` or `system`, so you can tell afterwards what nobody reviewed.
@@ -123,6 +129,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Changed
 
+- The database schema version is now 5. As with every schema change during alpha, an existing database is refused.
+- The project and Configuration screens now disable Manual QA and AI questions while Unattended mode is On there, as the ticket screens already did.
 - A pull request no longer has to be up to date with `main` before it merges. A branch that had fallen behind is tested in full on `main` after the merge.
 - Upgraded `hono` from 4.13 to 5.0.2. Hono 5 is ESM-only (LoopTroop already is) and requires Node.js 22.12 or newer (LoopTroop already requires 24.21 or newer). Request bodies now arrive as `unknown`, so the open-path and ticket-patch handlers narrow JSON bodies before reading fields; non-object bodies still return validation errors. Routes, wildcards, middleware, cookies and streaming are unchanged.
 - Tracked the repository's agent instructions (`AGENTS.md`) so contributors' coding agents follow the same development, release and verification rules, and aligned `CONTRIBUTING.md` so every change gets an `Unreleased` entry.

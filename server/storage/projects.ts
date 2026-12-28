@@ -51,6 +51,8 @@ export interface ExistingProjectMetadata {
   aiQuestionsOverride: LocalProjectRow['aiQuestionsOverride']
   aiQuestionWindowOverride: LocalProjectRow['aiQuestionWindowOverride']
   unattendedOverride: LocalProjectRow['unattendedOverride']
+  fastTrackOverride: LocalProjectRow['fastTrackOverride']
+  fastTrackInterviewOverride: LocalProjectRow['fastTrackInterviewOverride']
   ignoreMode: LocalProjectRow['ignoreMode']
   ticketCounter: number
   ticketCount: number
@@ -90,6 +92,8 @@ interface ProjectAttachmentInput {
   aiQuestionsOverride?: boolean | null
   aiQuestionWindowOverride?: number | null
   unattendedOverride?: boolean | null
+  fastTrackOverride?: boolean | null
+  fastTrackInterviewOverride?: boolean | null
   gitHookPolicy?: GitHookPolicy
   maxIterations?: number
   perIterationTimeout?: number
@@ -253,6 +257,8 @@ function ensureLocalProject(projectRoot: string, input?: ProjectAttachmentInput)
       aiQuestionsOverride: input.aiQuestionsOverride ?? null,
       aiQuestionWindowOverride: input.aiQuestionWindowOverride ?? null,
       unattendedOverride: input.unattendedOverride ?? null,
+      fastTrackOverride: input.fastTrackOverride ?? null,
+      fastTrackInterviewOverride: input.fastTrackInterviewOverride ?? null,
       gitHookPolicy: input.gitHookPolicy,
       maxIterations: input.maxIterations ?? null,
       perIterationTimeout: input.perIterationTimeout ?? null,
@@ -330,6 +336,12 @@ export function attachExistingProject(input: Partial<ProjectAttachmentInput> & {
     unattendedOverride: requested.unattendedOverride === undefined
       ? localProject.unattendedOverride
       : requested.unattendedOverride,
+    fastTrackOverride: requested.fastTrackOverride === undefined
+      ? localProject.fastTrackOverride
+      : requested.fastTrackOverride,
+    fastTrackInterviewOverride: requested.fastTrackInterviewOverride === undefined
+      ? localProject.fastTrackInterviewOverride
+      : requested.fastTrackInterviewOverride,
     gitHookPolicy: requested.gitHookPolicy === undefined
       ? (isGitHookPolicy(localProject.gitHookPolicy) ? localProject.gitHookPolicy : configuredDefaults.gitHookPolicy)
       : requested.gitHookPolicy,
@@ -407,7 +419,7 @@ export function getProjectContextById(id: number): ProjectContext | undefined {
   return { attached, projectRoot, projectDb: db, project }
 }
 
-export function updateProject(id: number, patch: Partial<Pick<LocalProjectRow, 'name' | 'icon' | 'color' | 'councilMembers' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'unattendedOverride' | 'gitHookPolicy' | 'maxIterations' | 'perIterationTimeout' | 'executionSetupTimeout' | 'councilResponseTimeout' | 'minCouncilQuorum' | 'interviewQuestions'>>): PublicProject | undefined {
+export function updateProject(id: number, patch: Partial<Pick<LocalProjectRow, 'name' | 'icon' | 'color' | 'councilMembers' | 'manualQaOverride' | 'aiQuestionsOverride' | 'aiQuestionWindowOverride' | 'unattendedOverride' | 'fastTrackOverride' | 'fastTrackInterviewOverride' | 'gitHookPolicy' | 'maxIterations' | 'perIterationTimeout' | 'executionSetupTimeout' | 'councilResponseTimeout' | 'minCouncilQuorum' | 'interviewQuestions'>>): PublicProject | undefined {
   const context = getProjectContextById(id)
   if (!context) return undefined
   if (patch.name !== undefined) {
@@ -492,6 +504,8 @@ function getExistingProjectMetadata(projectRoot: string): ExistingProjectMetadat
     aiQuestionsOverride: project.aiQuestionsOverride,
     aiQuestionWindowOverride: project.aiQuestionWindowOverride,
     unattendedOverride: project.unattendedOverride,
+    fastTrackOverride: project.fastTrackOverride,
+    fastTrackInterviewOverride: project.fastTrackInterviewOverride,
     ignoreMode: project.ignoreMode,
     ticketCounter: project.ticketCounter ?? 0,
     ticketCount,
@@ -701,6 +715,12 @@ export async function clearExistingProjectTickets(input: ProjectAttachmentInput)
   const unattendedOverride = input.unattendedOverride === undefined
     ? project.unattendedOverride
     : input.unattendedOverride
+  const fastTrackOverride = input.fastTrackOverride === undefined
+    ? project.fastTrackOverride
+    : input.fastTrackOverride
+  const fastTrackInterviewOverride = input.fastTrackInterviewOverride === undefined
+    ? project.fastTrackInterviewOverride
+    : input.fastTrackInterviewOverride
   const gitHookPolicy = input.gitHookPolicy === undefined
     ? (isGitHookPolicy(project.gitHookPolicy) ? project.gitHookPolicy : configuredDefaults.gitHookPolicy)
     : input.gitHookPolicy
@@ -725,7 +745,7 @@ export async function clearExistingProjectTickets(input: ProjectAttachmentInput)
       UPDATE projects
       SET name = ?, icon = ?, color = ?, folder_path = ?,
           manual_qa_override = ?, ai_questions_override = ?, ai_question_window_override = ?,
-          unattended_override = ?, git_hook_policy = ?, ignore_mode = ?, ticket_counter = 0,
+          unattended_override = ?, fast_track_override = ?, fast_track_interview_override = ?, git_hook_policy = ?, ignore_mode = ?, ticket_counter = 0,
           updated_at = ?
       WHERE id = ?
     `).run(
@@ -737,6 +757,8 @@ export async function clearExistingProjectTickets(input: ProjectAttachmentInput)
       aiQuestionsOverride === null || aiQuestionsOverride === undefined ? null : Number(aiQuestionsOverride),
       aiQuestionWindowOverride ?? null,
       unattendedOverride === null || unattendedOverride === undefined ? null : Number(unattendedOverride),
+      fastTrackOverride === null || fastTrackOverride === undefined ? null : Number(fastTrackOverride),
+      fastTrackInterviewOverride === null || fastTrackInterviewOverride === undefined ? null : Number(fastTrackInterviewOverride),
       gitHookPolicy,
       ignoreMode,
       new Date().toISOString(),

@@ -50,6 +50,7 @@ import {
   handleInterviewDeliberate,
   handleInterviewVote,
   handleInterviewCompile,
+  handleFastTrackInterview,
   handleInterviewQAStart,
   claimInterviewBatch,
   renewInterviewBatchClaim,
@@ -132,9 +133,17 @@ const mockLifecycleHandlers: Record<WorkflowPhaseId, ((
   },
   COUNCIL_DELIBERATING: handleMockCouncilDeliberate,
   COUNCIL_VOTING_INTERVIEW: handleMockInterviewVote,
-  COMPILING_INTERVIEW: handleMockInterviewCompile,
-  WAITING_INTERVIEW_ANSWERS: async (ticketId, context) => {
-    if (!interviewQASessions.has(ticketId)) {
+  COMPILING_INTERVIEW: async (ticketId, context, sendEvent) => {
+    if (context.lockedFastTrackEnabled) {
+      await handleFastTrackInterview(ticketId, context, sendEvent, getOrCreateAbortSignal(ticketId))
+      return
+    }
+    await handleMockInterviewCompile(ticketId, context, sendEvent)
+  },
+  WAITING_INTERVIEW_ANSWERS: async (ticketId, context, sendEvent) => {
+    if (context.lockedFastTrackEnabled) {
+      await handleInterviewQAStart(ticketId, context, sendEvent, getOrCreateAbortSignal(ticketId))
+    } else if (!interviewQASessions.has(ticketId)) {
       await handleMockInterviewQAStart(ticketId, context)
     }
   },
@@ -538,7 +547,19 @@ export function attachWorkflowRunner(
         sendEvent({ type: 'ERROR', message: ERR_DELIBERATION_DATA_LOST, codes: ['INTERMEDIATE_DATA_LOST'] })
       }
     } else if (state === 'COMPILING_INTERVIEW') {
-      if (phaseIntermediate.has(`${ticketId}:interview`) || tryRecoverPhaseIntermediate(ticketId, context, 'interview', true)) {
+      if (context.lockedFastTrackEnabled) {
+        runningPhases.add(key)
+        handleFastTrackInterview(ticketId, context, sendEvent, signal)
+          .catch(err => {
+            if (isCancellationError(err, signal)) return
+            const errMsg = getErrorMessage(err)
+            emitPhaseLog(ticketId, context.externalId, 'COMPILING_INTERVIEW', 'error', errMsg)
+            sendEvent(buildWorkflowErrorEvent(errMsg, ['FAST_TRACK_INTERVIEW_FAILED'], err))
+          })
+          .finally(() => {
+            runningPhases.delete(key)
+          })
+      } else if (phaseIntermediate.has(`${ticketId}:interview`) || tryRecoverPhaseIntermediate(ticketId, context, 'interview', true)) {
         runningPhases.add(key)
         handleInterviewCompile(ticketId, context, sendEvent, signal)
           .catch(err => {

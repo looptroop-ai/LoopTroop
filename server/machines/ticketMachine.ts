@@ -141,6 +141,10 @@ export const ticketMachine = setup({
       context.beadProgress.completed >= context.beadProgress.total &&
       context.beadProgress.total > 0,
     manualQaEnabled: ({ context }) => context.lockedManualQaEnabled === true,
+    // Fast Track asks one model directly and writes the bead plan without a council or a PRD.
+    fastTrack: ({ context }) => context.lockedFastTrackEnabled === true,
+    fastTrackWithInterview: ({ context }) =>
+      context.lockedFastTrackEnabled === true && context.lockedFastTrackInterviewEnabled === true,
   },
 }).createMachine({
   id: "ticket",
@@ -168,6 +172,8 @@ export const ticketMachine = setup({
     lockedAiQuestionsSource: input.lockedAiQuestionsSource ?? null,
     lockedAiQuestionWindow: input.lockedAiQuestionWindow ?? null,
     lockedAiQuestionWindowSource: input.lockedAiQuestionWindowSource ?? null,
+    lockedFastTrackEnabled: input.lockedFastTrackEnabled ?? null,
+    lockedFastTrackInterviewEnabled: input.lockedFastTrackInterviewEnabled ?? null,
     pendingExecutionSetupPlanRequestArtifactId: null,
     previousStatus: null,
     error: null,
@@ -220,6 +226,10 @@ export const ticketMachine = setup({
               event.lockedAiQuestionWindow ?? null,
             lockedAiQuestionWindowSource: ({ event }) =>
               event.lockedAiQuestionWindowSource ?? null,
+            lockedFastTrackEnabled: ({ event }) =>
+              event.lockedFastTrackEnabled ?? false,
+            lockedFastTrackInterviewEnabled: ({ event }) =>
+              event.lockedFastTrackInterviewEnabled ?? false,
           }),
         },
         INIT_FAILED: { target: "BLOCKED_ERROR", actions: ["recordError"] },
@@ -231,7 +241,11 @@ export const ticketMachine = setup({
         { type: "updateStatus", params: { status: "SCANNING_RELEVANT_FILES" } },
       ],
       on: {
-        RELEVANT_FILES_READY: { target: "COUNCIL_DELIBERATING" },
+        RELEVANT_FILES_READY: [
+          { guard: "fastTrackWithInterview", target: "COMPILING_INTERVIEW" },
+          { guard: "fastTrack", target: "DRAFTING_BEADS" },
+          { target: "COUNCIL_DELIBERATING" },
+        ],
         ERROR: { target: "BLOCKED_ERROR", actions: ["recordError"] },
         CANCEL: { target: "CANCELED" },
       },
@@ -278,8 +292,14 @@ export const ticketMachine = setup({
       ],
       on: {
         BATCH_ANSWERED: { target: "WAITING_INTERVIEW_ANSWERS" },
-        INTERVIEW_COMPLETE: { target: "VERIFYING_INTERVIEW_COVERAGE" },
-        SKIP_ALL_TO_APPROVAL: { target: "WAITING_INTERVIEW_APPROVAL" },
+        INTERVIEW_COMPLETE: [
+          { guard: "fastTrack", target: "DRAFTING_BEADS" },
+          { target: "VERIFYING_INTERVIEW_COVERAGE" },
+        ],
+        SKIP_ALL_TO_APPROVAL: [
+          { guard: "fastTrack", target: "DRAFTING_BEADS" },
+          { target: "WAITING_INTERVIEW_APPROVAL" },
+        ],
         ERROR: { target: "BLOCKED_ERROR", actions: ["recordError"] },
         CANCEL: { target: "CANCELED" },
       },
@@ -362,7 +382,10 @@ export const ticketMachine = setup({
     DRAFTING_BEADS: {
       entry: [{ type: "updateStatus", params: { status: "DRAFTING_BEADS" } }],
       on: {
-        DRAFTS_READY: { target: "COUNCIL_VOTING_BEADS" },
+        DRAFTS_READY: [
+          { guard: "fastTrack", target: "WAITING_BEADS_APPROVAL" },
+          { target: "COUNCIL_VOTING_BEADS" },
+        ],
         ERROR: { target: "BLOCKED_ERROR", actions: ["recordError"] },
         CANCEL: { target: "CANCELED" },
       },

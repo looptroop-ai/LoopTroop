@@ -301,6 +301,39 @@ describe('unattended driver gates', () => {
     expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
   })
 
+  it('approves a valid setup plan for a Fast Track ticket and records Fast Track as the approver', async () => {
+    const { ticket } = await setupTicket('WAITING_EXECUTION_SETUP_APPROVAL')
+    patchTicket(ticket.id, { lockedUnattendedEnabled: false, lockedFastTrackEnabled: true })
+    saveSetupPlan(ticket.id, ticket.externalId)
+    writeSetupReport(ticket.id, true)
+    expect(listUnattendedTicketsAt(['WAITING_EXECUTION_SETUP_APPROVAL', 'WAITING_BEADS_APPROVAL']))
+      .toEqual([{ id: ticket.id, status: 'WAITING_EXECUTION_SETUP_APPROVAL' }])
+
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toBeNull()
+
+    expect(status(ticket.id)).toBe('PREPARING_EXECUTION_ENV')
+    expect(receipt(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL').approved_by).toBe('fast_track')
+
+    for (let round = 0; round < 2; round += 1) {
+      patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
+      await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')
+    }
+    patchTicket(ticket.id, { status: 'WAITING_EXECUTION_SETUP_APPROVAL' })
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('keeps coming back')
+  })
+
+  it('leaves a failed or pulled-back setup plan of a Fast Track ticket for a person', async () => {
+    const { ticket } = await setupTicket('WAITING_EXECUTION_SETUP_APPROVAL')
+    patchTicket(ticket.id, { lockedUnattendedEnabled: false, lockedFastTrackEnabled: true })
+
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('taken back for editing')
+    writeSetupReport(ticket.id, false)
+    expect(await passUnattendedGate(ticket.id, 'WAITING_EXECUTION_SETUP_APPROVAL')).toContain('did not pass validation')
+
+    expect(status(ticket.id)).toBe('WAITING_EXECUTION_SETUP_APPROVAL')
+    expect(sendTicketEvent).not.toHaveBeenCalled()
+  })
+
   it('leaves a setup plan that a person pulled back for editing', async () => {
     const { ticket } = await setupTicket('BLOCKED_ERROR')
     // The first draft failed validation and the second was approved.

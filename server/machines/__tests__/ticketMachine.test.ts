@@ -74,6 +74,27 @@ describe("ticketMachine states", () => {
     actor.stop();
   });
 
+  it.each([
+    ["SCANNING_RELEVANT_FILES", true, "RELEVANT_FILES_READY", "COMPILING_INTERVIEW"],
+    ["SCANNING_RELEVANT_FILES", false, "RELEVANT_FILES_READY", "DRAFTING_BEADS"],
+    ["WAITING_INTERVIEW_ANSWERS", true, "INTERVIEW_COMPLETE", "DRAFTING_BEADS"],
+    ["WAITING_INTERVIEW_ANSWERS", true, "SKIP_ALL_TO_APPROVAL", "DRAFTING_BEADS"],
+    ["DRAFTING_BEADS", true, "DRAFTS_READY", "WAITING_BEADS_APPROVAL"],
+  ] as const)(
+    "shortens the planning flow for Fast Track from %s (interview %s) on %s",
+    (status, interview, event, target) => {
+      const actor = createRestoredActor({
+        status,
+        lockedFastTrackEnabled: true,
+        lockedFastTrackInterviewEnabled: interview,
+      });
+      actor.start();
+      actor.send({ type: event });
+      expect(actor.getSnapshot().value).toBe(target);
+      actor.stop();
+    },
+  );
+
   it("has one state per declared workflow phase, and no others", () => {
     // The machine's states and the shared phase table describe the same set of
     // statuses. They used to be kept in step by a second status list written out

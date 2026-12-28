@@ -39,6 +39,7 @@ import {
 import type { QaOrigin } from '../phases/beads/types'
 import { isGitHookPolicy } from '../git/hookPolicy'
 import { resolveUnattendedSetting } from '@shared/unattended'
+import { resolveFastTrackInterviewSetting, resolveFastTrackSetting } from '@shared/fastTrack'
 import type { GitHookPolicy } from '../structuredOutput/types'
 import { clampAiQuestionWindowMs } from '@shared/aiQuestions'
 import { questionWaitOverlap } from './questionWaits'
@@ -188,6 +189,10 @@ export interface PublicTicket extends Omit<LocalTicketRow, 'id' | 'lockedCouncil
   effectiveAiQuestionWindowSource: 'ticket' | 'project' | 'profile'
   effectiveUnattendedEnabled: boolean
   effectiveUnattendedSource: 'ticket' | 'project' | 'profile'
+  effectiveFastTrackEnabled: boolean
+  effectiveFastTrackSource: 'ticket' | 'project' | 'profile'
+  effectiveFastTrackInterviewEnabled: boolean
+  effectiveFastTrackInterviewSource: 'ticket' | 'project' | 'profile'
   lockedGitHookPolicy: GitHookPolicy | null
   lockedGitHookPolicySource: 'project' | 'profile' | null
   effectiveGitHookPolicy: GitHookPolicy
@@ -1066,11 +1071,31 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
           : 'profile' as const,
       }
     : resolveUnattendedSetting(ticket.unattendedOverride, project?.unattendedOverride, profile?.unattendedEnabled)
+  const fastTrackResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = ticket.startedAt !== null
+    ? {
+        enabled: ticket.lockedFastTrackEnabled === true,
+        source: ticket.lockedFastTrackSource === 'ticket' || ticket.lockedFastTrackSource === 'project'
+          ? ticket.lockedFastTrackSource
+          : 'profile' as const,
+      }
+    : resolveFastTrackSetting(ticket.fastTrackOverride, project?.fastTrackOverride, profile?.fastTrackEnabled)
+  const fastTrackInterviewResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = ticket.startedAt !== null
+    ? {
+        enabled: ticket.lockedFastTrackInterviewEnabled === true,
+        source: ticket.lockedFastTrackInterviewSource === 'ticket' || ticket.lockedFastTrackInterviewSource === 'project'
+          ? ticket.lockedFastTrackInterviewSource
+          : 'profile' as const,
+      }
+    : resolveFastTrackInterviewSetting(ticket.fastTrackInterviewOverride, project?.fastTrackInterviewOverride, profile?.fastTrackInterviewEnabled, unattendedResolution)
   // A draft previews what start will lock: unattended turns both ways of asking off.
   const unattendedDraftOff = ticket.startedAt === null && unattendedResolution.enabled
     ? { enabled: false, source: unattendedResolution.source }
     : null
-  const manualQaResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = unattendedDraftOff ?? (ticket.startedAt !== null
+  // Fast Track has no Manual QA either, but leaves AI questions as configured.
+  const manualQaDraftOff = unattendedDraftOff ?? (ticket.startedAt === null && fastTrackResolution.enabled
+    ? { enabled: false, source: fastTrackResolution.source }
+    : null)
+  const manualQaResolution: { enabled: boolean; source: 'ticket' | 'project' | 'profile' } = manualQaDraftOff ?? (ticket.startedAt !== null
     ? {
         enabled: ticket.lockedManualQaEnabled === true,
         source: ticket.lockedManualQaSource === 'ticket' || ticket.lockedManualQaSource === 'project'
@@ -1187,6 +1212,10 @@ export function toPublicTicket(projectId: number, ticket: LocalTicketRow, lookup
     effectiveAiQuestionWindowSource: aiQuestionWindowResolution.source,
     effectiveUnattendedEnabled: unattendedResolution.enabled,
     effectiveUnattendedSource: unattendedResolution.source,
+    effectiveFastTrackEnabled: fastTrackResolution.enabled,
+    effectiveFastTrackSource: fastTrackResolution.source,
+    effectiveFastTrackInterviewEnabled: fastTrackInterviewResolution.enabled,
+    effectiveFastTrackInterviewSource: fastTrackInterviewResolution.source,
     lockedGitHookPolicy: isGitHookPolicy(ticket.lockedGitHookPolicy) ? ticket.lockedGitHookPolicy : null,
     lockedGitHookPolicySource: ticket.lockedGitHookPolicySource === 'project'
       || ticket.lockedGitHookPolicySource === 'profile'
@@ -1626,7 +1655,10 @@ export function listWaitingPullRequestTicketRefs(): string[] {
 // Swept every few seconds, so an unreadable project is reported once rather than each time.
 const reportedUnreadableProjects = new Set<number>()
 
-/** Running unattended tickets that sit at one of the given human gates. */
+/**
+ * Running tickets that sit at a gate the app passes itself: every given one for
+ * unattended tickets, and the workspace setup approval for Fast Track ones.
+ */
 export function listUnattendedTicketsAt(statuses: readonly string[]): { id: string; status: string }[] {
   const found: { id: string; status: string }[] = []
   for (const attached of appDb.select({ id: attachedProjects.id }).from(attachedProjects).all()) {
@@ -1635,7 +1667,10 @@ export function listUnattendedTicketsAt(statuses: readonly string[]): { id: stri
       if (!project) continue
       const rows = project.projectDb.select({ externalId: tickets.externalId, status: tickets.status }).from(tickets).where(and(
         inArray(tickets.status, [...statuses]),
-        eq(tickets.lockedUnattendedEnabled, true),
+        or(
+          eq(tickets.lockedUnattendedEnabled, true),
+          and(eq(tickets.lockedFastTrackEnabled, true), eq(tickets.status, 'WAITING_EXECUTION_SETUP_APPROVAL')),
+        ),
         or(isNull(tickets.branchName), ne(tickets.branchName, DISPLAY_ONLY_MOCK_BRANCH_NAME)),
       )).all()
       found.push(...rows.map(row => ({ id: buildTicketRef(attached.id, row.externalId), status: row.status })))

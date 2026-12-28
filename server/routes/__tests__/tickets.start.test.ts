@@ -654,6 +654,49 @@ describe('ticketRouter POST /tickets/:id/start', () => {
     broadcaster.clearTicket(ticket.id)
   })
 
+  it.each([
+    { name: 'configuration', projectOverride: null, ticketOverride: null, unattended: 0, fastTrack: true, interview: true, source: 'profile' },
+    { name: 'ticket turns the interview off', projectOverride: null, ticketOverride: false, unattended: 0, fastTrack: true, interview: false, source: 'profile' },
+    { name: 'unattended turns the interview off', projectOverride: true, ticketOverride: null, unattended: 1, fastTrack: true, interview: false, source: 'project' },
+    { name: 'project turns Fast Track off', projectOverride: false, ticketOverride: null, unattended: 0, fastTrack: false, interview: true, source: 'project' },
+  ])('freezes Fast Track, its interview and what it turns off ($name)', async ({ projectOverride, ticketOverride, unattended, fastTrack, interview, source }) => {
+    sqlite.exec(`
+      INSERT INTO profiles (main_implementer, council_members, manual_qa_enabled, ai_questions_enabled, unattended_enabled, fast_track_enabled, interview_questions)
+      VALUES ('openai/codex-mini-latest', '["openai/codex-mini-latest"]', 1, 1, ${unattended}, 1, 30);
+    `)
+    const { app, project, ticket } = setupStartTicketApp()
+    if (projectOverride !== null) updateProject(project.id, { fastTrackOverride: projectOverride })
+    if (ticketOverride !== null) updateTicket(ticket.id, { fastTrackInterviewOverride: ticketOverride })
+
+    const draft = {
+      effectiveFastTrackEnabled: fastTrack,
+      effectiveFastTrackSource: source,
+      effectiveFastTrackInterviewEnabled: interview,
+      effectiveManualQaEnabled: !fastTrack,
+      // Fast Track leaves AI questions as configured; only Unattended turns them off.
+      effectiveAiQuestionsEnabled: !unattended,
+    }
+    expect(getTicketByRef(ticket.id)).toMatchObject(draft)
+
+    expect((await app.request(`/api/tickets/${ticket.id}/start`, { method: 'POST' })).status).toBe(200)
+    expect(getTicketByRef(ticket.id)).toMatchObject({
+      ...draft,
+      lockedFastTrackEnabled: fastTrack,
+      lockedFastTrackSource: source,
+      lockedFastTrackInterviewEnabled: interview,
+      lockedManualQaEnabled: !fastTrack,
+      lockedInterviewQuestions: fastTrack ? 5 : 30,
+    })
+    expect(vi.mocked(sendTicketEvent).mock.lastCall?.[1]).toMatchObject({
+      type: 'START', lockedFastTrackEnabled: fastTrack, lockedFastTrackInterviewEnabled: interview,
+    })
+    expect(() => updateTicket(ticket.id, { fastTrackOverride: !fastTrack })).toThrow('DRAFT')
+    expect(() => patchTicket(ticket.id, { fastTrackInterviewOverride: !interview })).toThrow('DRAFT')
+    expect(() => patchTicket(ticket.id, { lockedFastTrackEnabled: !fastTrack })).toThrow('Fast Track')
+
+    broadcaster.clearTicket(ticket.id)
+  })
+
   it.each(['observe_only', 'use_native_hooks'] as const)('freezes the saved project Git hook policy at start: %s', async (policy) => {
     sqlite.exec(`
       INSERT INTO profiles (main_implementer, council_members, git_hook_policy)

@@ -37,7 +37,7 @@ const QUESTION_SOURCES: readonly InterviewQuestionSource[] = [
   'final_free_form',
 ]
 
-const BATCH_SOURCES: readonly InterviewBatchSource[] = ['prom4', 'coverage']
+const BATCH_SOURCES: readonly InterviewBatchSource[] = ['prom4', 'coverage', 'fast_track']
 
 const ANSWER_TYPES: readonly InterviewQuestionAnswerType[] = ['free_text', 'single_choice', 'multiple_choice']
 

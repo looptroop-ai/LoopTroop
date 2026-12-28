@@ -10,6 +10,10 @@ import { refineDraft } from '../../council/refiner'
 import { requireWinnerDraft } from '../../council/draftUtils'
 import { checkMemberResponseQuorum, checkQuorum } from '../../council/quorum'
 import { deliberateInterview } from '../../phases/interview/deliberate'
+import { generateDrafts } from '../../council/drafter'
+import { FAST_TRACK_MAX_INTERVIEW_QUESTIONS } from '@shared/fastTrack'
+import { attachStructuredRetryDiagnostic, buildStructuredRetryDiagnostic } from '../../lib/structuredRetryDiagnostics'
+import { buildYamlDocument } from '../../structuredOutput/yamlUtils'
 import { startInterviewSession, submitBatchToSession, type BatchResponse } from '../../phases/interview/qa'
 import {
   listOpenCodeSessionsForTicket,
@@ -34,7 +38,7 @@ import {
   serializeInterviewSessionSnapshot,
 } from '../../phases/interview/sessionState'
 import { buildMinimalContext, type TicketState } from '../../opencode/contextBuilder'
-import { buildPromptFromTemplate, PROM2, PROM3 } from '../../prompts/index'
+import { buildPromptFromTemplate, PROM2, PROM3, PROM_FAST_TRACK_INTERVIEW } from '../../prompts/index'
 import { randomUUID } from 'node:crypto'
 import { and, eq, exists, gt, lte } from 'drizzle-orm'
 import { interviewBatchClaims, phaseArtifacts } from '../../db/schema'
@@ -48,7 +52,7 @@ import { resolveContainedPath } from '../../lib/containedPath'
 import { broadcaster } from '../../sse/broadcaster'
 import { resolve } from 'path'
 import * as jsYaml from 'js-yaml'
-import { normalizeInterviewQuestionsOutput, normalizeInterviewRefinementOutput } from '../../structuredOutput'
+import { normalizeInterviewQuestionsOutput, normalizeInterviewRefinementOutput, normalizeInterviewTurnOutput } from '../../structuredOutput'
 import type { InterviewQuestionChange } from '@shared/interviewQuestions'
 import type { InterviewSessionSnapshot } from '@shared/interviewSession'
 import { cloneSnapshot, nowIso } from '../../phases/interview/interviewUtils'
@@ -90,6 +94,7 @@ import {
   resolveStructuredRetryRuntimeSettings,
   resolveStructuredRetryCountForTicket,
   resolveCouncilMembers,
+  resolveImplementerMember,
   loadTicketDirContext,
   formatCouncilResolutionLog,
   formatDraftRoundSummary,
@@ -1154,50 +1159,6 @@ export function skipAllInterviewQuestionsToApproval(
       },
     })
 
-    const userAnswers = buildInterviewAnswerSummary(finalizedSnapshot)
-    coverageRunNumber = Math.max(1, countPhaseArtifacts(ticketId, 'interview_coverage', 'VERIFYING_INTERVIEW_COVERAGE') || 1)
-    followUpBudgetTotal = calculateFollowUpLimit(finalizedSnapshot.maxInitialQuestions, coverageFollowUpBudgetPercent)
-    followUpBudgetUsed = countCoverageFollowUpQuestions(finalizedSnapshot)
-    persistUiArtifactCompanionArtifact(ticketId, 'VERIFYING_INTERVIEW_COVERAGE', 'interview_coverage_input', {
-      interview: canonicalInterview,
-      userAnswers,
-    })
-    upsertLatestPhaseArtifact(
-      ticketId,
-      'interview_coverage',
-      'VERIFYING_INTERVIEW_COVERAGE',
-      JSON.stringify({
-        winnerId: finalizedSnapshot.winnerId,
-        hasGaps: false,
-        coverageRunNumber,
-        maxCoveragePasses,
-        limitReached: false,
-        terminationReason: 'clean',
-      }),
-    )
-    persistUiArtifactCompanionArtifact(ticketId, 'VERIFYING_INTERVIEW_COVERAGE', 'interview_coverage', {
-      response: SKIP_ALL_INTERVIEW_COVERAGE_RESPONSE,
-      normalizedContent: [
-        'status: clean',
-        'gaps: []',
-        'follow_up_questions: []',
-      ].join('\n'),
-      parsed: {
-        status: 'clean',
-        gaps: [],
-        followUpQuestions: [],
-      },
-      followUpBudgetPercent: coverageFollowUpBudgetPercent,
-      followUpBudgetTotal,
-      followUpBudgetUsed,
-      followUpBudgetRemaining: Math.max(0, followUpBudgetTotal - followUpBudgetUsed),
-      structuredOutput: {
-        repairApplied: false,
-        repairWarnings: [],
-        autoRetryCount: 0,
-      },
-    })
-
     emitPhaseLog(
       ticketId,
       externalId,
@@ -1205,13 +1166,59 @@ export function skipAllInterviewQuestionsToApproval(
       'info',
       `${options.skippedBy === 'system' ? 'Unattended mode' : 'User'} skipped all remaining interview questions. Preserving existing answers and finalizing the normalized interview state.`,
     )
-    emitPhaseLog(
-      ticketId,
-      externalId,
-      'VERIFYING_INTERVIEW_COVERAGE',
-      'info',
-      `${SKIP_ALL_INTERVIEW_COVERAGE_RESPONSE} Canonical interview.yaml refreshed at ${interviewPath}.`,
-    )
+    if (!ticket?.lockedFastTrackEnabled) {
+      const userAnswers = buildInterviewAnswerSummary(finalizedSnapshot)
+      coverageRunNumber = Math.max(1, countPhaseArtifacts(ticketId, 'interview_coverage', 'VERIFYING_INTERVIEW_COVERAGE') || 1)
+      followUpBudgetTotal = calculateFollowUpLimit(finalizedSnapshot.maxInitialQuestions, coverageFollowUpBudgetPercent)
+      followUpBudgetUsed = countCoverageFollowUpQuestions(finalizedSnapshot)
+      persistUiArtifactCompanionArtifact(ticketId, 'VERIFYING_INTERVIEW_COVERAGE', 'interview_coverage_input', {
+        interview: canonicalInterview,
+        userAnswers,
+      })
+      upsertLatestPhaseArtifact(
+        ticketId,
+        'interview_coverage',
+        'VERIFYING_INTERVIEW_COVERAGE',
+        JSON.stringify({
+          winnerId: finalizedSnapshot.winnerId,
+          hasGaps: false,
+          coverageRunNumber,
+          maxCoveragePasses,
+          limitReached: false,
+          terminationReason: 'clean',
+        }),
+      )
+      persistUiArtifactCompanionArtifact(ticketId, 'VERIFYING_INTERVIEW_COVERAGE', 'interview_coverage', {
+        response: SKIP_ALL_INTERVIEW_COVERAGE_RESPONSE,
+        normalizedContent: [
+          'status: clean',
+          'gaps: []',
+          'follow_up_questions: []',
+        ].join('\n'),
+        parsed: {
+          status: 'clean',
+          gaps: [],
+          followUpQuestions: [],
+        },
+        followUpBudgetPercent: coverageFollowUpBudgetPercent,
+        followUpBudgetTotal,
+        followUpBudgetUsed,
+        followUpBudgetRemaining: Math.max(0, followUpBudgetTotal - followUpBudgetUsed),
+        structuredOutput: {
+          repairApplied: false,
+          repairWarnings: [],
+          autoRetryCount: 0,
+        },
+      })
+
+      emitPhaseLog(
+        ticketId,
+        externalId,
+        'VERIFYING_INTERVIEW_COVERAGE',
+        'info',
+        `${SKIP_ALL_INTERVIEW_COVERAGE_RESPONSE} Canonical interview.yaml refreshed at ${interviewPath}.`,
+      )
+    }
   } catch (error) {
     rollbackSkipAll(error)
   }
@@ -1904,12 +1911,158 @@ export async function handleInterviewCompile(
   }
 }
 
+/**
+ * Fast Track's whole interview: the main implementer writes one short batch,
+ * with no council, no follow-ups, no coverage check and no approval. The batch
+ * is stored as the current one, so the answer screen and routes work unchanged.
+ */
+export async function handleFastTrackInterview(
+  ticketId: string,
+  context: TicketContext,
+  sendEvent: (event: TicketEvent) => void,
+  signal: AbortSignal,
+) {
+  const phase = 'COMPILING_INTERVIEW' as const
+  const { worktreePath, ticket, relevantFiles } = loadTicketDirContext(context)
+  const member = resolveImplementerMember(context)
+  const prompt = buildPromptFromTemplate(PROM_FAST_TRACK_INTERVIEW, buildMinimalContext('interview_draft', {
+    ticketId: context.externalId,
+    title: context.title,
+    description: ticket?.description ?? '',
+    relevantFiles,
+  }))
+
+  const parseBatch = (content: string) => {
+    const result = normalizeInterviewTurnOutput(content, FAST_TRACK_MAX_INTERVIEW_QUESTIONS)
+    if (result.ok && result.value.kind === 'batch') return { ...result, batch: result.value.batch }
+    const error = result.ok ? 'Expected one <INTERVIEW_BATCH> block with questions' : result.error
+    throw attachStructuredRetryDiagnostic(
+      new Error(error),
+      (result.ok ? undefined : result.retryDiagnostic)
+        ?? buildStructuredRetryDiagnostic({ attempt: 1, rawResponse: content, validationError: error }),
+    )
+  }
+
+  let parsed: ReturnType<typeof parseBatch>
+  let structuredOutput: DraftResult['structuredOutput']
+  if (isMockOpenCodeMode()) {
+    parsed = parseBatch(`<INTERVIEW_BATCH>\n${buildYamlDocument({
+      batch_number: 1,
+      progress: { current: 1, total: 1 },
+      is_final_free_form: false,
+      ai_commentary: 'Mock Fast Track batch ready.',
+      questions: buildMockInterviewQuestions(),
+    })}\n</INTERVIEW_BATCH>`)
+  } else {
+    const streamState = createOpenCodeStreamState()
+    let accepted: ReturnType<typeof parseBatch> | undefined
+    emitPhaseLog(ticketId, context.externalId, phase, 'info', `Asking ${member.modelId} for the Fast Track questions.`)
+    const run = await generateDrafts(
+      adapter,
+      [member],
+      [{ type: 'text', content: prompt }],
+      worktreePath,
+      resolveCouncilRuntimeSettings(context).draftTimeoutMs,
+      signal,
+      (entry) => emitOpenCodeSessionLogs(
+        ticketId, context.externalId, phase, entry.memberId, entry.sessionId, entry.stage, entry.response, entry.messages, streamState,
+      ),
+      (entry) => emitOpenCodeStreamEvent(
+        ticketId, context.externalId, phase, entry.memberId, entry.sessionId, entry.event, streamState,
+      ),
+      undefined,
+      (content) => {
+        accepted = parseBatch(content)
+        return {
+          normalizedContent: accepted.normalizedContent,
+          repairApplied: accepted.repairApplied,
+          repairWarnings: accepted.repairWarnings,
+        }
+      },
+      {
+        ticketId,
+        phase,
+        toolPolicy: PROM_FAST_TRACK_INTERVIEW.toolPolicy,
+        onPromptDispatched: (entry) => emitOpenCodePromptLog(ticketId, context.externalId, phase, entry.memberId, entry.event),
+        maxStructuredRetries: resolveStructuredRetryRuntimeSettings(context).structuredRetryCount,
+        structuredRetrySchemaReminder: PROM_FAST_TRACK_INTERVIEW.outputFormat,
+      },
+    )
+    throwIfAborted(signal, ticketId)
+    const quorum = checkQuorum(run.drafts, 1)
+    if (!quorum.passed || !accepted) {
+      throw buildCouncilQuorumErrorWithDiagnostics(`Fast Track questions failed: ${run.drafts[0]?.error ?? quorum.message}`, run.drafts)
+    }
+    parsed = accepted
+    structuredOutput = run.drafts[0]?.structuredOutput
+  }
+
+  const { batch } = parsed
+  // The compiled list and the batch must agree on every field, and a compiled question needs a phase.
+  const questions = batch.questions.map((question) => ({ ...question, phase: question.phase ?? 'Foundation' }))
+  const compiledQuestions = questions.map(({ id, phase: questionPhase, question }) => ({ id, phase: questionPhase, question }))
+  const emptySnapshot = createInterviewSessionSnapshot({
+    winnerId: member.modelId,
+    compiledQuestions,
+    maxInitialQuestions: FAST_TRACK_MAX_INTERVIEW_QUESTIONS,
+    followUpBudgetPercent: 0,
+  })
+  const persistedBatch = buildPersistedBatch(
+    {
+      questions,
+      progress: { current: 1, total: 1 },
+      isComplete: false,
+      isFinalFreeForm: false,
+      aiCommentary: batch.aiCommentary,
+      batchNumber: 1,
+    },
+    'fast_track',
+    emptySnapshot,
+  )
+
+  // Same artifacts as a council interview, so the answer screen and history read them unchanged.
+  insertPhaseArtifact(ticketId, {
+    phase,
+    artifactType: 'interview_compiled',
+    content: JSON.stringify({ refinedContent: buildYamlDocument({ questions: compiledQuestions }) }),
+  })
+  persistUiArtifactCompanionArtifact(ticketId, phase, 'interview_compiled', {
+    winnerId: member.modelId,
+    questions: compiledQuestions,
+    questionCount: compiledQuestions.length,
+    ...(structuredOutput ? { structuredOutput } : {}),
+  })
+  insertPhaseArtifact(ticketId, {
+    phase,
+    artifactType: 'interview_winner',
+    content: JSON.stringify({ winnerId: member.modelId }),
+  })
+  persistInterviewSession(ticketId, recordPreparedBatch(emptySnapshot, persistedBatch))
+  emitModelSystemLog(ticketId, context.externalId, phase, 'info',
+    `Fast Track interview ready with ${compiledQuestions.length} question(s).`, member.modelId)
+  sendEvent({ type: 'READY' })
+}
+
 export async function handleInterviewQAStart(
   ticketId: string,
   context: TicketContext,
   sendEvent: (event: TicketEvent) => void,
   signal: AbortSignal,
 ) {
+  if (context.lockedFastTrackEnabled) {
+    // The one batch was stored while compiling; there is no PROM4 session to start.
+    const snapshot = readInterviewSessionSnapshotArtifact(ticketId)
+    if (snapshot?.currentBatch) {
+      broadcaster.broadcast(ticketId, 'needs_input', { ticketId, type: 'interview_batch', batch: snapshot.currentBatch })
+    } else if (snapshot?.completedAt) {
+      // Answers were saved but the process stopped before the ticket moved on.
+      sendEvent({ type: 'INTERVIEW_COMPLETE' })
+    } else {
+      sendEvent({ type: 'ERROR', message: 'Fast Track interview questions are missing; retry the interview.', codes: ['FAST_TRACK_NO_QUESTIONS'] })
+    }
+    return
+  }
+
   const continuationRequested = getPendingSessionContinuationForTicketPhase(ticketId, 'WAITING_INTERVIEW_ANSWERS') !== null
   const retryRequested = getLatestPhaseArtifact(ticketId, INTERVIEW_RETRY_REQUESTED_ARTIFACT, 'WAITING_INTERVIEW_ANSWERS')?.content === 'true'
   if (!retryRequested && !continuationRequested) restoreInterruptedInterviewBatch(ticketId)
@@ -2192,7 +2345,8 @@ export async function handleInterviewQABatch(
     }
   }
 
-  if (currentBatch.source === 'coverage') {
+  if (currentBatch.source !== 'prom4') {
+    const isFastTrack = currentBatch.source === 'fast_track'
     const paths = getTicketPaths(ticketId)
     if (!paths) {
       throw new TicketWorkspaceNotInitializedError(`Ticket workspace not initialized: missing ticket paths for ${externalId}`)
@@ -2200,7 +2354,7 @@ export async function handleInterviewQABatch(
     const completedSnapshot = markInterviewSessionComplete(answeredSnapshot)
     const expectedFingerprint = snapshotFingerprint(snapshot)
     if (!claimToken || !persistInterviewSessionIfCurrent(ticketId, expectedFingerprint, completedSnapshot, claimToken)) {
-      throw new Error('Coverage interview batch changed or its claim expired before processing completed')
+      throw new Error('Interview batch changed or its claim expired before processing completed')
     }
     let batchSkipActionId: string | null = null
     try {
@@ -2218,14 +2372,16 @@ export async function handleInterviewQABatch(
       externalId,
       'WAITING_INTERVIEW_ANSWERS',
       'info',
-      `Coverage follow-up batch ${currentBatch.batchNumber} captured. Returning to interview coverage verification.`,
+      isFastTrack
+        ? 'Fast Track answers captured. Writing the bead plan.'
+        : `Coverage follow-up batch ${currentBatch.batchNumber} captured. Returning to interview coverage verification.`,
     )
     return {
       questions: [],
       progress: currentBatch.progress,
       isComplete: true,
       isFinalFreeForm: false,
-      aiCommentary: 'Coverage follow-up answers captured. Re-running coverage.',
+      aiCommentary: isFastTrack ? 'Answers captured. Writing the bead plan.' : 'Coverage follow-up answers captured. Re-running coverage.',
       batchNumber: currentBatch.batchNumber,
     }
   }

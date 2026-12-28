@@ -27,6 +27,8 @@ const PHASE_ALLOWLISTS: Record<string, string[]> = {
   prd_coverage: ['full_answers', 'prd'],
   // PROM20: "Relevant files + ticket details + final PRD"
   beads_draft: ['relevant_files', 'ticket_details', 'prd'],
+  // PROM_FAST_TRACK_PLAN: no PRD, so the interview answers go straight to planning.
+  fast_track_plan: ['relevant_files', 'ticket_details', 'interview'],
   // PROM21: "Relevant files + ticket details + final PRD + all bead drafts"
   beads_vote: ['relevant_files', 'ticket_details', 'prd', 'drafts'],
   // PROM22: "Relevant files + ticket details + final PRD + all bead drafts"

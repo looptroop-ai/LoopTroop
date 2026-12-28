@@ -19,6 +19,7 @@ import { getOpenCodeAdapter } from '../../opencode/factory'
 import { normalizeStructuredRetryCount } from '../../lib/structuredRetryPolicy'
 import { isGitHookPolicy } from '../../git/hookPolicy'
 import { resolveUnattendedSetting } from '@shared/unattended'
+import { FAST_TRACK_MAX_INTERVIEW_QUESTIONS, resolveFastTrackInterviewSetting, resolveFastTrackSetting } from '@shared/fastTrack'
 import {
   cancelTicket,
   clearTicketCancellationPending,
@@ -291,11 +292,20 @@ export async function handleStartTicket(c: Context) {
 
   // Models stay as validated above; every other setting is read again.
   const currentProfile = getProfileDefaults()
-  const lockedInterviewQuestions = currentContext.localProject.interviewQuestions
-    ?? currentProfile?.interviewQuestions
-    ?? PROFILE_DEFAULTS.interviewQuestions
-  const lockedCoverageFollowUpBudgetPercent = currentProfile?.coverageFollowUpBudgetPercent
-    ?? PROFILE_DEFAULTS.coverageFollowUpBudgetPercent
+  const fastTrackResolution = resolveFastTrackSetting(
+    currentContext.localTicket.fastTrackOverride,
+    currentContext.localProject.fastTrackOverride,
+    currentProfile?.fastTrackEnabled,
+  )
+  // Fast Track asks at most a handful of questions, once, with no coverage follow-ups.
+  const lockedInterviewQuestions = fastTrackResolution.enabled
+    ? FAST_TRACK_MAX_INTERVIEW_QUESTIONS
+    : currentContext.localProject.interviewQuestions
+      ?? currentProfile?.interviewQuestions
+      ?? PROFILE_DEFAULTS.interviewQuestions
+  const lockedCoverageFollowUpBudgetPercent = fastTrackResolution.enabled
+    ? 0
+    : currentProfile?.coverageFollowUpBudgetPercent ?? PROFILE_DEFAULTS.coverageFollowUpBudgetPercent
   const lockedMaxCoveragePasses = currentProfile?.maxCoveragePasses
     ?? PROFILE_DEFAULTS.maxCoveragePasses
   const lockedMaxPrdCoveragePasses = currentProfile?.maxPrdCoveragePasses
@@ -308,9 +318,19 @@ export async function handleStartTicket(c: Context) {
     currentContext.localProject.unattendedOverride,
     currentProfile?.unattendedEnabled,
   )
+  const fastTrackInterviewResolution = resolveFastTrackInterviewSetting(
+    currentContext.localTicket.fastTrackInterviewOverride,
+    currentContext.localProject.fastTrackInterviewOverride,
+    currentProfile?.fastTrackInterviewEnabled,
+    unattendedResolution,
+  )
   // Both of these stop the run and wait for a person, so unattended mode turns them off.
+  // Fast Track skips Manual QA as well, but keeps AI questions as configured.
   const unattendedOff = { enabled: false, source: unattendedResolution.source }
-  const manualQaResolution = unattendedResolution.enabled ? unattendedOff : currentContext.localTicket.manualQaOverride !== null
+  const manualQaForcedOff = unattendedResolution.enabled
+    ? unattendedOff
+    : fastTrackResolution.enabled ? { enabled: false, source: fastTrackResolution.source } : null
+  const manualQaResolution = manualQaForcedOff ? manualQaForcedOff : currentContext.localTicket.manualQaOverride !== null
     ? { enabled: currentContext.localTicket.manualQaOverride, source: 'ticket' as const }
     : currentContext.localProject.manualQaOverride !== null
       ? { enabled: currentContext.localProject.manualQaOverride, source: 'project' as const }
@@ -378,6 +398,10 @@ export async function handleStartTicket(c: Context) {
       lockedAiQuestionWindowSource: aiQuestionWindowResolution.source,
       lockedUnattendedEnabled: unattendedResolution.enabled,
       lockedUnattendedSource: unattendedResolution.source,
+      lockedFastTrackEnabled: fastTrackResolution.enabled,
+      lockedFastTrackSource: fastTrackResolution.source,
+      lockedFastTrackInterviewEnabled: fastTrackInterviewResolution.enabled,
+      lockedFastTrackInterviewSource: fastTrackInterviewResolution.source,
       lockedGitHookPolicy: gitHookPolicyResolution.policy,
       lockedGitHookPolicySource: gitHookPolicyResolution.source,
     })
@@ -397,6 +421,10 @@ export async function handleStartTicket(c: Context) {
       aiQuestionWindowSource: aiQuestionWindowResolution.source,
       unattendedEnabled: unattendedResolution.enabled,
       unattendedSource: unattendedResolution.source,
+      fastTrackEnabled: fastTrackResolution.enabled,
+      fastTrackSource: fastTrackResolution.source,
+      fastTrackInterviewEnabled: fastTrackInterviewResolution.enabled,
+      fastTrackInterviewSource: fastTrackInterviewResolution.source,
       gitHookPolicy: gitHookPolicyResolution.policy,
       gitHookPolicySource: gitHookPolicyResolution.source,
     })
@@ -437,6 +465,8 @@ export async function handleStartTicket(c: Context) {
       lockedAiQuestionsSource: aiQuestionsResolution.source,
       lockedAiQuestionWindow: clampAiQuestionWindowMs(aiQuestionWindowResolution.windowMs),
       lockedAiQuestionWindowSource: aiQuestionWindowResolution.source,
+      lockedFastTrackEnabled: fastTrackResolution.enabled,
+      lockedFastTrackInterviewEnabled: fastTrackInterviewResolution.enabled,
     })
   } catch (err) {
     rollbackTicketStartToDraft(ticketId)

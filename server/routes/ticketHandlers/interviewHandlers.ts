@@ -452,7 +452,7 @@ export async function handleAnswerBatch(c: Context) {
     return c.json({ error: 'Invalid answers payload', details: parsed.error.flatten() }, 400)
   }
 
-  // Determine if the batch needs a slow AI call (PROM4) or can be handled fast
+  // Determine if the batch needs a slow AI call (PROM4) or can be handled fast (coverage, Fast Track)
   const sessionArt = getLatestPhaseArtifact(ticketId, INTERVIEW_SESSION_ARTIFACT)
   const session = parseInterviewSessionSnapshot(sessionArt?.content)
   const currentBatch = session?.currentBatch
@@ -496,14 +496,14 @@ export async function handleAnswerBatch(c: Context) {
     }, 400)
   }
 
-  const isCoverageBatch = currentBatch.source === 'coverage'
+  const isModelFreeBatch = currentBatch.source !== 'prom4'
   // Non-null only on the asynchronous path, which hands the snapshot to the
   // background task as the state to revert to. The synchronous path does not
   // revert, so it needs no snapshot — and a missing session on the asynchronous
   // path is a 404 below, not a silent fall-through to the synchronous one.
-  const asyncSession = !isMockOpenCodeMode() && !isCoverageBatch ? session : null
+  const asyncSession = !isMockOpenCodeMode() && !isModelFreeBatch ? session : null
   const needsAsyncProcessing = asyncSession !== null
-  if (!isMockOpenCodeMode() && !isCoverageBatch && !asyncSession) {
+  if (!isMockOpenCodeMode() && !isModelFreeBatch && !asyncSession) {
     return c.json({ error: 'No interview session found' }, 404)
   }
 
@@ -717,7 +717,7 @@ export async function handleAnswerBatch(c: Context) {
       return c.json({ accepted: true }, 202)
     }
 
-    // SYNC path: mock mode or coverage batches (fast, no AI call). The phase
+    // SYNC path: mock mode, coverage and Fast Track batches (fast, no AI call). The phase
     // helper owns its CAS and canonical-write rollback, including skip receipts.
     const result = await handleInterviewQABatch(
       ticketId,
@@ -854,6 +854,8 @@ export async function handlePutInterviewAnswers(c: Context) {
   if (!ticket) return c.json({ error: 'Ticket not found' }, 404)
   const mockResponse = rejectDisplayOnlyMockTicket(c, ticket)
   if (mockResponse) return mockResponse
+  // Fast Track has no interview review to restart from.
+  if (ticket.lockedFastTrackEnabled) return c.json({ error: 'Fast Track tickets have no interview approval to edit' }, 409)
   if (!isStatusAtOrPast(ticket.status, 'WAITING_INTERVIEW_APPROVAL') || !isBeforeExecution(ticket.status, ticket.previousStatus)) {
     return c.json({ error: 'Ticket is not in a state where interview can be edited' }, 409)
   }
@@ -964,6 +966,8 @@ export async function handlePutInterview(c: Context) {
   if (!ticket) return c.json({ error: 'Ticket not found' }, 404)
   const mockResponse = rejectDisplayOnlyMockTicket(c, ticket)
   if (mockResponse) return mockResponse
+  // Fast Track has no interview review to restart from.
+  if (ticket.lockedFastTrackEnabled) return c.json({ error: 'Fast Track tickets have no interview approval to edit' }, 409)
   if (!isStatusAtOrPast(ticket.status, 'WAITING_INTERVIEW_APPROVAL') || !isBeforeExecution(ticket.status, ticket.previousStatus)) {
     return c.json({ error: 'Ticket is not in a state where interview can be edited' }, 409)
   }

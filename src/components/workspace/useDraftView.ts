@@ -7,6 +7,7 @@ import { resolveManualQaSettingLabel } from '@/lib/manualQaSetting'
 import { resolveAiQuestionsSettingLabel, resolveAiQuestionWindowLabel } from '@/lib/aiQuestionSetting'
 import type { TicketDescriptionMode } from '@/components/ticket/TicketDescriptionTabs'
 import { SHARED_PROFILE_DEFAULTS as PROFILE_DEFAULTS } from '@shared/profileDefaults'
+import { resolveUnattendedSetting } from '@shared/unattended'
 import { normalizeString } from '@shared/typeGuards'
 
 type DraftProfile = Profile | null | undefined
@@ -26,6 +27,12 @@ export const getDraftManualQaDefault = (profile: DraftProfile, project: Project 
   null,
   project?.manualQaOverride ?? null,
   profile?.manualQaEnabled ?? PROFILE_DEFAULTS.manualQaEnabled,
+)
+
+export const getDraftUnattendedDefault = (profile: DraftProfile, project: Project | undefined) => resolveUnattendedSetting(
+  null,
+  project?.unattendedOverride,
+  profile?.unattendedEnabled,
 )
 
 export const getDraftAiQuestionsDefault = (profile: DraftProfile, project: Project | undefined) => resolveAiQuestionsSettingLabel(
@@ -52,6 +59,7 @@ export const useDraftContext = (ticket: Ticket) => {
     council: { ...getDraftCouncil(profile, project), variants, mainImplementerVariant: profile?.mainImplementerVariant ?? null },
     inheritedManualQa: getDraftManualQaDefault(profile, project),
     inheritedAiQuestions: getDraftAiQuestionsDefault(profile, project),
+    inheritedUnattended: getDraftUnattendedDefault(profile, project),
     inheritedAiQuestionWindow: getDraftAiQuestionWaitDefault(profile, project),
   }
 }

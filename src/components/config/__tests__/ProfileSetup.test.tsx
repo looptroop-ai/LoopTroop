@@ -148,6 +148,8 @@ const renderRealCouncilPickers = async () => {
   await renderProfileSetup()
 }
 
+const aiQuestionsRadios = () => within(screen.getByRole('radiogroup', { name: 'AI questions setting' }))
+
 describe('ProfileSetup', () => {
   beforeEach(() => {
     updateProfileMutate.mockReset()
@@ -680,7 +682,12 @@ describe('ProfileSetup', () => {
     expect(screen.getByRole('radio', { name: 'Run' })).toHaveAttribute('aria-checked', 'true')
     expect(screen.getByRole('radio', { name: 'Run' })).toHaveAttribute('data-state', 'checked')
     const docsLinks = screen.getAllByRole('link', { name: /Open documentation for / })
-    expect(docsLinks).toHaveLength(26)
+    expect(docsLinks).toHaveLength(27)
+
+    expect(screen.getByRole('link', { name: 'Open documentation for Unattended mode' })).toHaveAttribute(
+      'href',
+      `${__LOOPTROOP_DOCS_ORIGIN__}/configuration#unattended-mode`,
+    )
 
     expect(screen.getByRole('link', { name: 'Open documentation for AI questions' })).toHaveAttribute(
       'href',
@@ -815,29 +822,44 @@ describe('ProfileSetup', () => {
     expect(screen.getByText('AI question wait')).not.toBeVisible()
   })
 
+  it('turns unattended mode on for the whole configuration', async () => {
+    await renderProfileSetup()
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
+    const unattended = screen.getByRole('radiogroup', { name: 'Unattended mode setting' })
+    expect(within(unattended).getByRole('radio', { name: 'Off' })).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(within(unattended).getByRole('radio', { name: 'On' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateProfileMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ unattendedEnabled: true }),
+      expect.anything(),
+    ))
+  })
+
   it('preserves the custom wait when re-enabled and saves its duration while questions is Off', async () => {
     await renderProfileSetup()
 
     const waitField = openCustomAiQuestionWait()
-    expect(screen.getByRole('radio', { name: 'On' })).toHaveAttribute('aria-checked', 'true')
+    expect(aiQuestionsRadios().getByRole('radio', { name: 'On' })).toHaveAttribute('aria-checked', 'true')
     expect(waitField).toHaveValue(5)
 
     fireEvent.change(waitField, { target: { value: '10' } })
     fireEvent.click(screen.getByRole('radio', { name: /Set a custom ai question wait/i }))
     expect(waitField).toHaveValue(10)
     const modes = within(screen.getByRole('radiogroup', { name: 'AI question wait source' })).getAllByRole('radio')
-    fireEvent.click(screen.getByRole('radio', { name: 'Off' }))
+    fireEvent.click(aiQuestionsRadios().getByRole('radio', { name: 'Off' }))
     for (const mode of modes) expect(mode).toBeDisabled()
     expect(waitField).toBeDisabled()
     expect(waitField).toHaveValue(10)
     expect(screen.getByRole('radio', { name: /Set a custom ai question wait/i })).toHaveAttribute('aria-checked', 'true')
 
-    fireEvent.click(screen.getByRole('radio', { name: 'On' }))
+    fireEvent.click(aiQuestionsRadios().getByRole('radio', { name: 'On' }))
     for (const mode of modes) expect(mode).toBeEnabled()
     expect(waitField).toBeEnabled()
     expect(waitField).toHaveValue(10)
     expect(screen.getByRole('radio', { name: /Set a custom ai question wait/i })).toHaveAttribute('aria-checked', 'true')
-    fireEvent.click(screen.getByRole('radio', { name: 'Off' }))
+    fireEvent.click(aiQuestionsRadios().getByRole('radio', { name: 'Off' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(() => expect(updateProfileMutate).toHaveBeenCalledWith(
@@ -894,7 +916,7 @@ describe('ProfileSetup', () => {
     fireEvent.change(waitField, { target: { value: '61' } })
     expect(save).toBeDisabled()
 
-    fireEvent.click(screen.getByLabelText('Off'))
+    fireEvent.click(aiQuestionsRadios().getByRole('radio', { name: 'Off' }))
     expect(waitField).toBeDisabled()
     expect(waitField).toHaveValue(10)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -905,7 +927,7 @@ describe('ProfileSetup', () => {
       expect.anything(),
     )
 
-    fireEvent.click(screen.getByLabelText('On'))
+    fireEvent.click(aiQuestionsRadios().getByRole('radio', { name: 'On' }))
     expect(waitField).toBeEnabled()
     expect(waitField).toHaveValue(61)
     expect(waitField).toHaveAttribute('aria-invalid', 'true')

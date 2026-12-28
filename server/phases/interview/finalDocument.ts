@@ -241,7 +241,7 @@ export function saveApprovedInterviewDocument(
   return saveInterviewDocument(ticketId, buildApprovedInterviewDocument(document, nowIso()), expectedContentSha256, options)
 }
 
-export function approveInterviewDocument(ticketId: string, expectedContentSha256: string): {
+export function approveInterviewDocument(ticketId: string, expectedContentSha256: string, approvedBy = 'user'): {
   raw: string
   document: InterviewDocument
   contentSha256: string
@@ -254,7 +254,7 @@ export function approveInterviewDocument(ticketId: string, expectedContentSha256
     expectedContentSha256,
   })
   const approvedAt = nowIso()
-  const document = buildApprovedInterviewDocument(current.document, approvedAt)
+  const document = buildApprovedInterviewDocument(current.document, approvedAt, approvedBy)
   const raw = writeInterviewDocument(ticketId, document, {
     approvalSnapshotRaw: current.raw,
     expectedContentSha256,
@@ -265,7 +265,7 @@ export function approveInterviewDocument(ticketId: string, expectedContentSha256
     'approval_receipt',
     'WAITING_INTERVIEW_APPROVAL',
     JSON.stringify({
-      approved_by: 'user',
+      approved_by: approvedBy,
       approved_at: approvedAt,
       artifact_type: 'interview',
       phase: 'WAITING_INTERVIEW_APPROVAL',

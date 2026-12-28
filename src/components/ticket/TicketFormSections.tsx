@@ -9,6 +9,8 @@ import { ManualQaSetting } from '@/components/manual-qa/ManualQaSetting'
 import { AdvancedSettingRow, AdvancedSettings } from '@/components/settings/AdvancedSettings'
 import { InheritableDurationField } from '@/components/settings/InheritableDurationField'
 import { TriStateSetting } from '@/components/settings/TriStateSetting'
+import { UnattendedSettingRow } from '@/components/settings/UnattendedSettingRow'
+import { resolveUnattendedSetting } from '@shared/unattended'
 import { AI_QUESTIONS_INHERITABLE_OPTIONS, AI_QUESTION_WAIT_DISABLED_HINT, AI_QUESTION_WAIT_HELP, AI_QUESTION_WAIT_HINT } from '@/components/settings/aiQuestionOptions'
 import type { Profile } from '@/hooks/useProfile'
 import type { Project } from '@/hooks/useProjects'
@@ -171,6 +173,8 @@ interface TicketWorkflowFieldsProps {
   onAiQuestionsChange: (value: AiQuestionsOverride) => void
   aiQuestionWindowOverride: AiQuestionWindowOverride
   onAiQuestionWindowChange: (value: AiQuestionWindowOverride) => void
+  unattendedOverride: boolean | null
+  onUnattendedChange: (value: boolean | null) => void
   onValidationChange: (hasError: boolean) => void
 }
 
@@ -192,7 +196,7 @@ const TicketQuestionsInheritance = ({ override, inherited }: { override: AiQuest
   return <p className="mt-1 text-right text-xs text-muted-foreground">Inherits <span className="font-medium text-foreground">{inherited.enabled ? 'On' : 'Off'}</span> from {describeSettingSource(inherited.source)}.</p>
 }
 
-const TicketQuestionFields = ({ project, profile, questionsDisabled, aiQuestionsOverride, onAiQuestionsChange, aiQuestionWindowOverride, onAiQuestionWindowChange, onValidationChange }: Omit<TicketWorkflowFieldsProps, 'locked' | 'manualQaOverride' | 'onManualQaChange'>) => {
+const TicketQuestionFields = ({ project, profile, questionsDisabled, aiQuestionsOverride, onAiQuestionsChange, aiQuestionWindowOverride, onAiQuestionWindowChange, onValidationChange }: Omit<TicketWorkflowFieldsProps, 'locked' | 'manualQaOverride' | 'onManualQaChange' | 'unattendedOverride' | 'onUnattendedChange'>) => {
   const inheritedQuestions = getInheritedTicketQuestions(project, profile)
   const inheritedWait = getInheritedTicketWait(project, profile)
   const enabled = aiQuestionsOverride ?? inheritedQuestions.enabled
@@ -208,13 +212,19 @@ const TicketQuestionFields = ({ project, profile, questionsDisabled, aiQuestions
   )
 }
 
-const TicketWorkflowFields = (props: TicketWorkflowFieldsProps) => (
-  <>
-    {props.locked && <p className="text-xs text-muted-foreground">Workflow settings are fixed once the ticket starts. Title, description, and priority remain editable.</p>}
-    <TicketManualQaField {...props} />
-    <TicketQuestionFields {...props} />
-  </>
-)
+const TicketWorkflowFields = (props: TicketWorkflowFieldsProps) => {
+  const inheritedUnattended = resolveUnattendedSetting(null, props.project?.unattendedOverride, props.profile?.unattendedEnabled)
+  // Start locks both of these to Off for an unattended ticket, so they are not offered.
+  const unattended = props.unattendedOverride ?? inheritedUnattended.enabled
+  return (
+    <>
+      {props.locked && <p className="text-xs text-muted-foreground">Workflow settings are fixed once the ticket starts. Title, description, and priority remain editable.</p>}
+      <UnattendedSettingRow scope="ticket" value={props.unattendedOverride} onChange={props.onUnattendedChange} inherited={inheritedUnattended} disabled={props.locked || props.questionsDisabled} />
+      <TicketManualQaField {...props} manualQaOverride={unattended ? false : props.manualQaOverride} locked={props.locked || unattended} />
+      <TicketQuestionFields {...props} aiQuestionsOverride={unattended ? false : props.aiQuestionsOverride} questionsDisabled={props.questionsDisabled || unattended} />
+    </>
+  )
+}
 
 export const TicketAdvancedFields = ({ hasWaitError, ...props }: TicketWorkflowFieldsProps & { hasWaitError: boolean }) => {
   const [isOpen, setIsOpen] = useState(false)

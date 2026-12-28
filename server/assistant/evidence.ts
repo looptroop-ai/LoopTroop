@@ -1326,6 +1326,8 @@ function safeTicketMetadata(ticket: PublicTicket): Record<string, unknown> {
       manualQaSource: ticket.effectiveManualQaSource,
       aiQuestionsEnabled: ticket.effectiveAiQuestionsEnabled,
       aiQuestionsSource: ticket.effectiveAiQuestionsSource,
+      unattendedEnabled: ticket.effectiveUnattendedEnabled,
+      unattendedSource: ticket.effectiveUnattendedSource,
       aiQuestionWindowMs: ticket.effectiveAiQuestionWindow,
       aiQuestionWindowSource: ticket.effectiveAiQuestionWindowSource,
       gitHookPolicy: ticket.effectiveGitHookPolicy,

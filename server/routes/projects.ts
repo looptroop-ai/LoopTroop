@@ -42,6 +42,7 @@ const perProjectOverrides = {
   // Nullable: null is how an override is cleared back to inheriting the profile.
   aiQuestionsOverride: z.boolean().nullable().optional(),
   aiQuestionWindowOverride: aiQuestionWindowOverrideSchema,
+  unattendedOverride: z.boolean().nullable().optional(),
   councilMembers: z.string().optional(),
   maxIterations: z.number().int().min(0).max(20).optional(),
   perIterationTimeout: z.number().int().nonnegative().optional(),

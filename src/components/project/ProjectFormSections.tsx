@@ -8,6 +8,7 @@ import { GitHookPolicySetting } from '@/components/git-hooks/GitHookPolicySettin
 import { AdvancedSettings, AdvancedSettingRow } from '@/components/settings/AdvancedSettings'
 import { InheritableDurationField } from '@/components/settings/InheritableDurationField'
 import { TriStateSetting } from '@/components/settings/TriStateSetting'
+import { UnattendedSettingRow } from '@/components/settings/UnattendedSettingRow'
 import { AI_QUESTIONS_INHERITABLE_OPTIONS, AI_QUESTION_WAIT_HINT, AI_QUESTION_WAIT_HELP, AI_QUESTION_WAIT_DISABLED_HINT } from '@/components/settings/aiQuestionOptions'
 import type { AiQuestionsOverride, AiQuestionWindowOverride } from '@/lib/aiQuestionSetting'
 import type { ManualQaOverride } from '@/lib/manualQaSetting'
@@ -157,6 +158,8 @@ interface ProjectAdvancedSectionProps {
   onAiQuestionsChange: (value: AiQuestionsOverride) => void
   aiQuestionWindowOverride: AiQuestionWindowOverride
   onAiQuestionWindowChange: (value: AiQuestionWindowOverride) => void
+  unattendedOverride: boolean | null
+  onUnattendedChange: (value: boolean | null) => void
   gitHookPolicy: GitHookPolicy
   onGitHookPolicyChange: (value: GitHookPolicy) => void
   ignoreMode: IgnoreMode
@@ -246,6 +249,7 @@ export const ProjectAdvancedSection = (props: ProjectAdvancedSectionProps) => {
   const enabled = props.aiQuestionsOverride ?? inheritedEnabled
   return (
     <AdvancedSettings isOpen={props.isOpen} onToggle={props.onToggle} hasWaitError={props.hasWaitError}>
+      <UnattendedSettingRow scope="project" value={props.unattendedOverride} onChange={props.onUnattendedChange} inherited={{ enabled: props.profile?.unattendedEnabled ?? PROFILE_DEFAULTS.unattendedEnabled, source: 'profile' }} disabled={props.profileLoading} />
       <ProjectManualQaRow profile={props.profile} manualQaOverride={props.manualQaOverride} onManualQaChange={props.onManualQaChange} />
       <ProjectAiQuestionsRow inheritedEnabled={inheritedEnabled} profileLoading={props.profileLoading} value={props.aiQuestionsOverride} onChange={props.onAiQuestionsChange} />
       <ProjectAiQuestionWaitRow profile={props.profile} profileLoading={props.profileLoading} enabled={enabled} aiQuestionWindowOverride={props.aiQuestionWindowOverride} onAiQuestionWindowChange={props.onAiQuestionWindowChange} onWaitValidationChange={props.onWaitValidationChange} />

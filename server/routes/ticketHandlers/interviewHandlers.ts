@@ -76,6 +76,7 @@ import {
   buildRouteStatePayload,
   assertPlanningEditClaim,
   claimPlanningEdit,
+  requestActor,
   emitRoutePhaseLog,
   getTicketParam,
   logTicketOperationError,
@@ -415,6 +416,7 @@ export async function handleSkipTicket(c: Context) {
       bulkReason: parsed.data.bulkSkipReason ?? null,
       claimToken: skipClaimToken ?? undefined,
       expectedSnapshotFingerprint: snapshotFingerprint(skipAllSession),
+      skippedBy: requestActor(c) === 'unattended' ? 'system' : 'user',
     })
 
     sendTicketEvent(ticketId, { type: 'SKIP_ALL_TO_APPROVAL' })

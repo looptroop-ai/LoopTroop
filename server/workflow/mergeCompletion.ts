@@ -124,6 +124,7 @@ function readClosedUnmergedReport(ticket: PublicTicket) {
       prHeadSha,
       message: report.message,
       closeReason,
+      closedBy: report.closedBy === 'system' ? 'system' as const : 'user' as const,
     }
   } catch {
     return null
@@ -173,6 +174,7 @@ function resumeClosedUnmerged(ticket: PublicTicket): boolean {
     ticketId: ticket.id,
     surface: 'close_unmerged',
     itemType: 'ticket',
+    skippedBy: report.closedBy,
     phase: 'WAITING_PR_REVIEW',
     ticketStatusBefore: 'WAITING_PR_REVIEW',
     actionId: deriveSkipActionId('close_unmerged', [ticket.id, report.closeReason ?? null]),

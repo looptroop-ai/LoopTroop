@@ -37,11 +37,12 @@ export const ticketContentFields = {
 /**
  * Per-ticket overrides, accepted identically on create and update.
  *
- * All three are nullable: null clears the override so the ticket inherits from
+ * All are nullable: null clears the override so the ticket inherits from
  * its project again.
  */
 export const ticketOverrideFields = {
   manualQaOverride: z.boolean().nullable().optional(),
   aiQuestionsOverride: z.boolean().nullable().optional(),
   aiQuestionWindowOverride: aiQuestionWindowOverrideSchema,
+  unattendedOverride: z.boolean().nullable().optional(),
 }

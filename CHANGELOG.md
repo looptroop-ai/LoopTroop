@@ -11,6 +11,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Summary
 
+- New Unattended mode takes a ticket from start to a finished pull request without asking you anything. Turn it on in Configuration, for a project or for one ticket. Merging stays with you.
 - Starting a ticket whose branch you had checked out in the project folder can no longer run the ticket inside your own checkout.
 - LoopTroop now needs OpenCode 2.2.6 or newer. OpenCode 1 is no longer supported, and OpenCode 2.0.0 to 2.2.5 are refused because of a remote code execution flaw.
 - Stopping a stuck Windows daemon now force-stops its process tree after the cleanup window instead of leaving `daemon.json` and `daemon.lock` behind.
@@ -51,6 +52,15 @@ Unreleased changes appear first and represent commits that have not yet been inc
 - The setup plan you approve shows its commands instead of `[object Object]`.
 - A ticket open in two tabs no longer loses the newer draft after a refresh or reconnect.
 - The standalone binaries and the container image now run Node 26.15.1, which fixes a critical memory-corruption flaw in `JSON.parse` (CVE-2026-143945).
+
+### Added
+
+- Unattended mode, a setting in Configuration, project and ticket Advanced settings with the usual Inherit, On and Off choices. The effective value is locked when a ticket starts, like Manual QA, and the ticket's details show whether it is on and which level set it.
+- With it on, LoopTroop skips the interview questions, approves the interview, PRD, bead plan and execution setup plan once they pass the same checks as a manual approval, and finishes pull request review without merging. The pull request stays a draft for you to merge.
+- Approval receipts, approved documents and skip receipts record these steps as `unattended` or `system`, so you can tell afterwards what nobody reviewed.
+- Manual QA and AI questions are locked Off for an unattended ticket.
+- A ticket in Blocked Error still waits for you. A setup plan that fails validation is regenerated at most twice, a setup plan you pull back to edit waits for your approval, and a bead or setup plan approval waits while another ticket of the project is executing.
+- The database schema version changed, so a database from an earlier build has to be recreated.
 
 ### Performance
 
@@ -134,6 +144,8 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Fixed
 
+- A Configuration change saved while a ticket is starting now reaches the settings locked at Start, apart from the models that were just validated. Start used to lock the values it had read before validation.
+- Setting a draft ticket's AI questions override back to Inherit shows at once, instead of keeping the old On or Off until the ticket is fetched again.
 - A reserved ticket folder is only treated as the ticket's worktree when it has its own `.git` file. Without that check, git answered for the project checkout around it, so with the ticket branch checked out in the project the folder passed every check and the ticket would have run there. The folder must also have a Git directory of its own, so a `.git` pointing back at the checkout is refused.
 - On Windows, when `looptroop stop` has waited the full cleanup window for a daemon that recorded `shutdownPending` and is still alive, it now verifies the daemon's identity and force-stops its process tree, then clears `daemon.json` and `daemon.lock`. Previously it returned a retryable incomplete shutdown even after the listener was closed, so a stuck Windows daemon kept its records and held its log file. POSIX keeps the retry boundary because command children lead separate process groups that a daemon-group kill cannot reach. The published install smoke now prints the last daemon log lines when `stop` fails, so a recurrence can be diagnosed from the run itself.
 - The daemon could hang forever on shutdown when a client had stopped reading a response. Closing the HTTP server waits for every open connection, and a connection whose client stops reading a streamed file never finishes. The daemon had already closed its listener and stopped OpenCode, but it never exited or cleared `daemon.json` and `daemon.lock`, and `looptroop stop` gave up after 40 seconds. Once the daemon's own work has drained, shutdown now gives in-flight responses three seconds, then closes any connection still open. Request handlers still running after that are waited for before the final command cleanup, so a Git command one of them starts is still stopped. This caused the intermittent Windows failures of the published install smoke (#353, #366, #398, #415): the smoke fetched one of the interface's JavaScript files (417 KB) without reading the body, and Windows' loopback buffers can be too small to hold all of it. The smoke now reads the file to the end.

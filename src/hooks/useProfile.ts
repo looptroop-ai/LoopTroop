@@ -33,6 +33,7 @@ interface Profile {
   toolErrorMaxChars: number
   manualQaEnabled: boolean
   aiQuestionsEnabled: boolean
+  unattendedEnabled: boolean
   /** Milliseconds a mid-run question waits for an answer. */
   aiQuestionWindow: number
   gitHookPolicy: GitHookPolicy
@@ -68,6 +69,7 @@ interface CreateProfileInput {
   toolErrorMaxChars?: number
   manualQaEnabled?: boolean
   aiQuestionsEnabled?: boolean
+  unattendedEnabled?: boolean
   aiQuestionWindow?: number
   gitHookPolicy?: GitHookPolicy
   ignoreMode?: IgnoreMode

@@ -1210,12 +1210,13 @@ export function updateInterviewDocumentAnswers(
 export function buildApprovedInterviewDocument(
   document: InterviewDocument,
   approvedAt: string,
+  approvedBy = 'user',
 ): InterviewDocument {
   return {
     ...document,
     status: 'approved',
     approval: {
-      approved_by: 'user',
+      approved_by: approvedBy,
       approved_at: approvedAt,
     },
   }

@@ -132,13 +132,13 @@ export function readPrdDocument(ticketId: string): {
   }
 }
 
-export function buildApprovedPrdDocument(document: PrdDocument, approvedAt: string): PrdDocument {
+export function buildApprovedPrdDocument(document: PrdDocument, approvedAt: string, approvedBy = 'user'): PrdDocument {
   return {
     ...document,
     status: 'approved',
     approval: {
       ...document.approval,
-      approved_by: 'user',
+      approved_by: approvedBy,
       approved_at: approvedAt,
     },
   }
@@ -156,7 +156,7 @@ export function toDraftPrdDocument(document: PrdDocument): PrdDocument {
   }
 }
 
-export function approvePrdDocument(ticketId: string, expectedContentSha256: string): {
+export function approvePrdDocument(ticketId: string, expectedContentSha256: string, approvedBy = 'user'): {
   raw: string
   document: PrdDocument
   contentSha256: string
@@ -169,7 +169,7 @@ export function approvePrdDocument(ticketId: string, expectedContentSha256: stri
     expectedContentSha256,
   })
   const approvedAt = nowIso()
-  const document = buildApprovedPrdDocument(current.document, approvedAt)
+  const document = buildApprovedPrdDocument(current.document, approvedAt, approvedBy)
   const raw = writePrdDocument(ticketId, document, {
     approvalSnapshotRaw: current.raw,
     expectedContentSha256,
@@ -180,7 +180,7 @@ export function approvePrdDocument(ticketId: string, expectedContentSha256: stri
     'approval_receipt',
     'WAITING_PRD_APPROVAL',
     JSON.stringify({
-      approved_by: 'user',
+      approved_by: approvedBy,
       approved_at: approvedAt,
       artifact_type: 'prd',
       phase: 'WAITING_PRD_APPROVAL',

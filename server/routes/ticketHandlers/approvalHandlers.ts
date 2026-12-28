@@ -46,6 +46,7 @@ import {
   preparePlanningRestart,
   releasePlanningEdit,
   rejectDisplayOnlyMockTicket,
+  requestActor,
   respondWithState,
 } from './routeUtils'
 import { approvalRequestSchema, rawPrdSaveSchema, structuredPrdSaveSchema } from './schemas'
@@ -70,6 +71,8 @@ function staleApprovalResponse(c: Context, err: StaleArtifactApprovalError) {
     currentContentSha256: err.currentContentSha256,
   }, 409)
 }
+
+const APPROVER_LABELS = { user: 'user', unattended: 'unattended mode' } as const
 
 class MissingArtifactSavePreconditionError extends Error {}
 
@@ -439,11 +442,11 @@ function approveInterviewForRoute(c: Context, ticketId: string, expectedContentS
   }
 
   try {
-    approveInterviewDocument(ticketId, expectedContentSha256)
+    approveInterviewDocument(ticketId, expectedContentSha256, requestActor(c))
     ensureActorForTicket(ticketId)
 
     const phase = 'WAITING_INTERVIEW_APPROVAL'
-    emitRoutePhaseLog(ticketId, phase, 'info', 'Interview approved by user.')
+    emitRoutePhaseLog(ticketId, phase, 'info', `Interview approved by ${APPROVER_LABELS[requestActor(c)]}.`)
     recordGapAcknowledgement({
       ticketId,
       phase,
@@ -488,11 +491,11 @@ function approvePrdForRoute(c: Context, ticketId: string, expectedContentSha256:
   }
 
   try {
-    approvePrdDocument(ticketId, expectedContentSha256)
+    approvePrdDocument(ticketId, expectedContentSha256, requestActor(c))
     ensureActorForTicket(ticketId)
 
     const phase = 'WAITING_PRD_APPROVAL'
-    emitRoutePhaseLog(ticketId, phase, 'info', 'PRD approved by user.')
+    emitRoutePhaseLog(ticketId, phase, 'info', `PRD approved by ${APPROVER_LABELS[requestActor(c)]}.`)
     recordGapAcknowledgement({
       ticketId,
       phase,
@@ -542,11 +545,11 @@ function approveBeadsForRoute(c: Context, ticketId: string, expectedContentSha25
   }
 
   try {
-    approveBeadsDocument(ticketId, expectedContentSha256)
+    approveBeadsDocument(ticketId, expectedContentSha256, requestActor(c))
     ensureActorForTicket(ticketId)
 
     const phase = 'WAITING_BEADS_APPROVAL'
-    emitRoutePhaseLog(ticketId, phase, 'info', 'Beads approved by user.')
+    emitRoutePhaseLog(ticketId, phase, 'info', `Beads approved by ${APPROVER_LABELS[requestActor(c)]}.`)
     recordGapAcknowledgement({
       ticketId,
       phase,
@@ -651,11 +654,11 @@ function approveExecutionSetupPlanForRoute(c: Context, ticketId: string, expecte
       worktreePath: paths.worktreePath,
       workspaceInputs: plan.workspaceInputs,
     })
-    approveExecutionSetupPlan(ticketId, plan, current.raw, expectedContentSha256)
+    approveExecutionSetupPlan(ticketId, plan, current.raw, expectedContentSha256, requestActor(c))
     ensureActorForTicket(ticketId)
 
     const phase = 'WAITING_EXECUTION_SETUP_APPROVAL'
-    emitRoutePhaseLog(ticketId, phase, 'info', 'Execution setup plan approved by user.')
+    emitRoutePhaseLog(ticketId, phase, 'info', `Execution setup plan approved by ${APPROVER_LABELS[requestActor(c)]}.`)
 
     sendTicketEvent(ticketId, { type: 'APPROVE_EXECUTION_SETUP_PLAN' })
   } catch (err) {

@@ -1305,7 +1305,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          iex "& {$(irm https://get.scoop.sh)} -RunAsAdmin"
+          iex "& {$(irm https://get.scoop.sh -MaximumRetryCount 3 -RetryIntervalSec 15)} -RunAsAdmin"
           # The installer adds the shim directory to the *user* PATH, which this
           # process has already read; without this the next step's `scoop` is
           # not a command.

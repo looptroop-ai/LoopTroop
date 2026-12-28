@@ -1549,7 +1549,8 @@ describe('windows command lines', () => {
     const result = runTool('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-FileHash -LiteralPath '${quotedCore}' -Algorithm SHA256).Hash`], {
       encoding: 'utf8',
       env: { ...process.env, PSModulePath: 'C:\\PowerShell7-only-modules' },
-      timeout: 20_000,
+      // A cold PowerShell start usually takes 3 s but has passed 20 s on a busy runner; stay under the lane's 45 s.
+      timeout: 40_000,
     })
     expect(result.error).toBeUndefined()
     expect(String(result.stderr).trim()).toBe('')

@@ -16,7 +16,8 @@ import type { Message, PromptPart, StreamEvent } from '../../opencode/types'
 import { getLatestPhaseArtifact, getTicketByRef, getTicketPaths, insertPhaseArtifact, patchTicket, resolvePhaseAttempt, readTicketFile, writeTicketFile } from '../../storage/tickets'
 import { readBeadsFile } from '../../phases/beads/beadsFile'
 import { compareBeadRecoveryOrder } from '../../phases/beads/recoveryOrder'
-import { buildStructuredRetryPrompt, normalizeBeadSubsetYamlOutput, normalizeBeadsJsonlOutput } from '../../structuredOutput'
+import { buildStructuredRetryPrompt, normalizeBeadSubsetYamlOutput, normalizeBeadsJsonlOutput, normalizeInterviewDocumentOutput } from '../../structuredOutput'
+import { buildSkipReasonSideChannel } from '../../phases/prd/draft'
 import {
   validateBeadsRefinementOutput,
   buildBeadsRefinedArtifact,
@@ -263,9 +264,22 @@ function buildBeadsExpandRetryPrompt(
   })
 }
 
+const FAST_TRACK_SKIP_REASON_GUIDANCE = [
+  'The person who skipped these questions left a note explaining why. Follow it',
+  'when you decide those questions in the plan.',
+]
+
+/** The notes left on skipped questions, which the shared context strips from the interview. */
+function fastTrackSkipNotes(interview: string | undefined, externalId: string): PromptPart[] {
+  const document = interview ? normalizeInterviewDocumentOutput(interview, { ticketId: externalId }) : null
+  const part = document?.ok ? buildSkipReasonSideChannel(document.value, FAST_TRACK_SKIP_REASON_GUIDANCE) : null
+  return part ? [part] : []
+}
+
 /** Writes a Fast Track plan straight into the beads that go to approval and coding. */
 function persistFastTrackPlan(ticketId: string, context: TicketContext, subsets: BeadSubset[]) {
-  const beads = expandBeads(subsets, context.externalId)
+  // There is no PRD, so a reference a model wrote anyway would point at nothing.
+  const beads = expandBeads(subsets.map((bead) => ({ ...bead, prdRefs: [] })), context.externalId)
   writeTicketBeads(ticketId, beads)
   updateTicketProgressFromBeads(ticketId, beads)
   emitPhaseLog(ticketId, context.externalId, 'DRAFTING_BEADS', 'info',
@@ -299,7 +313,10 @@ export async function handleBeadsDraft(
     prd,
     ...(fastTrack ? { interview: readTicketFile(ticketId, 'interview.yaml') ?? undefined } : {}),
   }
-  const ticketContext = buildMinimalContext(fastTrack ? 'fast_track_plan' : 'beads_draft', ticketState)
+  const ticketContext = [
+    ...buildMinimalContext(fastTrack ? 'fast_track_plan' : 'beads_draft', ticketState),
+    ...(fastTrack ? fastTrackSkipNotes(ticketState.interview, context.externalId) : []),
+  ]
 
   if (fastTrack) {
     emitPhaseLog(ticketId, context.externalId, phase, 'info',

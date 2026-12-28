@@ -2697,6 +2697,21 @@ describe('PhaseArtifactsPanel', () => {
     expect(screen.getByText('Validate refinement attribution safely')).toBeInTheDocument()
   })
 
+  it('keeps the error notice and Retry at plan approval when the artifacts did not load', () => {
+    const refetch = vi.fn(async () => undefined)
+    renderWithProviders(
+      <PhaseArtifactsPanel
+        phase="WAITING_BEADS_APPROVAL"
+        isCompleted={false}
+        artifactState={{ ...successfulArtifactState([]), artifacts: undefined, status: 'error', isError: true, error: new Error('HTTP 503'), refetch }}
+      />,
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent("This phase's artifacts could not be loaded.")
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+    expect(refetch).toHaveBeenCalled()
+  })
+
   it('offers no plan card at approval when no plan document was saved, as in Fast Track', () => {
     renderWithProviders(<TestPhaseArtifactsPanel phase="WAITING_BEADS_APPROVAL" isCompleted={false} preloadedArtifacts={[]} />)
 

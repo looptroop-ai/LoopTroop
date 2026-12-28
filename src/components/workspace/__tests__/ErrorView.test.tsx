@@ -109,6 +109,36 @@ beforeEach(() => {
 });
 
 describe("ErrorView", () => {
+  it("names a Fast Track planning failure without a council", () => {
+    const occurrence = {
+      id: "plan-error",
+      occurrenceNumber: 1,
+      blockedFromStatus: "DRAFTING_BEADS",
+      errorMessage: "The plan could not be read.",
+      errorCodes: [],
+      occurredAt: "2026-01-01T00:00:00.000Z",
+      resolvedAt: "2026-01-01T00:01:00.000Z",
+      resolutionStatus: "RETRIED" as const,
+      resumedToStatus: "DRAFTING_BEADS",
+    };
+    const ticket = makeTicket({
+      status: "CANCELED",
+      previousStatus: "BLOCKED_ERROR",
+      errorOccurrences: [occurrence],
+      activeErrorOccurrenceId: null,
+      effectiveFastTrackEnabled: true,
+    });
+
+    renderWithProviders(
+      <ErrorView ticket={ticket} occurrence={occurrence} readOnly />,
+    );
+    fireEvent.click(screen.getByText("Technical details"));
+
+    expect(screen.getByText("Drafting Blueprint (DRAFTING_BEADS)")).toBeVisible();
+    expect(screen.getByText(/^Retried to Drafting Blueprint/)).toBeVisible();
+    expect(screen.queryByText(/Council/)).not.toBeInTheDocument();
+  });
+
   it.each([
     [BEAD_AGENT_RESPONSE_INVALID, "CODING", "Agent response incomplete"],
     [BEAD_ITERATION_TIMEOUT, "CODING", "Implementation attempt timed out"],

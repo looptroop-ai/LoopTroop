@@ -3,6 +3,8 @@
  * questions, answered or skipped without a model, then a bead plan that goes
  * straight to approval.
  */
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { generateDrafts } from '../../council/drafter'
 import { parseInterviewSessionSnapshot, INTERVIEW_SESSION_ARTIFACT } from '../../phases/interview/sessionState'
@@ -178,6 +180,41 @@ describe('Fast Track', () => {
     expect(readBeadsFile(paths.beadsPath)).toEqual([
       expect.objectContaining({ id: 'add-flag', priority: 1, status: 'pending', prdRefs: [] }),
     ])
+  })
+
+  it('hands the planner the notes left on skipped questions, and drops PRD references', async () => {
+    const { ticket, context, paths } = await makeTicket('COMPILING_INTERVIEW')
+    reply(BATCH)
+    await handleFastTrackInterview(ticket.id, context, vi.fn(), signal())
+    patchTicket(ticket.id, { status: 'WAITING_INTERVIEW_ANSWERS' })
+    await handleInterviewQABatch(ticket.id, { Q1: 'Plain text.' }, {}, { Q2: 'Keep the current default.' }, undefined, claimInterviewBatch(ticket.id)!)
+
+    patchTicket(ticket.id, { status: 'DRAFTING_BEADS' })
+    // There is no PRD, so a reference the model wrote anyway must not reach approval.
+    reply(PLAN.replace('prdRefs: []', 'prdRefs: [US-1-1]'))
+    await handleBeadsDraft(ticket.id, context, vi.fn(), signal())
+
+    const prompt = (generateDraftsMock.mock.lastCall![2] as Array<{ content: string }>)[0]!.content
+    expect(prompt).toContain('## Why These Questions Were Skipped\nThe person who skipped')
+    expect(prompt).toContain('when you decide those questions in the plan.')
+    expect(prompt).toContain('Keep the current default.')
+    expect(readBeadsFile(paths.beadsPath)).toEqual([expect.objectContaining({ id: 'add-flag', prdRefs: [] })])
+  })
+
+  it('rewrites a missing interview.yaml before moving on after a restart', async () => {
+    const { ticket, context, paths } = await makeTicket('COMPILING_INTERVIEW')
+    reply(BATCH)
+    await handleFastTrackInterview(ticket.id, context, vi.fn(), signal())
+    patchTicket(ticket.id, { status: 'WAITING_INTERVIEW_ANSWERS' })
+    await handleInterviewQABatch(ticket.id, { Q1: 'Plain text.' }, {}, {}, undefined, claimInterviewBatch(ticket.id)!)
+    // The process stopped after saving the answers and before writing the file.
+    rmSync(join(paths.ticketDir, 'interview.yaml'))
+    const sendEvent = vi.fn()
+
+    await handleInterviewQAStart(ticket.id, context, sendEvent, signal())
+
+    expect(readTicketFile(ticket.id, 'interview.yaml')).toContain('Plain text.')
+    expect(sendEvent).toHaveBeenCalledWith({ type: 'INTERVIEW_COMPLETE' })
   })
 
   it('skips the whole batch without writing a coverage result', async () => {

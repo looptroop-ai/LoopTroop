@@ -57,7 +57,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 ### Added
 
 - Fast Track, a setting in Configuration, project and ticket Advanced settings, Off by default. A Fast Track ticket scans the relevant files, asks its questions in one batch, writes the bead plan with the main implementer alone, and then runs, tests and delivers it as usual. The bead plan approval and the pull request review are the only places it waits after the questions.
-- "Fast Track interview", On by default, turns the questions off so planning uses only the ticket and the relevant files. Unattended mode turns it off as well.
+- "Fast Track interview", On by default. Turn it Off to skip the questions, so planning uses only the ticket and the relevant files. Unattended mode turns it Off as well. With it On, a note you leave on a skipped question goes to the model that writes the plan.
 - Fast Track locks Manual QA Off and approves a workspace setup plan that passed validation, recording `fast_track` as the approver. AI questions keep your setting.
 - Fast Track ticket screens list only the steps the ticket goes through and the one model that runs them, and the ticket header and Details show both Fast Track settings.
 - Two prompts for Fast Track, editable like the others: the interview and the plan.

@@ -181,11 +181,19 @@ function stripGeneratedByForRetry(
   }, { lineWidth: 120, noRefs: true, skipInvalid: true }) as string).trim()
 }
 
+const FULL_ANSWERS_SKIP_REASON_GUIDANCE = [
+  'The person who skipped these questions left a note explaining why. Use it to',
+  'infer a better answer than you could otherwise. It is read-only context:',
+  'there is no field for it in your output format, so do not echo it, do not',
+  'copy it into `free_text`, and do not treat it as the answer itself.',
+]
+
 /**
- * The one place a model is handed skip reasons.
+ * The one way a model is handed skip reasons: to PROM10a, and to the Fast Track
+ * planner, which decides the skipped questions itself.
  *
  * A separate fenced part rather than a field on the artifact. PROM10a invents
- * answers for skipped questions and currently does so blind, so it should see
+ * answers for skipped questions and would otherwise do so blind, so it should see
  * why they were skipped — but `PROM4_FINAL_INTERVIEW_SCHEMA` stays untouched and
  * the answer-only recovery whitelist stays untouched, which means there is no
  * field for the model to write the reason back into and nothing to overwrite if
@@ -194,8 +202,9 @@ function stripGeneratedByForRetry(
  * Truncated at {@link SKIP_REASON_PROMPT_MAX_LENGTH}: forty skipped questions at
  * the 20,000-character storage cap is a token bomb.
  */
-function buildSkipReasonSideChannel(
+export function buildSkipReasonSideChannel(
   canonicalInterviewDocument: InterviewDocument,
+  guidance: readonly string[] = FULL_ANSWERS_SKIP_REASON_GUIDANCE,
 ): PromptPart | null {
   const entries = canonicalInterviewDocument.questions.flatMap((question) => {
     if (!question.answer.skipped) return []
@@ -214,10 +223,7 @@ function buildSkipReasonSideChannel(
     source: 'skip_reasons',
     content: [
       '## Why These Questions Were Skipped',
-      'The person who skipped these questions left a note explaining why. Use it to',
-      'infer a better answer than you could otherwise. It is read-only context:',
-      'there is no field for it in your output format, so do not echo it, do not',
-      'copy it into `free_text`, and do not treat it as the answer itself.',
+      ...guidance,
       'Questions not listed here were skipped without a reason.',
       '```yaml',
       buildYamlDocument(entries).trim(),

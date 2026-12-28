@@ -2055,7 +2055,9 @@ export async function handleInterviewQAStart(
     if (snapshot?.currentBatch) {
       broadcaster.broadcast(ticketId, 'needs_input', { ticketId, type: 'interview_batch', batch: snapshot.currentBatch })
     } else if (snapshot?.completedAt) {
-      // Answers were saved but the process stopped before the ticket moved on.
+      // Answers were saved but the process stopped before the ticket moved on, possibly
+      // before interview.yaml was written. Write it again so the plan still sees them.
+      writeCanonicalInterview(context.externalId, loadTicketDirContext(context).ticketDir, snapshot)
       sendEvent({ type: 'INTERVIEW_COMPLETE' })
     } else {
       sendEvent({ type: 'ERROR', message: 'Fast Track interview questions are missing; retry the interview.', codes: ['FAST_TRACK_NO_QUESTIONS'] })

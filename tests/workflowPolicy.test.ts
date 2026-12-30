@@ -1690,7 +1690,7 @@ describe('release workflow policy', () => {
     const compose = step('Compose the report')
     const close = step('Close the failure issue when everything passed')
     const releaseComment = step('Comment on the release pull request')
-    expect(close.env?.UNAVAILABLE).toBe('${{ steps.compose.outputs.unavailable }}')
+    expect(close.env?.UNAVAILABLE).toMatch(/^\$\{\{ steps\.compose\.outputs\.unavailable \}\}$/)
     expect(releaseComment.if).toBe("(steps.compose.outputs.failed != '' || steps.compose.outputs.unavailable != '') && inputs.report_mode == 'release-pr'")
     expect(String(releaseComment.run)).toContain('### Published install smoke report for v')
 

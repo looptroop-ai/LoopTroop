@@ -1676,20 +1676,34 @@ describe('release workflow policy', () => {
   })
 
   it('reports unacquired legs as not run without blocking intentional skips from issue closure', () => {
-    const report = workflows.get('published-smoke.yml')!.jobs!.report!
+    const workflow = workflows.get('published-smoke.yml')
+    const report = workflow?.jobs?.report
+    if (!report) throw new Error('published-smoke report job missing')
     expect(report.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write', 'pull-requests': 'write' })
     const steps = report.steps ?? []
-    const record = steps.find((step) => step.name === 'Record jobs that never acquired a runner')!
-    const compose = steps.find((step) => step.name === 'Compose the report')!
-    const close = steps.find((step) => step.name === 'Close the failure issue when everything passed')!
+    const step = (name: string): Step => {
+      const found = steps.find((candidate) => candidate.name === name)
+      if (!found) throw new Error(`published-smoke report step "${name}" missing`)
+      return found
+    }
+    const record = step('Record jobs that never acquired a runner')
+    const compose = step('Compose the report')
+    const close = step('Close the failure issue when everything passed')
+    const releaseComment = step('Comment on the release pull request')
     expect(close.env?.UNAVAILABLE).toBe('${{ steps.compose.outputs.unavailable }}')
+    expect(releaseComment.if).toBe("(steps.compose.outputs.failed != '' || steps.compose.outputs.unavailable != '') && inputs.report_mode == 'release-pr'")
+    expect(String(releaseComment.run)).toContain('### Published install smoke report for v')
 
     const recordResult = (jobs: unknown[], state: { apiFails?: boolean; malformed?: boolean } = {}) => {
       const directory = mkdtempSync(join(tmpdir(), 'looptroop-smoke-runner-'))
       try {
         const fixture = state.malformed ? 'not-json' : JSON.stringify([{ jobs }])
         const result = spawnSync('bash', ['-euo', 'pipefail', '-c', [
-          'gh() { if [ "$API_FAILS" = true ]; then return 1; fi; printf "%s" "$FIXTURE"; }',
+          'gh() {',
+          '  if [ "$1" != api ] || [ "$2" != --paginate ] || [ "$3" != --slurp ] || [ "$4" != "$EXPECTED_PATH" ]; then return 2; fi',
+          '  if [ "$API_FAILS" = true ]; then return 1; fi',
+          '  printf "%s" "$FIXTURE"',
+          '}',
           String(record.run),
         ].join('\n')], {
           cwd: directory,
@@ -1697,6 +1711,7 @@ describe('release workflow policy', () => {
           env: {
             ...process.env,
             API_FAILS: String(state.apiFails ?? false),
+            EXPECTED_PATH: 'repos/looptroop-ai/LoopTroop/actions/runs/42/jobs',
             FIXTURE: fixture,
             GITHUB_REPOSITORY: 'looptroop-ai/LoopTroop',
             GITHUB_RUN_ID: '42',

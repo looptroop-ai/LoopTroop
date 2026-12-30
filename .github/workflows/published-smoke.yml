@@ -674,7 +674,7 @@ jobs:
       # It is deliberately NOT also added to release.yml's failure issue: one
       # incident, one place.
       - name: Comment on the release pull request
-        if: steps.compose.outputs.failed != '' && inputs.report_mode == 'release-pr'
+        if: (steps.compose.outputs.failed != '' || steps.compose.outputs.unavailable != '') && inputs.report_mode == 'release-pr'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -683,7 +683,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "### Published install smoke failed for v${VERSION}"
+            echo "### Published install smoke report for v${VERSION}"
             echo
             echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo

@@ -441,6 +441,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       issues: write
       # The release-triggered path comments on the bump pull request. Comments
@@ -524,6 +525,30 @@ jobs:
               shutil.rmtree(raw)
           PY
 
+      # A missing result from a job with no runner and no steps is not a setup
+      # failure: GitHub never ran that leg. Keep this read-only API lookup here,
+      # in the report job, so smoke jobs still need no Actions permission.
+      - name: Record jobs that never acquired a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '[]' > runner-unavailable.json
+          if ! gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" > jobs.json; then
+            echo "::warning::Could not list this run's jobs; treating missing results as setup failures."
+            exit 0
+          fi
+          if ! node -e '
+            const pages = JSON.parse(require("node:fs").readFileSync("jobs.json", "utf8"))
+            const names = pages.flatMap((page) => page.jobs ?? [])
+              .filter((job) => !job.runner_name && (job.steps ?? []).length === 0)
+              .map((job) => job.name)
+            require("node:fs").writeFileSync("runner-unavailable.json", JSON.stringify(names))
+          '; then
+            echo "::warning::Could not parse this run's jobs; treating missing results as setup failures."
+            printf '[]' > runner-unavailable.json
+          fi
+
       - name: Compose the report
         id: compose
         shell: bash
@@ -543,6 +568,7 @@ jobs:
             const expected = existsSync(expectedPath)
               ? JSON.parse(readFileSync(expectedPath, "utf8")).include
               : []
+            const runnerUnavailable = new Set(JSON.parse(readFileSync("runner-unavailable.json", "utf8")))
 
             // An empty plan is a failure, never a pass. If the plan job died,
             // or `--only` named a channel that does not exist, there is no
@@ -576,13 +602,20 @@ jobs:
             const rows = []
             const failed = []
             const notRun = []
+            const unavailable = []
             const details = []
             for (const leg of expected) {
               const hit = byLeg.get(leg.name)
               if (!hit) {
+                if (runnerUnavailable.has(leg.name)) {
+                  rows.push([leg.name, "—", "NOT RUN", "GitHub did not assign a runner"])
+                  notRun.push(leg.name)
+                  unavailable.push(leg.name)
+                  continue
+                }
                 // No result file at all: the leg died before the driver could
-                // write one — a failed checkout, a manager that would not
-                // install, a runner that never came up.
+                // write one, and GitHub did assign a runner: a failed checkout,
+                // a manager that would not install, or another setup failure.
                 rows.push([leg.name, "—", "SETUP FAILED", "no result file — the leg died before the driver ran"])
                 failed.push(leg.name)
                 continue
@@ -628,7 +661,7 @@ jobs:
 
             writeFileSync("report.md", lines.join("\n"))
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n")
-            appendFileSync(process.env.GITHUB_OUTPUT, `failed=${failed.join(" ")}\nnotrun=${notRun.join(" ")}\n`)
+            appendFileSync(process.env.GITHUB_OUTPUT, `failed=${failed.join(" ")}\nnotrun=${notRun.join(" ")}\nunavailable=${unavailable.join(" ")}\n`)
             console.log(lines.join("\n"))
           '
 
@@ -641,7 +674,7 @@ jobs:
       # It is deliberately NOT also added to release.yml's failure issue: one
       # incident, one place.
       - name: Comment on the release pull request
-        if: steps.compose.outputs.failed != '' && inputs.report_mode == 'release-pr'
+        if: (steps.compose.outputs.failed != '' || steps.compose.outputs.unavailable != '') && inputs.report_mode == 'release-pr'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -650,7 +683,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "### Published install smoke failed for v${VERSION}"
+            echo "### Published install smoke report for v${VERSION}"
             echo
             echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
@@ -710,6 +743,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           NOT_RUN: ${{ steps.compose.outputs.notrun }}
+          UNAVAILABLE: ${{ steps.compose.outputs.unavailable }}
           ONLY: ${{ inputs.only }}
           SKIP: ${{ inputs.skip }}
           TIER: ${{ inputs.tier }}
@@ -719,6 +753,11 @@ jobs:
           prefix="Published install smoke: v"
           version_pattern='^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          if [ -n "${UNAVAILABLE}" ]; then
+            echo "::notice::Not closing install-smoke issues because some legs never acquired a runner."
+            exit 0
+          fi
 
           # Superseding speaks for every channel, so only a run that covered
           # every channel may do it: the whole weekly tier, unfiltered, unpinned

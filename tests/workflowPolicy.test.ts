@@ -45,6 +45,7 @@ function concreteVersion(value: string) {
 const FLOOR = formatNodeVersion(parseNodeFloor((JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as {
   engines: { node: string }
 }).engines.node))
+const APP_VERSION = (JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')) as { version: string }).version
 const TOOLCHAIN = formatNodeVersion(parseNodeVersion(readFileSync(join(repo, '.nvmrc'), 'utf8').trim()))
 /** The standalone builder's embedded runtime. Confined to binary jobs by the test that pins it. */
 const EMBEDDED_BUILDER = '26.15.1'
@@ -1750,7 +1751,7 @@ describe('release workflow policy', () => {
         const result = spawnSync('bash', ['-euo', 'pipefail', '-c', String(compose.run)], {
           cwd: directory,
           encoding: 'utf8',
-          env: { ...process.env, VERSION: '0.6.5', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+          env: { ...process.env, VERSION: APP_VERSION, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
         })
         expect(result.status, result.stderr).toBe(0)
         return { report: readFileSync(join(directory, 'report.md'), 'utf8'), output: readFileSync(output, 'utf8') }
@@ -1781,7 +1782,7 @@ describe('release workflow policy', () => {
         env: {
           ...process.env,
           GH_CALLS: calls,
-          VERSION: '0.6.5',
+          VERSION: APP_VERSION,
           NOT_RUN: 'npm (macos-latest)',
           UNAVAILABLE: 'npm (macos-latest)',
           GITHUB_SERVER_URL: 'https://github.com',
@@ -1802,7 +1803,7 @@ describe('release workflow policy', () => {
         env: {
           ...process.env,
           GH_CALLS: calls,
-          VERSION: '0.6.5',
+          VERSION: APP_VERSION,
           NOT_RUN: 'pnpm (ubuntu-latest)',
           UNAVAILABLE: '',
           ONLY: '',

@@ -1675,6 +1675,93 @@ describe('release workflow policy', () => {
     expect(refused.stdout).toContain('::warning::GitHub refused to re-run run 42')
   })
 
+  it('reports legs without runners as not run and keeps failure issues open until every leg runs', () => {
+    const report = workflows.get('published-smoke.yml')!.jobs!.report!
+    expect(report.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write', 'pull-requests': 'write' })
+    const steps = report.steps ?? []
+    const record = steps.find((step) => step.name === 'Record jobs that never acquired a runner')!
+    const compose = steps.find((step) => step.name === 'Compose the report')!
+    const close = steps.find((step) => step.name === 'Close the failure issue when everything passed')!
+
+    const recordResult = (jobs: unknown[]) => {
+      const directory = mkdtempSync(join(tmpdir(), 'looptroop-smoke-runner-'))
+      try {
+        const result = spawnSync('bash', ['-euo', 'pipefail', '-c', [
+          'gh() { printf "%s" "$FIXTURE"; }',
+          String(record.run),
+        ].join('\n')], {
+          cwd: directory,
+          encoding: 'utf8',
+          env: { ...process.env, FIXTURE: JSON.stringify([{ jobs }]), GITHUB_REPOSITORY: 'looptroop-ai/LoopTroop', GITHUB_RUN_ID: '42' },
+        })
+        expect(result.status, result.stderr).toBe(0)
+        return JSON.parse(readFileSync(join(directory, 'runner-unavailable.json'), 'utf8')) as string[]
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    }
+    expect(recordResult([
+      { name: 'npm (macos-latest)', runner_id: 0, runner_name: '', steps: [] },
+      { name: 'npm (windows-latest)', runner_id: 1, runner_name: 'runner-1', steps: [{ name: 'Set up job', conclusion: 'failure' }] },
+      { name: 'test (macos-latest)', runner_id: 2, runner_name: 'runner-2', steps: [{ name: 'Test', conclusion: 'cancelled' }] },
+    ])).toEqual(['npm (macos-latest)'])
+
+    const render = (runnerUnavailable: string[]) => {
+      const directory = mkdtempSync(join(tmpdir(), 'looptroop-smoke-report-'))
+      try {
+        const expected = join(directory, 'results', 'published-smoke-expected', 'expected.json')
+        const output = join(directory, 'output')
+        const summary = join(directory, 'summary')
+        mkdirSync(dirname(expected), { recursive: true })
+        writeFileSync(expected, JSON.stringify({ include: [{ name: 'npm (macos-latest)' }] }))
+        writeFileSync(join(directory, 'runner-unavailable.json'), JSON.stringify(runnerUnavailable))
+        const result = spawnSync('bash', ['-euo', 'pipefail', '-c', String(compose.run)], {
+          cwd: directory,
+          encoding: 'utf8',
+          env: { ...process.env, VERSION: '0.6.5', GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+        })
+        expect(result.status, result.stderr).toBe(0)
+        return { report: readFileSync(join(directory, 'report.md'), 'utf8'), output: readFileSync(output, 'utf8') }
+      } finally {
+        rmSync(directory, { recursive: true, force: true })
+      }
+    }
+    const unavailable = render(['npm (macos-latest)'])
+    expect(unavailable.report).toContain('npm (macos-latest)')
+    expect(unavailable.report).toContain('NOT RUN')
+    expect(unavailable.output).toContain('failed=\n')
+    expect(unavailable.output).toContain('notrun=npm (macos-latest)\n')
+    const setupFailure = render([])
+    expect(setupFailure.report).toContain('SETUP FAILED')
+    expect(setupFailure.output).toContain('failed=npm (macos-latest)\n')
+
+    const directory = mkdtempSync(join(tmpdir(), 'looptroop-smoke-no-close-'))
+    try {
+      const calls = join(directory, 'calls')
+      const result = spawnSync('bash', ['-euo', 'pipefail', '-c', [
+        'gh() { printf "%s\\n" "$*" >> "$GH_CALLS"; }',
+        String(close.run),
+      ].join('\n')], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GH_CALLS: calls,
+          VERSION: '0.6.5',
+          NOT_RUN: 'npm (macos-latest)',
+          GITHUB_SERVER_URL: 'https://github.com',
+          GITHUB_REPOSITORY: 'looptroop-ai/LoopTroop',
+          GITHUB_RUN_ID: '42',
+        },
+      })
+      expect(result.status, result.stderr).toBe(0)
+      expect(result.stdout).toContain('Not closing install-smoke issues because some legs did not run')
+      expect(existsSync(calls)).toBe(false)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   /**
    * Renovate used to rebase every open pull request of its own after every
    * merge to main, and every rebase was a full CI run, mostly for pull requests

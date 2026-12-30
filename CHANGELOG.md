@@ -152,6 +152,7 @@ Unreleased changes appear first and represent commits that have not yet been inc
 
 ### Fixed
 
+- Published install smoke reports jobs without a runner as not run and leaves failure issues open until every planned channel has run.
 - A Configuration change saved while a ticket is starting now reaches the settings locked at Start, apart from the models that were just validated. Start used to lock the values it had read before validation.
 - Setting a draft ticket's AI questions override back to Inherit shows at once, instead of keeping the old On or Off until the ticket is fetched again.
 - A reserved ticket folder is only treated as the ticket's worktree when it has its own `.git` file. Without that check, git answered for the project checkout around it, so with the ticket branch checked out in the project the folder passed every check and the ticket would have run there. The folder must also have a Git directory of its own, so a `.git` pointing back at the checkout is refused.

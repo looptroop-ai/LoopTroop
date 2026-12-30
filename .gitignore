@@ -82,6 +82,7 @@ Thumbs.db
 # Cache and testing
 .eslintcache
 .vite/
+.vitest/
 .vitest-cache/
 playwright-report/
 test-results/

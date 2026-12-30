@@ -533,19 +533,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" |
-            node -e '
-              let input = ""
-              process.stdin.setEncoding("utf8")
-              process.stdin.on("data", (chunk) => { input += chunk })
-              process.stdin.on("end", () => {
-                const pages = JSON.parse(input)
-                const names = pages.flatMap((page) => page.jobs ?? [])
-                  .filter((job) => !job.runner_name && (job.steps ?? []).length === 0)
-                  .map((job) => job.name)
-                require("node:fs").writeFileSync("runner-unavailable.json", JSON.stringify(names))
-              })
-            '
+          printf '[]' > runner-unavailable.json
+          if ! gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" > jobs.json; then
+            echo "::warning::Could not list this run's jobs; treating missing results as setup failures."
+            exit 0
+          fi
+          if ! node -e '
+            const pages = JSON.parse(require("node:fs").readFileSync("jobs.json", "utf8"))
+            const names = pages.flatMap((page) => page.jobs ?? [])
+              .filter((job) => !job.runner_name && (job.steps ?? []).length === 0)
+              .map((job) => job.name)
+            require("node:fs").writeFileSync("runner-unavailable.json", JSON.stringify(names))
+          '; then
+            echo "::warning::Could not parse this run's jobs; treating missing results as setup failures."
+            printf '[]' > runner-unavailable.json
+          fi
 
       - name: Compose the report
         id: compose
@@ -600,6 +602,7 @@ jobs:
             const rows = []
             const failed = []
             const notRun = []
+            const unavailable = []
             const details = []
             for (const leg of expected) {
               const hit = byLeg.get(leg.name)
@@ -607,6 +610,7 @@ jobs:
                 if (runnerUnavailable.has(leg.name)) {
                   rows.push([leg.name, "—", "NOT RUN", "GitHub did not assign a runner"])
                   notRun.push(leg.name)
+                  unavailable.push(leg.name)
                   continue
                 }
                 // No result file at all: the leg died before the driver could
@@ -657,7 +661,7 @@ jobs:
 
             writeFileSync("report.md", lines.join("\n"))
             appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n")
-            appendFileSync(process.env.GITHUB_OUTPUT, `failed=${failed.join(" ")}\nnotrun=${notRun.join(" ")}\n`)
+            appendFileSync(process.env.GITHUB_OUTPUT, `failed=${failed.join(" ")}\nnotrun=${notRun.join(" ")}\nunavailable=${unavailable.join(" ")}\n`)
             console.log(lines.join("\n"))
           '
 
@@ -739,6 +743,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
           NOT_RUN: ${{ steps.compose.outputs.notrun }}
+          UNAVAILABLE: ${{ steps.compose.outputs.unavailable }}
           ONLY: ${{ inputs.only }}
           SKIP: ${{ inputs.skip }}
           TIER: ${{ inputs.tier }}
@@ -749,8 +754,8 @@ jobs:
           version_pattern='^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
           run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
-          if [ -n "${NOT_RUN}" ]; then
-            echo "::notice::Not closing install-smoke issues because some legs did not run."
+          if [ -n "${UNAVAILABLE}" ]; then
+            echo "::notice::Not closing install-smoke issues because some legs never acquired a runner."
             exit 0
           fi
 

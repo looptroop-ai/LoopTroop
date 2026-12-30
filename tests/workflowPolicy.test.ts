@@ -1675,36 +1675,53 @@ describe('release workflow policy', () => {
     expect(refused.stdout).toContain('::warning::GitHub refused to re-run run 42')
   })
 
-  it('reports legs without runners as not run and keeps failure issues open until every leg runs', () => {
+  it('reports unacquired legs as not run without blocking intentional skips from issue closure', () => {
     const report = workflows.get('published-smoke.yml')!.jobs!.report!
     expect(report.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write', 'pull-requests': 'write' })
     const steps = report.steps ?? []
     const record = steps.find((step) => step.name === 'Record jobs that never acquired a runner')!
     const compose = steps.find((step) => step.name === 'Compose the report')!
     const close = steps.find((step) => step.name === 'Close the failure issue when everything passed')!
+    expect(close.env?.UNAVAILABLE).toBe('${{ steps.compose.outputs.unavailable }}')
 
-    const recordResult = (jobs: unknown[]) => {
+    const recordResult = (jobs: unknown[], state: { apiFails?: boolean; malformed?: boolean } = {}) => {
       const directory = mkdtempSync(join(tmpdir(), 'looptroop-smoke-runner-'))
       try {
+        const fixture = state.malformed ? 'not-json' : JSON.stringify([{ jobs }])
         const result = spawnSync('bash', ['-euo', 'pipefail', '-c', [
-          'gh() { printf "%s" "$FIXTURE"; }',
+          'gh() { if [ "$API_FAILS" = true ]; then return 1; fi; printf "%s" "$FIXTURE"; }',
           String(record.run),
         ].join('\n')], {
           cwd: directory,
           encoding: 'utf8',
-          env: { ...process.env, FIXTURE: JSON.stringify([{ jobs }]), GITHUB_REPOSITORY: 'looptroop-ai/LoopTroop', GITHUB_RUN_ID: '42' },
+          env: {
+            ...process.env,
+            API_FAILS: String(state.apiFails ?? false),
+            FIXTURE: fixture,
+            GITHUB_REPOSITORY: 'looptroop-ai/LoopTroop',
+            GITHUB_RUN_ID: '42',
+          },
         })
         expect(result.status, result.stderr).toBe(0)
-        return JSON.parse(readFileSync(join(directory, 'runner-unavailable.json'), 'utf8')) as string[]
+        return {
+          names: JSON.parse(readFileSync(join(directory, 'runner-unavailable.json'), 'utf8')) as string[],
+          output: result.stdout,
+        }
       } finally {
         rmSync(directory, { recursive: true, force: true })
       }
     }
     expect(recordResult([
-      { name: 'npm (macos-latest)', runner_id: 0, runner_name: '', steps: [] },
+      { name: 'npm (macos-latest)', conclusion: 'cancelled', runner_id: 0, runner_name: '', steps: [] },
       { name: 'npm (windows-latest)', runner_id: 1, runner_name: 'runner-1', steps: [{ name: 'Set up job', conclusion: 'failure' }] },
       { name: 'test (macos-latest)', runner_id: 2, runner_name: 'runner-2', steps: [{ name: 'Test', conclusion: 'cancelled' }] },
-    ])).toEqual(['npm (macos-latest)'])
+    ]).names).toEqual(['npm (macos-latest)'])
+    const apiFailure = recordResult([], { apiFails: true })
+    expect(apiFailure.names).toEqual([])
+    expect(apiFailure.output).toContain('Could not list this run\'s jobs')
+    const parseFailure = recordResult([], { malformed: true })
+    expect(parseFailure.names).toEqual([])
+    expect(parseFailure.output).toContain('Could not parse this run\'s jobs')
 
     const render = (runnerUnavailable: string[]) => {
       const directory = mkdtempSync(join(tmpdir(), 'looptroop-smoke-report-'))
@@ -1731,9 +1748,11 @@ describe('release workflow policy', () => {
     expect(unavailable.report).toContain('NOT RUN')
     expect(unavailable.output).toContain('failed=\n')
     expect(unavailable.output).toContain('notrun=npm (macos-latest)\n')
+    expect(unavailable.output).toContain('unavailable=npm (macos-latest)\n')
     const setupFailure = render([])
     expect(setupFailure.report).toContain('SETUP FAILED')
     expect(setupFailure.output).toContain('failed=npm (macos-latest)\n')
+    expect(setupFailure.output).toContain('unavailable=\n')
 
     const directory = mkdtempSync(join(tmpdir(), 'looptroop-smoke-no-close-'))
     try {
@@ -1749,14 +1768,39 @@ describe('release workflow policy', () => {
           GH_CALLS: calls,
           VERSION: '0.6.5',
           NOT_RUN: 'npm (macos-latest)',
+          UNAVAILABLE: 'npm (macos-latest)',
           GITHUB_SERVER_URL: 'https://github.com',
           GITHUB_REPOSITORY: 'looptroop-ai/LoopTroop',
           GITHUB_RUN_ID: '42',
         },
       })
       expect(result.status, result.stderr).toBe(0)
-      expect(result.stdout).toContain('Not closing install-smoke issues because some legs did not run')
+      expect(result.stdout).toContain('Not closing install-smoke issues because some legs never acquired a runner')
       expect(existsSync(calls)).toBe(false)
+
+      const deliberateSkip = spawnSync('bash', ['-euo', 'pipefail', '-c', [
+        'gh() { printf "%s\\n" "$*" >> "$GH_CALLS"; }',
+        String(close.run),
+      ].join('\n')], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GH_CALLS: calls,
+          VERSION: '0.6.5',
+          NOT_RUN: 'pnpm (ubuntu-latest)',
+          UNAVAILABLE: '',
+          ONLY: '',
+          SKIP: '',
+          TIER: 'weekly',
+          PIN: 'false',
+          GITHUB_SERVER_URL: 'https://github.com',
+          GITHUB_REPOSITORY: 'looptroop-ai/LoopTroop',
+          GITHUB_RUN_ID: '42',
+        },
+      })
+      expect(deliberateSkip.status, deliberateSkip.stderr).toBe(0)
+      expect(readFileSync(calls, 'utf8')).toContain('issue list')
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

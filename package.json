@@ -147,7 +147,7 @@
     "fast-check": "5.0.1",
     "globals": "^17.15.1",
     "jsdom": "^31.3.0",
-    "lucide-react": "^1.95.0",
+    "lucide-react": "^1.96.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

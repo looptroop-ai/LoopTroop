@@ -29,37 +29,37 @@ frontend packages inlined into the client bundle.
 | `@lezer/lr` | 1.4.11 | MIT | Copyright (C) 2018 by Marijn Haverbeke <marijn@haverbeke.berlin> and others |
 | `@lezer/yaml` | 1.1.0 | MIT | Copyright (C) 2024 by Marijn Haverbeke <marijnh@gmail.com> and others |
 | `@marijn/find-cluster-break` | 1.0.4 | MIT | Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin> |
-| `@radix-ui/react-collection` | 1.2.4 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-collection` | 1.2.5 | MIT | Copyright (c) 2022 WorkOS |
 | `@radix-ui/react-compose-refs` | 1.1.7 | MIT | Copyright (c) 2022 WorkOS |
 | `@radix-ui/react-context` | 1.3.2 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-dialog` | 1.3.6 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-dialog` | 1.3.7 | MIT | Copyright (c) 2022 WorkOS |
 | `@radix-ui/react-direction` | 1.2.2 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-dismissable-layer` | 1.2.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-dropdown-menu` | 2.3.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-focus-guards` | 1.2.2 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-focus-scope` | 1.3.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-hover-card` | 1.3.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-id` | 1.1.7 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-menu` | 2.3.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-popper` | 1.5.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-portal` | 1.3.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-presence` | 1.1.15 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-primitive` | 2.2.4 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-roving-focus` | 1.2.6 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-scroll-area` | 1.4.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-separator` | 1.2.4 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-slot` | 1.5.4 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-tooltip` | 1.5.1 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-callback-ref` | 1.1.7 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-controllable-state` | 1.3.4 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-effect-event` | 0.0.7 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-dismissable-layer` | 1.3.0 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-dropdown-menu` | 2.3.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-focus-guards` | 1.2.3 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-focus-scope` | 1.4.0 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-hover-card` | 1.3.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-id` | 1.1.8 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-menu` | 2.3.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-popper` | 1.5.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-portal` | 1.3.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-presence` | 1.1.16 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-primitive` | 2.2.5 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-roving-focus` | 1.3.0 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-scroll-area` | 1.4.6 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-separator` | 1.2.5 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-slot` | 1.5.5 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-tooltip` | 1.5.2 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-callback-ref` | 1.1.8 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-controllable-state` | 1.3.5 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-effect-event` | 0.0.8 | MIT | Copyright (c) 2022 WorkOS |
 | `@radix-ui/react-use-is-hydrated` | 0.1.5 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-layout-effect` | 1.1.6 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-use-size` | 1.1.8 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/react-visually-hidden` | 1.2.17 | MIT | Copyright (c) 2022 WorkOS |
-| `@radix-ui/utils` | 0.0.6 | MIT | Copyright (c) 2022 WorkOS |
-| `@tanstack/query-core` | 5.108.9 | MIT | Copyright (c) 2021-present Tanner Linsley |
-| `@tanstack/react-query` | 5.108.9 | MIT | Copyright (c) 2021-present Tanner Linsley |
+| `@radix-ui/react-use-layout-effect` | 1.1.7 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-use-size` | 1.1.9 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/react-visually-hidden` | 1.2.18 | MIT | Copyright (c) 2022 WorkOS |
+| `@radix-ui/utils` | 0.0.7 | MIT | Copyright (c) 2022 WorkOS |
+| `@tanstack/query-core` | 5.108.10 | MIT | Copyright (c) 2021-present Tanner Linsley |
+| `@tanstack/react-query` | 5.108.10 | MIT | Copyright (c) 2021-present Tanner Linsley |
 | `@ungap/structured-clone` | 1.4.0 | ISC | Copyright (c) 2021, Andrea Giammarchi, @WebReflection |
 | `argparse` | 3.0.4 | PSF-2.0 | - |
 | `bail` | 2.0.2 | MIT | Copyright (c) 2015 Titus Wormer <tituswormer@gmail.com> |
@@ -74,7 +74,7 @@ frontend packages inlined into the client bundle.
 | `get-nonce` | 1.0.1 | MIT | Copyright (c) 2020 Anton Korzunov |
 | `hast-util-to-jsx-runtime` | 2.3.6 | MIT | Copyright (c) Titus Wormer <tituswormer@gmail.com> |
 | `hast-util-whitespace` | 3.0.0 | MIT | Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com> |
-| `hono` | 5.0.5 | MIT | Copyright (c) 2021 - present, Yusuke Wada and Hono contributors |
+| `hono` | 5.0.6 | MIT | Copyright (c) 2021 - present, Yusuke Wada and Hono contributors |
 | `html-url-attributes` | 3.0.1 | MIT | Copyright (c) Titus Wormer |
 | `inline-style-parser` | 0.2.7 | MIT | Copyright (c) 2012 TJ Holowaychuk <tj@vision-media.ca> |
 | `is-plain-obj` | 4.1.0 | MIT | Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com) |
@@ -142,7 +142,7 @@ in the table above and the upstream repository.
 
 ### MIT
 
-Applies to: `@radix-ui/react-collection@1.2.4`, `@radix-ui/react-compose-refs@1.1.7`, `@radix-ui/react-context@1.3.2`, `@radix-ui/react-dialog@1.3.6`, `@radix-ui/react-direction@1.2.2`, `@radix-ui/react-dismissable-layer@1.2.5`, `@radix-ui/react-dropdown-menu@2.3.1`, `@radix-ui/react-focus-guards@1.2.2`, `@radix-ui/react-focus-scope@1.3.5`, `@radix-ui/react-hover-card@1.3.1`, `@radix-ui/react-id@1.1.7`, `@radix-ui/react-menu@2.3.1`, `@radix-ui/react-popper@1.5.1`, `@radix-ui/react-portal@1.3.1`, `@radix-ui/react-presence@1.1.15`, `@radix-ui/react-primitive@2.2.4`, `@radix-ui/react-roving-focus@1.2.6`, `@radix-ui/react-scroll-area@1.4.5`, `@radix-ui/react-separator@1.2.4`, `@radix-ui/react-slot@1.5.4`, `@radix-ui/react-tooltip@1.5.1`, `@radix-ui/react-use-callback-ref@1.1.7`, `@radix-ui/react-use-controllable-state@1.3.4`, `@radix-ui/react-use-effect-event@0.0.7`, `@radix-ui/react-use-is-hydrated@0.1.5`, `@radix-ui/react-use-layout-effect@1.1.6`, `@radix-ui/react-use-size@1.1.8`, `@radix-ui/react-visually-hidden@1.2.17`, `@radix-ui/utils@0.0.6`
+Applies to: `@radix-ui/react-collection@1.2.5`, `@radix-ui/react-compose-refs@1.1.7`, `@radix-ui/react-context@1.3.2`, `@radix-ui/react-dialog@1.3.7`, `@radix-ui/react-direction@1.2.2`, `@radix-ui/react-dismissable-layer@1.3.0`, `@radix-ui/react-dropdown-menu@2.3.2`, `@radix-ui/react-focus-guards@1.2.3`, `@radix-ui/react-focus-scope@1.4.0`, `@radix-ui/react-hover-card@1.3.2`, `@radix-ui/react-id@1.1.8`, `@radix-ui/react-menu@2.3.2`, `@radix-ui/react-popper@1.5.2`, `@radix-ui/react-portal@1.3.2`, `@radix-ui/react-presence@1.1.16`, `@radix-ui/react-primitive@2.2.5`, `@radix-ui/react-roving-focus@1.3.0`, `@radix-ui/react-scroll-area@1.4.6`, `@radix-ui/react-separator@1.2.5`, `@radix-ui/react-slot@1.5.5`, `@radix-ui/react-tooltip@1.5.2`, `@radix-ui/react-use-callback-ref@1.1.8`, `@radix-ui/react-use-controllable-state@1.3.5`, `@radix-ui/react-use-effect-event@0.0.8`, `@radix-ui/react-use-is-hydrated@0.1.5`, `@radix-ui/react-use-layout-effect@1.1.7`, `@radix-ui/react-use-size@1.1.9`, `@radix-ui/react-visually-hidden@1.2.18`, `@radix-ui/utils@0.0.7`
 
 ```text
 MIT License
@@ -396,7 +396,7 @@ SOFTWARE.
 
 ### MIT
 
-Applies to: `@tanstack/query-core@5.108.9`, `@tanstack/react-query@5.108.9`
+Applies to: `@tanstack/query-core@5.108.10`, `@tanstack/react-query@5.108.10`
 
 ```text
 MIT License
@@ -996,7 +996,7 @@ SOFTWARE.
 
 ### MIT
 
-Applies to: `hono@5.0.5`
+Applies to: `hono@5.0.6`
 
 ```text
 MIT License
